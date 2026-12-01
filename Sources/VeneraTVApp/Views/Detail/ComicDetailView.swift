@@ -7,6 +7,7 @@ import VeneraCore
 struct ComicDetailView: View {
     let appViewModel: AppViewModel
     let onSelectComic: (Comic) -> Void
+    var onSearchTag: ((String) -> Void)? = nil
 
     @Environment(ReaderPresenter.self) private var readerPresenter
     @State private var viewModel: ComicDetailViewModel
@@ -21,10 +22,12 @@ struct ComicDetailView: View {
         comicId: String,
         sourceKey: String,
         initialComic: Comic? = nil,
-        onSelectComic: @escaping (Comic) -> Void
+        onSelectComic: @escaping (Comic) -> Void,
+        onSearchTag: ((String) -> Void)? = nil
     ) {
         self.appViewModel = appViewModel
         self.onSelectComic = onSelectComic
+        self.onSearchTag = onSearchTag
         _viewModel = State(
             initialValue: appViewModel.makeComicDetailViewModel(
                 comicId: comicId,
@@ -317,12 +320,19 @@ struct ComicDetailView: View {
                         LazyHStack(spacing: 12) {
                             ForEach(group.tags, id: \.self) { tag in
                                 Button(tag) {
-                                    Task {
-                                        if let target = await viewModel.resolveTagClick(
-                                            namespace: group.namespace,
-                                            tag: tag
-                                        ) {
-                                            await appViewModel.handlePageJump(target)
+                                    let cleanTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !cleanTag.isEmpty else { return }
+                                    if let onSearchTag {
+                                        onSearchTag(cleanTag)
+                                    } else {
+                                        Task {
+                                            await appViewModel.handlePageJump(
+                                                PageJumpTarget(
+                                                    sourceKey: viewModel.sourceKey,
+                                                    action: .search,
+                                                    keyword: cleanTag
+                                                )
+                                            )
                                         }
                                     }
                                 }

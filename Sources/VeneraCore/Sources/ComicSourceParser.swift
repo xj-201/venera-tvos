@@ -1577,25 +1577,38 @@ private extension ComicSourceParser {
         let sub = ArrayBufferBridge.stringValue(value.forProperty("subtitle"))
             ?? ArrayBufferBridge.stringValue(value.forProperty("subTitle"))
         let subtitle = (sub?.isEmpty ?? true) ? nil : sub
-        let tags = value.forProperty("tags").map { arr in
-            ArrayBufferBridge.arrayElements(of: arr).compactMap { ArrayBufferBridge.stringValue($0) }
-        } ?? []
+        let tags = parseComicTags(from: value)
         let description = ArrayBufferBridge.stringValue(value.forProperty("description")) ?? ""
         let maxPage = intValue(value.forProperty("maxPage"))
         let language = ArrayBufferBridge.stringValue(value.forProperty("language"))
         let favoriteId = ArrayBufferBridge.stringValue(value.forProperty("favoriteId"))
         let stars = doubleValue(value.forProperty("stars"))
-        let likesCount = intValue(value.forProperty("likesCount"))
-            ?? intValue(value.forProperty("likes"))
-            ?? intValue(value.forProperty("totalLikes"))
-            ?? intValue(value.forProperty("likeCount"))
-            ?? intValue(value.forProperty("total_likes"))
-        let favoriteCount = intValue(value.forProperty("favoriteCount"))
-            ?? intValue(value.forProperty("favoritesCount"))
-            ?? intValue(value.forProperty("favorites"))
-            ?? intValue(value.forProperty("bookmarks"))
-            ?? intValue(value.forProperty("collections"))
-            ?? intValue(value.forProperty("favouriteCount"))
+
+        let explicitLikes = parseMetricCount(from: value.forProperty("likesCount"))
+            ?? parseMetricCount(from: value.forProperty("likes"))
+            ?? parseMetricCount(from: value.forProperty("totalLikes"))
+            ?? parseMetricCount(from: value.forProperty("likeCount"))
+            ?? parseMetricCount(from: value.forProperty("total_likes"))
+            ?? parseMetricCount(from: value.forProperty("likes_count"))
+            ?? parseMetricCount(from: value.forProperty("like_count"))
+
+        let explicitFavorites = parseMetricCount(from: value.forProperty("favoriteCount"))
+            ?? parseMetricCount(from: value.forProperty("favoritesCount"))
+            ?? parseMetricCount(from: value.forProperty("favorites"))
+            ?? parseMetricCount(from: value.forProperty("bookmarks"))
+            ?? parseMetricCount(from: value.forProperty("collections"))
+            ?? parseMetricCount(from: value.forProperty("favouriteCount"))
+            ?? parseMetricCount(from: value.forProperty("favorite_count"))
+            ?? parseMetricCount(from: value.forProperty("favCount"))
+            ?? parseMetricCount(from: value.forProperty("totalFavorites"))
+
+        let combinedMetaTexts = [description, subtitle ?? ""]
+        let likesCount = explicitLikes ?? combinedMetaTexts.lazy
+            .compactMap { parseMetricFromText($0, keywords: ["likes", "like", "喜欢", "点赞", "赞"]) }
+            .first
+        let favoriteCount = explicitFavorites ?? combinedMetaTexts.lazy
+            .compactMap { parseMetricFromText($0, keywords: ["favorites", "favorite", "favourites", "favourite", "favs", "bookmarks", "bookmark", "收藏数", "收藏", "书签"]) }
+            .first
 
         return Comic(
             id: id,
@@ -1612,6 +1625,139 @@ private extension ComicSourceParser {
             likesCount: likesCount,
             favoriteCount: favoriteCount
         )
+    }
+
+    static func parseComicTags(from comicVal: JSValue) -> [String] {
+        let candidateKeys = [
+            "tags", "tag",
+            "categories", "category",
+            "genres", "genre",
+            "themes", "theme",
+            "types", "type",
+            "标签", "类型", "分类"
+        ]
+        var seen: Set<String> = []
+        var collected: [String] = []
+
+        func appendCleanedTag(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let lower = trimmed.lowercased()
+            guard lower != "null", lower != "undefined", lower != "[object object]" else { return }
+            if seen.insert(lower).inserted {
+                collected.append(trimmed)
+            }
+        }
+
+        func extract(from propertyVal: JSValue?) {
+            guard let propertyVal, !propertyVal.isNull, !propertyVal.isUndefined else { return }
+            if propertyVal.isArray {
+                for element in ArrayBufferBridge.arrayElements(of: propertyVal) {
+                    extract(from: element)
+                }
+            } else if let str = ArrayBufferBridge.stringValue(propertyVal) {
+                if str.contains(",") || str.contains("，") || str.contains("、") {
+                    for part in str.components(separatedBy: CharacterSet(charactersIn: ",，、")) {
+                        appendCleanedTag(part)
+                    }
+                } else {
+                    appendCleanedTag(str)
+                }
+            } else if propertyVal.isObject {
+                let directName = ArrayBufferBridge.stringValue(propertyVal.forProperty("name"))
+                    ?? ArrayBufferBridge.stringValue(propertyVal.forProperty("title"))
+                    ?? ArrayBufferBridge.stringValue(propertyVal.forProperty("label"))
+                    ?? ArrayBufferBridge.stringValue(propertyVal.forProperty("text"))
+                if let directName {
+                    appendCleanedTag(directName)
+                } else {
+                    for (_, nestedVal) in ArrayBufferBridge.orderedEntries(of: propertyVal) {
+                        extract(from: nestedVal)
+                    }
+                }
+            }
+        }
+
+        for key in candidateKeys {
+            extract(from: comicVal.forProperty(key))
+        }
+        return collected
+    }
+
+    static func parseMetricCount(from val: JSValue?) -> Int? {
+        if let exact = intValue(val) {
+            return exact
+        }
+        guard let str = ArrayBufferBridge.stringValue(val) else { return nil }
+        return parseScaledNumber(str)
+    }
+
+    static func parseMetricFromText(_ text: String, keywords: [String]) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let escaped = keywords.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+
+        // Suffix form: "18291 likes", "1.8万 喜欢", "18,291收藏"
+        let suffixPattern = "(?:^|[\\s·,|｜/\\\\(])(\\d[\\d,]*(?:\\.\\d+)?)\\s*(万|w|k)?\\s*(?:\(escaped))(?=$|[\\s·,|｜/\\\\)])"
+        if let match = firstCaptureGroups(in: trimmed, pattern: suffixPattern),
+           let value = parseScaledNumber(match.number, unit: match.unit) {
+            return value
+        }
+
+        // Prefix form: "喜欢: 18291", "Likes 1.8k"
+        let prefixPattern = "(?:^|[\\s·,|｜/\\\\(])(?:\(escaped))\\s*[:：]?\\s*(\\d[\\d,]*(?:\\.\\d+)?)\\s*(万|w|k)?(?=$|[\\s·,|｜/\\\\)])"
+        if let match = firstCaptureGroups(in: trimmed, pattern: prefixPattern),
+           let value = parseScaledNumber(match.number, unit: match.unit) {
+            return value
+        }
+        return nil
+    }
+
+    private static func firstCaptureGroups(
+        in text: String,
+        pattern: String
+    ) -> (number: String, unit: String?)? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, options: [], range: range),
+              match.numberOfRanges >= 2,
+              let numRange = Range(match.range(at: 1), in: text) else {
+            return nil
+        }
+        let unit: String?
+        if match.numberOfRanges >= 3, let unitRange = Range(match.range(at: 2), in: text) {
+            unit = String(text[unitRange])
+        } else {
+            unit = nil
+        }
+        return (String(text[numRange]), unit)
+    }
+
+    private static func parseScaledNumber(_ raw: String, unit: String? = nil) -> Int? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: "")
+            .lowercased()
+        var multiplier = 1.0
+        if let unit = unit?.lowercased() {
+            if unit == "万" || unit == "w" {
+                multiplier = 10_000.0
+            } else if unit == "k" {
+                multiplier = 1_000.0
+            }
+        } else if cleaned.hasSuffix("万") {
+            multiplier = 10_000.0
+            cleaned.removeLast()
+        } else if cleaned.hasSuffix("w") {
+            multiplier = 10_000.0
+            cleaned.removeLast()
+        } else if cleaned.hasSuffix("k") {
+            multiplier = 1_000.0
+            cleaned.removeLast()
+        }
+        guard let base = Double(cleaned), base.isFinite else { return nil }
+        return Int((base * multiplier).rounded())
     }
 
     static func parseComicPageResult(from value: JSValue, sourceKey: String, currentPage: Int?) -> ComicPageResult {

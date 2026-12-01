@@ -1017,19 +1017,20 @@ let console = {
  */
 function Comic(params) {
     const obj = params || {};
+    Object.assign(this, obj);
     this.id = obj.id;
     this.title = obj.title;
     this.subtitle = obj.subtitle;
     this.subTitle = obj.subTitle;
     this.cover = obj.cover;
-    this.tags = obj.tags;
+    this.tags = obj.tags ?? obj.tag ?? obj.categories ?? obj.genres ?? obj.types ?? obj.themes;
     this.description = obj.description;
     this.maxPage = obj.maxPage;
     this.language = obj.language;
     this.favoriteId = obj.favoriteId;
     this.stars = obj.stars;
-    this.likesCount = obj.likesCount ?? obj.likes ?? obj.totalLikes ?? obj.likeCount ?? obj.total_likes ?? null;
-    this.favoriteCount = obj.favoriteCount ?? obj.favoritesCount ?? obj.favorites ?? obj.bookmarks ?? obj.collections ?? obj.favouriteCount ?? null;
+    this.likesCount = obj.likesCount ?? obj.likes ?? obj.totalLikes ?? obj.likeCount ?? obj.total_likes ?? obj.likes_count ?? obj.like_count ?? null;
+    this.favoriteCount = obj.favoriteCount ?? obj.favoritesCount ?? obj.favorites ?? obj.bookmarks ?? obj.collections ?? obj.favouriteCount ?? obj.favorite_count ?? obj.favCount ?? obj.totalFavorites ?? null;
 }
 
 /**

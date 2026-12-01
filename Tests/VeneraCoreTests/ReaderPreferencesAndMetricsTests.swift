@@ -78,10 +78,94 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
         XCTAssertTrue(ReadingMode.doublePageLeftToRight.isPaged)
         XCTAssertFalse(ReadingMode.webtoon.isPaged)
 
-        XCTAssertEqual(WebtoonWidthPreset.clampedRatio(0.1), 0.45, accuracy: 0.0001)
+        XCTAssertEqual(WebtoonWidthPreset.clampedRatio(0.1), 0.30, accuracy: 0.0001)
+        XCTAssertEqual(WebtoonWidthPreset.clampedRatio(0.3), 0.30, accuracy: 0.0001)
         XCTAssertEqual(WebtoonWidthPreset.clampedRatio(1.5), 1.0, accuracy: 0.0001)
         XCTAssertEqual(WebtoonWidthPreset.clampedRatio(.nan), 1.0, accuracy: 0.0001)
-        XCTAssertEqual(WebtoonWidthPreset.clampedRatio(0.72), 0.72, accuracy: 0.0001)
+        XCTAssertEqual(WebtoonWidthPreset.clampedRatio(0.75), 0.75, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func testPicacgDescriptionLikesFallbackAndDiverseTagFormats() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pluginJS = """
+        class DiverseMetricsSource extends ComicSource {
+            name = "Diverse Source"
+            key = "diverse_source"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            explore = [
+                {
+                    title: "List",
+                    type: "multiPageComicList",
+                    load: async () => ({
+                        comics: [
+                            new Comic({
+                                id: "picacg1",
+                                title: "Picacg Style",
+                                cover: "https://example.com/1.jpg",
+                                tags: ["恋爱", ""],
+                                categories: ["校园", { name: "搞笑" }, "恋爱"],
+                                description: "18291 likes"
+                            }),
+                            new Comic({
+                                id: "fav1",
+                                title: "Fav Description Style",
+                                cover: "https://example.com/2.jpg",
+                                tag: "科幻, 冒险",
+                                genres: [{ title: "热血" }],
+                                description: "2.5万 收藏"
+                            }),
+                            new Comic({
+                                id: "bad1",
+                                title: "Undefined Metric",
+                                cover: "https://example.com/3.jpg",
+                                tags: ["null", "undefined", "日常"],
+                                description: "undefined likes"
+                            })
+                        ],
+                        maxPage: 1
+                    })
+                }
+            ]
+        }
+        """
+
+        let manager = ComicSourceManager(
+            sourcesDirectory: dir,
+            initScriptURL: Self.repoInitJSURL(),
+            httpTransport: ReaderTestHTTPTransport()
+        )
+        _ = try await manager.importSource(script: pluginJS, fileName: "diverse_source.js")
+
+        let content = try await manager.parser.loadExplorePage(sourceKey: "diverse_source", pageIndex: 0, page: 1)
+        guard case .comicList(let result) = content else {
+            return XCTFail("Expected .comicList explore content")
+        }
+
+        XCTAssertEqual(result.comics.count, 3)
+
+        let picacg = result.comics[0]
+        XCTAssertEqual(picacg.likesCount, 18291)
+        XCTAssertEqual(picacg.preferredEngagementMetric?.count, 18291)
+        XCTAssertEqual(picacg.preferredEngagementMetric?.isLikes, true)
+        XCTAssertEqual(picacg.tags, ["恋爱", "校园", "搞笑"])
+
+        let favComic = result.comics[1]
+        XCTAssertNil(favComic.likesCount)
+        XCTAssertEqual(favComic.favoriteCount, 25_000)
+        XCTAssertEqual(favComic.preferredEngagementMetric?.count, 25_000)
+        XCTAssertEqual(favComic.preferredEngagementMetric?.isLikes, false)
+        XCTAssertEqual(favComic.tags, ["科幻", "冒险", "热血"])
+
+        let badComic = result.comics[2]
+        XCTAssertNil(badComic.likesCount)
+        XCTAssertNil(badComic.favoriteCount)
+        XCTAssertNil(badComic.preferredEngagementMetric)
+        XCTAssertEqual(badComic.tags, ["日常"])
     }
 
     @MainActor

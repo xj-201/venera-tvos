@@ -1,6 +1,12 @@
 import SwiftUI
 import VeneraCore
 
+enum HistoryRoute: Hashable {
+    case comic(ComicRoute)
+    case tagSearch(TagSearchRoute)
+    case tagDrilldown(TagDrilldownRoute)
+}
+
 /// Tab 4: Online reading history with one-click resume reading (`OnlineReaderView`)
 /// and comic detail drill-down.
 struct HistoryView: View {
@@ -8,7 +14,7 @@ struct HistoryView: View {
     @Bindable var viewModel: HistoryViewModel
     @Environment(ReaderPresenter.self) private var readerPresenter
 
-    @State private var navPath: [ComicRoute] = []
+    @State private var navPath: [HistoryRoute] = []
     @State private var isClearConfirmPresented = false
 
     var body: some View {
@@ -32,16 +38,44 @@ struct HistoryView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: ComicRoute.self) { route in
-                ComicDetailView(
-                    appViewModel: appViewModel,
-                    comicId: route.comicId,
-                    sourceKey: route.sourceKey,
-                    initialComic: route.initialComic,
-                    onSelectComic: { nextComic in
-                        navPath.append(ComicRoute(comic: nextComic))
-                    }
-                )
+            .navigationDestination(for: HistoryRoute.self) { route in
+                switch route {
+                case .comic(let comicRoute):
+                    ComicDetailView(
+                        appViewModel: appViewModel,
+                        comicId: comicRoute.comicId,
+                        sourceKey: comicRoute.sourceKey,
+                        initialComic: comicRoute.initialComic,
+                        onSelectComic: { nextComic in
+                            navPath.append(.comic(ComicRoute(comic: nextComic)))
+                        },
+                        onSearchTag: { tagKeyword in
+                            navPath.append(.tagSearch(TagSearchRoute(keyword: tagKeyword)))
+                        }
+                    )
+                case .tagSearch(let tagRoute):
+                    TagAggregatedSearchView(
+                        appViewModel: appViewModel,
+                        route: tagRoute,
+                        onSelectComic: { comic in
+                            navPath.append(.comic(ComicRoute(comic: comic)))
+                        },
+                        onOpenDrilldown: { drilldownRoute in
+                            navPath.append(.tagDrilldown(drilldownRoute))
+                        }
+                    )
+                case .tagDrilldown(let drilldownRoute):
+                    SourceSearchResultView(
+                        appViewModel: appViewModel,
+                        viewModel: appViewModel.tagSearchSession(
+                            for: drilldownRoute.sessionId,
+                            initialKeyword: drilldownRoute.keyword
+                        ),
+                        onSelectComic: { comic in
+                            navPath.append(.comic(ComicRoute(comic: comic)))
+                        }
+                    )
+                }
             }
             .task {
                 await viewModel.load()
@@ -102,11 +136,11 @@ struct HistoryView: View {
                                 resumeReading(item)
                             }
                             Button("查看漫画详情") {
-                                navPath.append(ComicRoute(
+                                navPath.append(.comic(ComicRoute(
                                     comicId: item.comicId,
                                     sourceKey: item.sourceKey,
                                     initialComic: item.toComic()
-                                ))
+                                )))
                             }
                             Button("删除此记录", role: .destructive) {
                                 Task { await viewModel.deleteItem(item) }

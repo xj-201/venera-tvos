@@ -6,28 +6,36 @@ struct ComicCardView<MenuContent: View>: View {
     let comic: Comic
     let imageCache: ImageCacheService
     var badgeText: String? = nil
-    var width: CGFloat = 236
+    var width: CGFloat = TVLayout.defaultCardWidth
     var onSelect: () -> Void
     @ViewBuilder var menuContent: () -> MenuContent
 
     @Environment(\.isFocused) private var isFocused
 
     private var posterHeight: CGFloat {
-        width * 1.42
+        width * 1.24
     }
 
     private var displayedTags: [String] {
-        comic.tags
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .prefix(3)
-            .map { $0 }
+        var seen: Set<String> = []
+        var result: [String] = []
+        for raw in comic.tags {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let lower = trimmed.lowercased()
+            guard lower != "null", lower != "undefined", lower != "[object object]" else { continue }
+            if seen.insert(lower).inserted {
+                result.append(trimmed)
+                if result.count >= 8 { break }
+            }
+        }
+        return result
     }
 
     var body: some View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 12) {
-                ZStack(alignment: .topLeading) {
+                ZStack(alignment: .topTrailing) {
                     AsyncCachedImage(
                         url: comic.cover,
                         sourceKey: comic.sourceKey,
@@ -38,52 +46,50 @@ struct ComicCardView<MenuContent: View>: View {
                     .frame(width: width, height: posterHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                    HStack(alignment: .top, spacing: 8) {
-                        if let metric = comic.preferredEngagementMetric {
-                            HStack(spacing: 4) {
-                                Image(systemName: metric.isLikes ? "heart.fill" : "bookmark.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(metric.isLikes ? .pink : .orange)
-                                Text(Comic.formatCompactCount(metric.count))
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.black.opacity(0.75), in: Capsule())
+                    if let stars = comic.stars, stars > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "star.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.yellow)
+                            Text(String(format: "%.1f", stars))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
                         }
-
-                        Spacer(minLength: 0)
-
-                        if let stars = comic.stars, stars > 0 {
-                            HStack(spacing: 4) {
-                                Image(systemName: "star.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.yellow)
-                                Text(String(format: "%.1f", stars))
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.black.opacity(0.75), in: Capsule())
-                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.black.opacity(0.75), in: Capsule())
+                        .padding(10)
                     }
-                    .frame(width: width)
-                    .padding(10)
 
-                    if let badgeText, !badgeText.isEmpty {
+                    if (badgeText?.isEmpty == false) || comic.preferredEngagementMetric != nil {
                         VStack {
                             Spacer()
-                            HStack {
-                                Text(badgeText)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
+                            HStack(spacing: 8) {
+                                if let badgeText, !badgeText.isEmpty {
+                                    Text(badgeText)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(.black.opacity(0.78), in: Capsule())
+                                }
+
+                                if let metric = comic.preferredEngagementMetric {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: metric.isLikes ? "heart.fill" : "bookmark.fill")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(metric.isLikes ? .pink : .orange)
+                                        Text(Comic.formatCompactCount(metric.count))
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                    }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                                    .background(.black.opacity(0.76), in: Capsule())
-                                Spacer()
+                                    .background(.black.opacity(0.78), in: Capsule())
+                                }
+
+                                Spacer(minLength: 0)
                             }
                             .padding(10)
                         }
@@ -117,17 +123,21 @@ struct ComicCardView<MenuContent: View>: View {
                     }
 
                     if !displayedTags.isEmpty {
-                        HStack(spacing: 6) {
+                        ComicCardTagFlowLayout(horizontalSpacing: 6, verticalSpacing: 6, maxRows: 3) {
                             ForEach(displayedTags, id: \.self) { tag in
                                 Text(tag)
                                     .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.86))
+                                    .foregroundStyle(.white.opacity(0.88))
                                     .lineLimit(1)
                                     .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        .white.opacity(0.12),
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    )
                             }
                         }
+                        .padding(.top, 2)
                     }
                 }
                 .frame(width: width, alignment: .leading)
@@ -140,12 +150,89 @@ struct ComicCardView<MenuContent: View>: View {
     }
 }
 
+/// Multi-row wrapping layout for comic tag pills on tvOS cards (`maxRows` capped to keep rows tidy).
+private struct ComicCardTagFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 6
+    var maxRows: Int = 3
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let placement = computePlacement(maxWidth: maxWidth, subviews: subviews)
+        return placement.size
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        let placement = computePlacement(maxWidth: bounds.width, subviews: subviews)
+        for (index, item) in placement.frames.enumerated() {
+            guard index < subviews.count else { break }
+            guard let frame = item else {
+                // Hide tags beyond `maxRows` outside visible bounds cleanly.
+                subviews[index].place(
+                    at: CGPoint(x: bounds.minX, y: bounds.maxY + 1000),
+                    proposal: ProposedViewSize(width: 0, height: 0)
+                )
+                continue
+            }
+            subviews[index].place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(width: frame.width, height: frame.height)
+            )
+        }
+    }
+
+    private func computePlacement(
+        maxWidth: CGFloat,
+        subviews: Subviews
+    ) -> (size: CGSize, frames: [CGRect?]) {
+        var frames: [CGRect?] = Array(repeating: nil, count: subviews.count)
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var currentRowHeight: CGFloat = 0
+        var currentRow = 1
+        var usedWidth: CGFloat = 0
+
+        for (index, subview) in subviews.enumerated() {
+            let measured = subview.sizeThatFits(.unspecified)
+            let clampedWidth = min(measured.width, maxWidth)
+
+            if x > 0 && x + clampedWidth > maxWidth {
+                currentRow += 1
+                if currentRow > maxRows {
+                    break
+                }
+                x = 0
+                y += currentRowHeight + verticalSpacing
+                currentRowHeight = 0
+            }
+
+            let frame = CGRect(x: x, y: y, width: clampedWidth, height: measured.height)
+            frames[index] = frame
+            usedWidth = max(usedWidth, frame.maxX)
+            currentRowHeight = max(currentRowHeight, measured.height)
+            x += clampedWidth + horizontalSpacing
+        }
+
+        let totalHeight = frames.contains(where: { $0 != nil }) ? (y + currentRowHeight) : 0
+        return (CGSize(width: min(maxWidth, usedWidth), height: totalHeight), frames)
+    }
+}
+
 extension ComicCardView where MenuContent == EmptyView {
     init(
         comic: Comic,
         imageCache: ImageCacheService,
         badgeText: String? = nil,
-        width: CGFloat = 236,
+        width: CGFloat = TVLayout.defaultCardWidth,
         onSelect: @escaping () -> Void
     ) {
         self.comic = comic

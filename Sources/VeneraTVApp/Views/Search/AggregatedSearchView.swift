@@ -5,6 +5,8 @@ import VeneraCore
 enum SearchRoute: Hashable {
     case drilldown(sourceKey: String)
     case comic(ComicRoute)
+    case tagSearch(TagSearchRoute)
+    case tagDrilldown(TagDrilldownRoute)
 }
 
 /// Tab 2: Multi-source concurrent search with Siri Remote dictation / Continuity Keyboard,
@@ -14,7 +16,6 @@ struct AggregatedSearchView: View {
     @Bindable var viewModel: SearchViewModel
 
     @State private var navPath: [SearchRoute] = []
-    @FocusState private var isSearchFieldFocused: Bool
 
     var body: some View {
         NavigationStack(path: $navPath) {
@@ -22,7 +23,18 @@ struct AggregatedSearchView: View {
                 if viewModel.searchableSources.isEmpty {
                     TVNoSourcesOnboardingView(appViewModel: appViewModel)
                 } else {
-                    searchContent
+                    AggregatedSearchContentView(
+                        appViewModel: appViewModel,
+                        viewModel: viewModel,
+                        onSelectComic: { comic in
+                            navPath.append(.comic(ComicRoute(comic: comic)))
+                        },
+                        onOpenDrilldown: { sourceKey in
+                            Task {
+                                await viewModel.openDrilldown(for: sourceKey)
+                            }
+                        }
+                    )
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -44,6 +56,31 @@ struct AggregatedSearchView: View {
                         initialComic: comicRoute.initialComic,
                         onSelectComic: { nextComic in
                             navPath.append(.comic(ComicRoute(comic: nextComic)))
+                        },
+                        onSearchTag: { tagKeyword in
+                            navPath.append(.tagSearch(TagSearchRoute(keyword: tagKeyword)))
+                        }
+                    )
+                case .tagSearch(let tagRoute):
+                    TagAggregatedSearchView(
+                        appViewModel: appViewModel,
+                        route: tagRoute,
+                        onSelectComic: { comic in
+                            navPath.append(.comic(ComicRoute(comic: comic)))
+                        },
+                        onOpenDrilldown: { drilldownRoute in
+                            navPath.append(.tagDrilldown(drilldownRoute))
+                        }
+                    )
+                case .tagDrilldown(let drilldownRoute):
+                    SourceSearchResultView(
+                        appViewModel: appViewModel,
+                        viewModel: appViewModel.tagSearchSession(
+                            for: drilldownRoute.sessionId,
+                            initialKeyword: drilldownRoute.keyword
+                        ),
+                        onSelectComic: { comic in
+                            navPath.append(.comic(ComicRoute(comic: comic)))
                         }
                     )
                 }
@@ -66,10 +103,93 @@ struct AggregatedSearchView: View {
             }
         }
     }
+}
 
-    private var searchContent: some View {
+/// Embedded aggregated search screen pushed onto the active tab's `NavigationStack` when tapping
+/// a tag in `ComicDetailView`, preserving layer-by-layer Back navigation back to the detail page.
+struct TagAggregatedSearchView: View {
+    let appViewModel: AppViewModel
+    let route: TagSearchRoute
+    let onSelectComic: (Comic) -> Void
+    let onOpenDrilldown: (TagDrilldownRoute) -> Void
+
+    @State private var sessionViewModel: SearchViewModel
+    @State private var hasTriggeredInitialSearch = false
+
+    init(
+        appViewModel: AppViewModel,
+        route: TagSearchRoute,
+        onSelectComic: @escaping (Comic) -> Void,
+        onOpenDrilldown: @escaping (TagDrilldownRoute) -> Void
+    ) {
+        self.appViewModel = appViewModel
+        self.route = route
+        self.onSelectComic = onSelectComic
+        self.onOpenDrilldown = onOpenDrilldown
+        _sessionViewModel = State(
+            initialValue: appViewModel.tagSearchSession(
+                for: route.id,
+                initialKeyword: route.keyword
+            )
+        )
+    }
+
+    var body: some View {
+        Group {
+            if sessionViewModel.searchableSources.isEmpty {
+                TVNoSourcesOnboardingView(appViewModel: appViewModel)
+            } else {
+                AggregatedSearchContentView(
+                    appViewModel: appViewModel,
+                    viewModel: sessionViewModel,
+                    headerTitle: "标签聚合搜索：\(route.keyword)",
+                    onSelectComic: onSelectComic,
+                    onOpenDrilldown: { sourceKey in
+                        Task {
+                            await sessionViewModel.openDrilldown(for: sourceKey)
+                            let activeKeyword = sessionViewModel.lastSearchedKeyword.isEmpty
+                                ? route.keyword
+                                : sessionViewModel.lastSearchedKeyword
+                            onOpenDrilldown(
+                                TagDrilldownRoute(
+                                    sessionId: route.id,
+                                    sourceKey: sourceKey,
+                                    keyword: activeKeyword
+                                )
+                            )
+                        }
+                    }
+                )
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .task {
+            guard !hasTriggeredInitialSearch else { return }
+            hasTriggeredInitialSearch = true
+            await sessionViewModel.search(keyword: route.keyword)
+        }
+    }
+}
+
+/// Reusable multi-source aggregated search UI shared between Tab 2 and pushed tag searches.
+struct AggregatedSearchContentView: View {
+    let appViewModel: AppViewModel
+    @Bindable var viewModel: SearchViewModel
+    var headerTitle: String? = nil
+    let onSelectComic: (Comic) -> Void
+    let onOpenDrilldown: (String) -> Void
+
+    @FocusState private var isSearchFieldFocused: Bool
+
+    var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 32) {
+                if let headerTitle, !headerTitle.isEmpty {
+                    Text(headerTitle)
+                        .font(.title3.weight(.bold))
+                        .padding(.horizontal, TVLayout.horizontalPadding)
+                }
+
                 searchInputSection
                 sourceFilterSection
 
@@ -221,9 +341,7 @@ struct AggregatedSearchView: View {
                 Spacer()
 
                 Button {
-                    Task {
-                        await viewModel.openDrilldown(for: group.sourceKey)
-                    }
+                    onOpenDrilldown(group.sourceKey)
                 } label: {
                     Label("深入搜索 / 筛选", systemImage: "chevron.right")
                 }
@@ -269,16 +387,14 @@ struct AggregatedSearchView: View {
                                     comic: comic,
                                     imageCache: appViewModel.imageCache,
                                     onSelect: {
-                                        navPath.append(.comic(ComicRoute(comic: comic)))
+                                        onSelectComic(comic)
                                     }
                                 ) {
                                     Button("查看详情") {
-                                        navPath.append(.comic(ComicRoute(comic: comic)))
+                                        onSelectComic(comic)
                                     }
                                     Button("在「\(group.sourceName)」中查看更多") {
-                                        Task {
-                                            await viewModel.openDrilldown(for: group.sourceKey)
-                                        }
+                                        onOpenDrilldown(group.sourceKey)
                                     }
                                 }
                             }

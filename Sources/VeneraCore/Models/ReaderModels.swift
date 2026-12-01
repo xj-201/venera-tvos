@@ -51,25 +51,29 @@ public enum ScrollDirectionMode: String, CaseIterable, Hashable, Codable, Sendab
     }
 }
 
-/// Preset screen-width ratios for vertical webtoon images on 16:9 TV screens.
+/// Preset screen-width ratios for vertical webtoon images on 16:9 TV screens (30%–100%).
 public enum WebtoonWidthPreset: Double, CaseIterable, Hashable, Sendable {
-    case compact = 0.55
-    case balanced = 0.72
-    case wide = 0.86
+    case narrow = 0.30
+    case compact = 0.45
+    case medium = 0.60
+    case balanced = 0.75
+    case wide = 0.90
     case full = 1.0
 
     public var displayName: String {
         switch self {
-        case .compact: return "55%"
-        case .balanced: return "72%"
-        case .wide: return "86%"
+        case .narrow: return "30%"
+        case .compact: return "45%"
+        case .medium: return "60%"
+        case .balanced: return "75%"
+        case .wide: return "90%"
         case .full: return "100% 铺满"
         }
     }
 
     public static func clampedRatio(_ value: Double) -> Double {
         guard value.isFinite, value > 0 else { return 1.0 }
-        return min(1.0, max(0.45, value))
+        return min(1.0, max(0.30, value))
     }
 }
 

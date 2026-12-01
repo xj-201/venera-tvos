@@ -7,6 +7,8 @@ enum DiscoverRoute: Hashable {
     case categoryComics(String)
     case rankings
     case comic(ComicRoute)
+    case tagSearch(TagSearchRoute)
+    case tagDrilldown(TagDrilldownRoute)
 }
 
 /// Tab 1: Discover page supporting source switching, explore shelves/grids/mixed feeds,
@@ -62,6 +64,31 @@ struct DiscoverView: View {
                         initialComic: comicRoute.initialComic,
                         onSelectComic: { nextComic in
                             navPath.append(.comic(ComicRoute(comic: nextComic)))
+                        },
+                        onSearchTag: { tagKeyword in
+                            navPath.append(.tagSearch(TagSearchRoute(keyword: tagKeyword)))
+                        }
+                    )
+                case .tagSearch(let tagRoute):
+                    TagAggregatedSearchView(
+                        appViewModel: appViewModel,
+                        route: tagRoute,
+                        onSelectComic: { comic in
+                            navPath.append(.comic(ComicRoute(comic: comic)))
+                        },
+                        onOpenDrilldown: { drilldownRoute in
+                            navPath.append(.tagDrilldown(drilldownRoute))
+                        }
+                    )
+                case .tagDrilldown(let drilldownRoute):
+                    SourceSearchResultView(
+                        appViewModel: appViewModel,
+                        viewModel: appViewModel.tagSearchSession(
+                            for: drilldownRoute.sessionId,
+                            initialKeyword: drilldownRoute.keyword
+                        ),
+                        onSelectComic: { comic in
+                            navPath.append(.comic(ComicRoute(comic: comic)))
                         }
                     )
                 }

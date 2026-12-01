@@ -169,18 +169,35 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 14) {
-                Text("条漫默认图片宽度")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-
                 HStack(spacing: 16) {
-                    ForEach(WebtoonWidthPreset.allCases, id: \.self) { preset in
-                        let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.03
-                        Button(preset.displayName) {
-                            viewModel.setWebtoonWidthRatio(preset.rawValue)
-                        }
-                        .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
+                    Text("条漫默认图片宽度（30%–100%）：\(Int((viewModel.webtoonWidthRatio * 100).rounded()))%")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+
+                    Button("-5%") {
+                        viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio - 0.05)
                     }
+                    .buttonStyle(TVPillButtonStyle(tint: .orange))
+                    .disabled(viewModel.webtoonWidthRatio <= 0.301)
+
+                    Button("+5%") {
+                        viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio + 0.05)
+                    }
+                    .buttonStyle(TVPillButtonStyle(tint: .orange))
+                    .disabled(viewModel.webtoonWidthRatio >= 0.999)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(WebtoonWidthPreset.allCases, id: \.self) { preset in
+                            let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.025
+                            Button(preset.displayName) {
+                                viewModel.setWebtoonWidthRatio(preset.rawValue)
+                            }
+                            .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
+                        }
+                    }
+                    .padding(.vertical, 6)
                 }
             }
 

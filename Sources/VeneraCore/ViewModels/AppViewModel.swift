@@ -82,8 +82,10 @@ public final class AppViewModel {
     public var isLANCompanionPresented: Bool = false
     public var activeJSLoadingCount: Int = 0
 
+    private let userDefaultsSuiteName: String?
     private let jsUIDelegateBridge: AppJSUIDelegateBridge
     private var lanObservationTask: Task<Void, Never>?
+    private var tagSearchSessions: [UUID: SearchViewModel] = [:]
 
     // MARK: - Initialization
 
@@ -136,6 +138,7 @@ public final class AppViewModel {
         self.historyStore = historyStore
         self.searchService = searchService
         self.lanServer = lanServer
+        self.userDefaultsSuiteName = userDefaultsSuiteName
         self.jsUIDelegateBridge = uiBridge
 
         self.discoverViewModel = DiscoverViewModel(sourceManager: sourceManager)
@@ -180,6 +183,7 @@ public final class AppViewModel {
             cookieStore: cookieStore,
             networkClient: networkClient
         )
+        self.userDefaultsSuiteName = userDefaultsSuiteName
         self.jsUIDelegateBridge = AppJSUIDelegateBridge()
 
         self.discoverViewModel = DiscoverViewModel(sourceManager: sourceManager)
@@ -343,6 +347,41 @@ public final class AppViewModel {
         case .unknown:
             break
         }
+    }
+
+    /// Returns a dedicated aggregated `SearchViewModel` bound to a pushed tag-search route
+    /// so nested tag searches preserve their own results when popping layer by layer back to detail views.
+    public func tagSearchSession(for sessionId: UUID, initialKeyword: String) -> SearchViewModel {
+        if let existing = tagSearchSessions[sessionId] {
+            existing.updateSources(activeSources)
+            return existing
+        }
+
+        let session = SearchViewModel(
+            searchService: searchService,
+            sourceManager: sourceManager,
+            userDefaultsSuiteName: userDefaultsSuiteName
+        )
+        session.updateSources(activeSources)
+        if !searchViewModel.selectedSourceKeys.isEmpty {
+            let validKeys = Set(session.searchableSources.map(\.key))
+            let inherited = searchViewModel.selectedSourceKeys.intersection(validKeys)
+            if !inherited.isEmpty {
+                session.selectedSourceKeys = inherited
+            }
+        }
+        session.keyword = initialKeyword
+        searchViewModel.addSearchHistory(initialKeyword)
+
+        if tagSearchSessions.count >= 16, let oldestKey = tagSearchSessions.keys.first {
+            tagSearchSessions.removeValue(forKey: oldestKey)
+        }
+        tagSearchSessions[sessionId] = session
+        return session
+    }
+
+    public func releaseTagSearchSession(_ sessionId: UUID) {
+        tagSearchSessions.removeValue(forKey: sessionId)
     }
 
     public func makeComicDetailViewModel(

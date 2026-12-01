@@ -550,22 +550,6 @@ struct OnlineReaderView: View {
                     }
                 }
 
-                if viewModel.readingMode == .webtoon {
-                    HStack(spacing: 10) {
-                        Text("条漫宽度：")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-
-                        ForEach(WebtoonWidthPreset.allCases, id: \.self) { preset in
-                            let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.03
-                            Button(preset.displayName) {
-                                viewModel.setWebtoonWidthRatio(preset.rawValue)
-                            }
-                            .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
-                        }
-                    }
-                }
-
                 Button {
                     viewModel.setJogWheelEnabled(!viewModel.isJogWheelEnabled)
                 } label: {
@@ -577,6 +561,37 @@ struct OnlineReaderView: View {
                 .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .mint))
 
                 Spacer()
+            }
+
+            if viewModel.readingMode == .webtoon {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        Text("条漫宽度 \(Int((viewModel.webtoonWidthRatio * 100).rounded()))%：")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+
+                        Button("-5%") {
+                            viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio - 0.05)
+                        }
+                        .buttonStyle(TVPillButtonStyle(tint: .orange))
+                        .disabled(viewModel.webtoonWidthRatio <= 0.301)
+
+                        ForEach(WebtoonWidthPreset.allCases, id: \.self) { preset in
+                            let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.025
+                            Button(preset.displayName) {
+                                viewModel.setWebtoonWidthRatio(preset.rawValue)
+                            }
+                            .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
+                        }
+
+                        Button("+5%") {
+                            viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio + 0.05)
+                        }
+                        .buttonStyle(TVPillButtonStyle(tint: .orange))
+                        .disabled(viewModel.webtoonWidthRatio >= 0.999)
+                    }
+                    .padding(.vertical, 4)
+                }
             }
         }
         .padding(24)

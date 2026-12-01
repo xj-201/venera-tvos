@@ -5,11 +5,12 @@ import VeneraCore
 enum TVLayout {
     static let horizontalPadding: CGFloat = 64
     static let verticalPadding: CGFloat = 36
-    static let cardSpacing: CGFloat = 40
+    static let cardSpacing: CGFloat = 36
     static let shelfSpacing: CGFloat = 36
+    static let defaultCardWidth: CGFloat = 340
 
     static let posterGridColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 220, maximum: 270), spacing: 40, alignment: .top)
+        GridItem(.adaptive(minimum: 340, maximum: 410), spacing: 36, alignment: .top)
     ]
 
     static let chapterGridColumns: [GridItem] = [

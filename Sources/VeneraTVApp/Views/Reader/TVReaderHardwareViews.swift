@@ -670,7 +670,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
     private var currentColumnWidth: CGFloat {
         let baseWidth = bounds.width > 0 ? bounds.width : 1920
-        return max(320, floor(baseWidth * CGFloat(widthRatio)))
+        return max(240, floor(baseWidth * CGFloat(widthRatio)))
     }
 
     private func recalculateAllSlotHeights() {

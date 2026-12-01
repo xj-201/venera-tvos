@@ -1,6 +1,12 @@
 import SwiftUI
 import VeneraCore
 
+enum BookshelfDetailRoute: Hashable {
+    case comic(ComicRoute)
+    case tagSearch(TagSearchRoute)
+    case tagDrilldown(TagDrilldownRoute)
+}
+
 /// Tab 3: Per-source account bookshelf (`NavigationSplitView`).
 /// Strictly displays each comic source's own account-bound remote favorites (single-folder or multi-folder),
 /// with NO cross-source local bookshelf.
@@ -8,7 +14,7 @@ struct SourceBookshelfView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: BookshelfViewModel
 
-    @State private var detailNavPath: [ComicRoute] = []
+    @State private var detailNavPath: [BookshelfDetailRoute] = []
     @State private var isAddFolderSheetPresented = false
     @State private var newFolderName = ""
 
@@ -33,16 +39,44 @@ struct SourceBookshelfView: View {
                 } detail: {
                     NavigationStack(path: $detailNavPath) {
                         detailPane
-                            .navigationDestination(for: ComicRoute.self) { route in
-                                ComicDetailView(
-                                    appViewModel: appViewModel,
-                                    comicId: route.comicId,
-                                    sourceKey: route.sourceKey,
-                                    initialComic: route.initialComic,
-                                    onSelectComic: { nextComic in
-                                        detailNavPath.append(ComicRoute(comic: nextComic))
-                                    }
-                                )
+                            .navigationDestination(for: BookshelfDetailRoute.self) { route in
+                                switch route {
+                                case .comic(let comicRoute):
+                                    ComicDetailView(
+                                        appViewModel: appViewModel,
+                                        comicId: comicRoute.comicId,
+                                        sourceKey: comicRoute.sourceKey,
+                                        initialComic: comicRoute.initialComic,
+                                        onSelectComic: { nextComic in
+                                            detailNavPath.append(.comic(ComicRoute(comic: nextComic)))
+                                        },
+                                        onSearchTag: { tagKeyword in
+                                            detailNavPath.append(.tagSearch(TagSearchRoute(keyword: tagKeyword)))
+                                        }
+                                    )
+                                case .tagSearch(let tagRoute):
+                                    TagAggregatedSearchView(
+                                        appViewModel: appViewModel,
+                                        route: tagRoute,
+                                        onSelectComic: { comic in
+                                            detailNavPath.append(.comic(ComicRoute(comic: comic)))
+                                        },
+                                        onOpenDrilldown: { drilldownRoute in
+                                            detailNavPath.append(.tagDrilldown(drilldownRoute))
+                                        }
+                                    )
+                                case .tagDrilldown(let drilldownRoute):
+                                    SourceSearchResultView(
+                                        appViewModel: appViewModel,
+                                        viewModel: appViewModel.tagSearchSession(
+                                            for: drilldownRoute.sessionId,
+                                            initialKeyword: drilldownRoute.keyword
+                                        ),
+                                        onSelectComic: { comic in
+                                            detailNavPath.append(.comic(ComicRoute(comic: comic)))
+                                        }
+                                    )
+                                }
                             }
                     }
                 }
@@ -289,11 +323,11 @@ struct SourceBookshelfView: View {
                         comic: comic,
                         imageCache: appViewModel.imageCache,
                         onSelect: {
-                            detailNavPath.append(ComicRoute(comic: comic))
+                            detailNavPath.append(.comic(ComicRoute(comic: comic)))
                         }
                     ) {
                         Button("查看详情") {
-                            detailNavPath.append(ComicRoute(comic: comic))
+                            detailNavPath.append(.comic(ComicRoute(comic: comic)))
                         }
                         if source.favorites?.supportsAddOrRemove == true {
                             Button("移出收藏夹", role: .destructive) {

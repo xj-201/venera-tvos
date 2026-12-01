@@ -21,6 +21,26 @@ struct ComicRoute: Identifiable, Hashable, Sendable {
     }
 }
 
+/// Navigation route pushing an in-place aggregated search page (e.g. from a comic tag tap)
+/// so Siri Remote Back returns layer by layer back to the originating `ComicDetailView`.
+struct TagSearchRoute: Identifiable, Hashable, Sendable {
+    let id: UUID
+    let keyword: String
+
+    init(id: UUID = UUID(), keyword: String) {
+        self.id = id
+        self.keyword = keyword
+    }
+}
+
+/// Navigation route drilling down to a single source's paginated search results within a `TagSearchRoute`.
+struct TagDrilldownRoute: Identifiable, Hashable, Sendable {
+    var id: String { "\(sessionId.uuidString)#\(sourceKey)" }
+    let sessionId: UUID
+    let sourceKey: String
+    let keyword: String
+}
+
 /// Payload launching the full-screen `OnlineReaderView` from comic details or reading history.
 @MainActor
 struct ReaderLaunchTarget: Identifiable {
