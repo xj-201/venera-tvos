@@ -1,0 +1,671 @@
+import SwiftUI
+import VeneraCore
+
+/// Comic detail view displaying cover, metadata, tags, favorite/like/rating actions,
+/// chapter grid (flat & grouped), comments sheet entry, and recommendations.
+/// Strictly pure-online: omits any offline download button.
+struct ComicDetailView: View {
+    let appViewModel: AppViewModel
+    let onSelectComic: (Comic) -> Void
+
+    @Environment(ReaderPresenter.self) private var readerPresenter
+    @State private var viewModel: ComicDetailViewModel
+
+    @State private var isCommentsPresented = false
+    @State private var isFolderPickerPresented = false
+    @State private var isRatingSheetPresented = false
+    @State private var isDescriptionSheetPresented = false
+
+    init(
+        appViewModel: AppViewModel,
+        comicId: String,
+        sourceKey: String,
+        initialComic: Comic? = nil,
+        onSelectComic: @escaping (Comic) -> Void
+    ) {
+        self.appViewModel = appViewModel
+        self.onSelectComic = onSelectComic
+        _viewModel = State(
+            initialValue: appViewModel.makeComicDetailViewModel(
+                comicId: comicId,
+                sourceKey: sourceKey,
+                initialComic: initialComic
+            )
+        )
+    }
+
+    var body: some View {
+        Group {
+            if viewModel.isLoading && viewModel.details == nil {
+                ProgressView("正在加载漫画详情…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error = viewModel.errorMessage, viewModel.details == nil {
+                TVErrorRetryView(message: error) {
+                    Task { await viewModel.load() }
+                }
+            } else {
+                detailScrollContent
+            }
+        }
+        .navigationTitle(viewModel.displayTitle.isEmpty ? "漫画详情" : viewModel.displayTitle)
+        .task {
+            if viewModel.details == nil {
+                await viewModel.load()
+            } else {
+                await viewModel.refreshHistory()
+            }
+        }
+        .sheet(isPresented: $isCommentsPresented) {
+            if let details = viewModel.details {
+                CommentsView(
+                    appViewModel: appViewModel,
+                    comic: details
+                )
+            }
+        }
+        .sheet(isPresented: $isFolderPickerPresented) {
+            FavoriteFolderPickerSheet(
+                appViewModel: appViewModel,
+                viewModel: viewModel
+            )
+        }
+        .sheet(isPresented: $isRatingSheetPresented) {
+            StarRatingSheet(viewModel: viewModel)
+        }
+        .sheet(isPresented: $isDescriptionSheetPresented) {
+            NavigationStack {
+                ScrollView {
+                    Text(viewModel.details?.description ?? "")
+                        .font(.body)
+                        .padding(60)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .navigationTitle("作品简介")
+            }
+        }
+        .alert(
+            "提示",
+            isPresented: Binding(
+                get: { viewModel.actionMessage != nil },
+                set: { if !$0 { viewModel.actionMessage = nil } }
+            )
+        ) {
+            Button("确定", role: .cancel) {
+                viewModel.actionMessage = nil
+            }
+        } message: {
+            Text(viewModel.actionMessage ?? "")
+        }
+    }
+
+    private var detailScrollContent: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 40) {
+                heroHeaderSection
+
+                if let details = viewModel.details {
+                    if let desc = details.description, !desc.isEmpty {
+                        descriptionSection(desc)
+                    }
+
+                    if !details.tagGroups.isEmpty {
+                        tagsSection(details.tagGroups)
+                    }
+
+                    chaptersSection(details: details)
+
+                    if !viewModel.thumbnails.isEmpty {
+                        thumbnailsSection
+                    }
+
+                    if let recommend = details.recommend, !recommend.isEmpty {
+                        recommendSection(recommend)
+                    }
+                }
+            }
+            .padding(.vertical, TVLayout.verticalPadding)
+        }
+    }
+
+    // MARK: - Hero Header & Action Bar
+
+    private var heroHeaderSection: some View {
+        HStack(alignment: .top, spacing: 44) {
+            AsyncCachedImage(
+                url: viewModel.displayCover,
+                sourceKey: viewModel.sourceKey,
+                comicId: viewModel.comicId,
+                imageCache: appViewModel.imageCache,
+                maxPixelSize: 900
+            )
+            .frame(width: 300, height: 426)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: .black.opacity(0.45), radius: 22, y: 12)
+
+            VStack(alignment: .leading, spacing: 18) {
+                Text(viewModel.displayTitle)
+                    .font(.title.weight(.bold))
+                    .lineLimit(3)
+
+                if let subtitle = viewModel.displaySubtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+
+                metadataGrid
+
+                actionButtonsBar
+                    .padding(.top, 8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, TVLayout.horizontalPadding)
+        .focusSection()
+    }
+
+    private var metadataGrid: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let sourceName = viewModel.source?.name {
+                Label("来源：\(sourceName)", systemImage: "puzzlepiece.extension")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let author = viewModel.details?.findAuthor() {
+                Label("作者：\(author)", systemImage: "person")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let updated = viewModel.details?.findUpdateTime() ?? viewModel.details?.updateTime ?? viewModel.details?.uploadTime {
+                Label("更新：\(updated)", systemImage: "calendar")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 24) {
+                if let stars = viewModel.currentRatingStars, stars > 0 {
+                    Label(String(format: "%.1f 分", stars), systemImage: "star.fill")
+                        .foregroundStyle(.yellow)
+                }
+                if let likes = viewModel.likesCount {
+                    Label("\(likes) 喜欢", systemImage: viewModel.isLiked ? "heart.fill" : "heart")
+                        .foregroundStyle(viewModel.isLiked ? .pink : .secondary)
+                }
+                if let commentsCount = viewModel.details?.commentCount {
+                    Label("\(commentsCount) 条评论", systemImage: "bubble.right")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+        }
+    }
+
+    private var actionButtonsBar: some View {
+        HStack(spacing: 18) {
+            Button {
+                openPrimaryReader()
+            } label: {
+                Label(primaryReadButtonTitle, systemImage: "book.fill")
+            }
+            .buttonStyle(TVPillButtonStyle(isSelected: true))
+            .disabled(viewModel.details == nil)
+
+            if viewModel.supportsFavorites {
+                Button {
+                    if viewModel.isMultiFolderFavorites {
+                        isFolderPickerPresented = true
+                    } else {
+                        Task { await viewModel.toggleFavorite() }
+                    }
+                } label: {
+                    Label(
+                        viewModel.isFavorite ? "已收藏" : "收藏到源书架",
+                        systemImage: viewModel.isFavorite ? "bookmark.fill" : "bookmark"
+                    )
+                }
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isFavorite, tint: .teal))
+                .disabled(viewModel.isUpdatingFavorite)
+            }
+
+            if viewModel.source?.supportsLikeComic == true {
+                Button {
+                    Task { await viewModel.toggleLike() }
+                } label: {
+                    Label(
+                        viewModel.isLiked ? "已点赞" : "点赞",
+                        systemImage: viewModel.isLiked ? "heart.fill" : "heart"
+                    )
+                }
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isLiked, tint: .pink))
+                .disabled(viewModel.isUpdatingLike)
+            }
+
+            if viewModel.source?.supportsStarRating == true {
+                Button {
+                    isRatingSheetPresented = true
+                } label: {
+                    Label("评分", systemImage: "star")
+                }
+                .buttonStyle(TVPillButtonStyle())
+            }
+
+            if viewModel.source?.supportsComments == true || !(viewModel.details?.comments?.isEmpty ?? true) {
+                Button {
+                    isCommentsPresented = true
+                } label: {
+                    Label("评论", systemImage: "bubble.left.and.bubble.right")
+                }
+                .buttonStyle(TVPillButtonStyle())
+            }
+        }
+    }
+
+    private var primaryReadButtonTitle: String {
+        if let history = viewModel.readingHistory {
+            return "继续阅读 · \(history.progressDescription)"
+        }
+        return "开始阅读"
+    }
+
+    // MARK: - Description & Tags
+
+    private func descriptionSection(_ description: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("简介")
+                    .font(.title3.weight(.bold))
+                Spacer()
+                if description.count > 140 {
+                    Button("查看全文") {
+                        isDescriptionSheetPresented = true
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+                }
+            }
+
+            Text(description)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(4)
+        }
+        .padding(.horizontal, TVLayout.horizontalPadding)
+        .focusSection()
+    }
+
+    private func tagsSection(_ groups: [ComicTagGroup]) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("标签")
+                .font(.title3.weight(.bold))
+                .padding(.horizontal, TVLayout.horizontalPadding)
+
+            ForEach(groups) { group in
+                VStack(alignment: .leading, spacing: 10) {
+                    if !group.namespace.isEmpty {
+                        Text(group.namespace)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, TVLayout.horizontalPadding)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 12) {
+                            ForEach(group.tags, id: \.self) { tag in
+                                Button(tag) {
+                                    Task {
+                                        if let target = await viewModel.resolveTagClick(
+                                            namespace: group.namespace,
+                                            tag: tag
+                                        ) {
+                                            await appViewModel.handlePageJump(target)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(TVPillButtonStyle())
+                            }
+                        }
+                        .padding(.horizontal, TVLayout.horizontalPadding)
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+        }
+        .focusSection()
+    }
+
+    // MARK: - Chapters
+
+    private func chaptersSection(details: ComicDetails) -> some View {
+        let hasGrouped = details.chapters?.isGrouped == true
+        let groupNames = details.chapters?.groupNames ?? []
+        let displayed = viewModel.displayedChapters()
+        let activeGroupNumber: Int? = hasGrouped ? (viewModel.selectedChapterGroupIndex + 1) : nil
+
+        return VStack(alignment: .leading, spacing: 20) {
+            HStack(spacing: 18) {
+                Text("章节列表（共 \(details.chapters?.totalCount ?? 0) 话）")
+                    .font(.title3.weight(.bold))
+
+                Spacer()
+
+                Button {
+                    viewModel.reverseChapterOrder.toggle()
+                } label: {
+                    Label(
+                        viewModel.reverseChapterOrder ? "倒序排列" : "正序排列",
+                        systemImage: "arrow.up.arrow.down"
+                    )
+                }
+                .buttonStyle(TVPillButtonStyle())
+            }
+            .padding(.horizontal, TVLayout.horizontalPadding)
+
+            if hasGrouped && !groupNames.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 14) {
+                        ForEach(Array(groupNames.enumerated()), id: \.offset) { idx, name in
+                            Button(name) {
+                                viewModel.selectedChapterGroupIndex = idx
+                            }
+                            .buttonStyle(TVPillButtonStyle(
+                                isSelected: viewModel.selectedChapterGroupIndex == idx,
+                                tint: .teal
+                            ))
+                        }
+                    }
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .padding(.vertical, 4)
+                }
+            }
+
+            if displayed.isEmpty {
+                Text("该作品暂无分话列表，可直接点击「开始阅读」浏览。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+            } else {
+                LazyVGrid(columns: TVLayout.chapterGridColumns, spacing: 20) {
+                    ForEach(displayed, id: \.number) { entry in
+                        let isRead = viewModel.isChapterRead(
+                            chapterNumber: entry.number,
+                            groupNumber: activeGroupNumber
+                        )
+                        Button {
+                            openReader(
+                                chapterNumber: entry.number,
+                                pageNumber: 1,
+                                groupNumber: activeGroupNumber
+                            )
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text(entry.chapter.title)
+                                    .font(.callout.weight(.medium))
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                                if isRead {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption)
+                                }
+                            }
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 16)
+                        }
+                        .buttonStyle(TVSurfaceCardButtonStyle(isMuted: isRead))
+                    }
+                }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+            }
+        }
+        .focusSection()
+    }
+
+    // MARK: - Thumbnails & Recommendations
+
+    private var thumbnailsSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("预览图")
+                    .font(.title3.weight(.bold))
+                Spacer()
+                if viewModel.hasMoreThumbnails {
+                    Button {
+                        Task { await viewModel.loadMoreThumbnails() }
+                    } label: {
+                        if viewModel.isLoadingMoreThumbnails {
+                            ProgressView()
+                        } else {
+                            Text("加载更多预览")
+                        }
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+                }
+            }
+            .padding(.horizontal, TVLayout.horizontalPadding)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 24) {
+                    ForEach(Array(viewModel.thumbnails.enumerated()), id: \.offset) { idx, thumb in
+                        AsyncCachedImage(
+                            url: thumb,
+                            sourceKey: viewModel.sourceKey,
+                            comicId: viewModel.comicId,
+                            imageCache: appViewModel.imageCache,
+                            maxPixelSize: 540
+                        )
+                        .frame(width: 210, height: 296)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .onAppear {
+                            if idx == viewModel.thumbnails.count - 1, viewModel.hasMoreThumbnails {
+                                Task { await viewModel.loadMoreThumbnails() }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+            }
+        }
+    }
+
+    private func recommendSection(_ items: [Comic]) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("相关推荐")
+                .font(.title3.weight(.bold))
+                .padding(.horizontal, TVLayout.horizontalPadding)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 36) {
+                    ForEach(items) { rec in
+                        ComicCardView(
+                            comic: rec,
+                            imageCache: appViewModel.imageCache,
+                            onSelect: { onSelectComic(rec) }
+                        )
+                    }
+                }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .padding(.vertical, 16)
+            }
+        }
+        .focusSection()
+    }
+
+    // MARK: - Reader Launching
+
+    private func openPrimaryReader() {
+        if let history = viewModel.readingHistory {
+            openReader(
+                chapterNumber: max(1, history.chapterIndex),
+                pageNumber: max(1, history.pageIndex),
+                groupNumber: history.groupIndex
+            )
+        } else {
+            let groupNum: Int? = (viewModel.details?.chapters?.isGrouped == true) ? 1 : nil
+            openReader(chapterNumber: 1, pageNumber: 1, groupNumber: groupNum)
+        }
+    }
+
+    private func openReader(chapterNumber: Int, pageNumber: Int, groupNumber: Int?) {
+        guard let details = viewModel.details else { return }
+        let readerVM = appViewModel.makeReaderViewModel(
+            comic: details,
+            initialChapterIndex: chapterNumber,
+            initialPageIndex: pageNumber,
+            initialGroupIndex: groupNumber
+        )
+        readerPresenter.present(
+            ReaderLaunchTarget(
+                viewModel: readerVM,
+                initialChapterNumber: chapterNumber,
+                initialPageNumber: pageNumber,
+                initialGroupNumber: groupNumber,
+                onDismiss: {
+                    await viewModel.refreshHistory()
+                }
+            )
+        )
+    }
+}
+
+// MARK: - Favorite Folder Picker Sheet
+
+private struct FavoriteFolderPickerSheet: View {
+    let appViewModel: AppViewModel
+    @Bindable var viewModel: ComicDetailViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if !viewModel.isLoggedInToSource {
+                    TVEmptyStateView(
+                        systemImage: "person.crop.circle.badge.exclamationmark",
+                        title: "尚未登录「\(viewModel.source?.name ?? viewModel.sourceKey)」",
+                        message: "源内收藏夹绑定到对应漫画源账号，请先登录后再收藏。",
+                        actionTitle: "前往书架页登录"
+                    ) {
+                        dismiss()
+                        appViewModel.selectedTab = .bookshelf
+                        Task {
+                            await appViewModel.bookshelfViewModel.selectSource(viewModel.sourceKey)
+                        }
+                    }
+                } else if viewModel.isLoadingFolders && viewModel.availableFolders.isEmpty {
+                    ProgressView("正在加载收藏夹…")
+                } else if viewModel.availableFolders.isEmpty {
+                    TVEmptyStateView(
+                        systemImage: "folder",
+                        title: "暂无可选收藏夹",
+                        message: "该账号尚未创建远程收藏夹，请先在「书架」中创建。"
+                    )
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 16) {
+                            ForEach(viewModel.availableFolders) { folder in
+                                let isFavorited = viewModel.favoritedFolderIDs.contains(folder.id)
+                                Button {
+                                    Task {
+                                        await viewModel.toggleFavorite(inFolder: folder.id)
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text(folder.name)
+                                            .font(.headline)
+                                        Spacer()
+                                        if isFavorited {
+                                            Label("已收藏", systemImage: "checkmark.circle.fill")
+                                                .foregroundStyle(.green)
+                                        }
+                                    }
+                                    .padding(.horizontal, 28)
+                                    .padding(.vertical, 20)
+                                }
+                                .buttonStyle(TVSurfaceCardButtonStyle(isSelected: isFavorited))
+                                .disabled(viewModel.isUpdatingFavorite)
+                            }
+                        }
+                        .padding(60)
+                    }
+                }
+            }
+            .navigationTitle("选择源账号收藏夹")
+            .task {
+                if viewModel.isLoggedInToSource {
+                    await viewModel.loadFavoriteFoldersForPicker()
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Star Rating Sheet
+
+private struct StarRatingSheet: View {
+    @Bindable var viewModel: ComicDetailViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var halfStars: Int = 10
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 32) {
+                Text("为作品评分")
+                    .font(.title2.weight(.bold))
+
+                Text(String(format: "%.1f / 5.0 星", Double(halfStars) / 2.0))
+                    .font(.title.weight(.semibold))
+                    .foregroundStyle(.yellow)
+
+                HStack(spacing: 16) {
+                    ForEach(1...5, id: \.self) { star in
+                        let value = star * 2
+                        Button {
+                            halfStars = value
+                        } label: {
+                            Image(systemName: halfStars >= value ? "star.fill" : (halfStars == value - 1 ? "star.leadinghalf.filled" : "star"))
+                                .font(.title)
+                                .foregroundStyle(.yellow)
+                                .padding(14)
+                        }
+                        .buttonStyle(TVSurfaceCardButtonStyle(isSelected: halfStars >= value))
+                    }
+                }
+
+                HStack(spacing: 16) {
+                    Button("- 0.5 星") {
+                        halfStars = max(0, halfStars - 1)
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+
+                    Button("+ 0.5 星") {
+                        halfStars = min(10, halfStars + 1)
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+                }
+
+                HStack(spacing: 24) {
+                    Button("取消", role: .cancel) {
+                        dismiss()
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+
+                    Button(viewModel.isSubmittingRating ? "提交中…" : "提交评分") {
+                        Task {
+                            await viewModel.submitStarRating(halfStars: halfStars)
+                            dismiss()
+                        }
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: true))
+                    .disabled(viewModel.isSubmittingRating)
+                }
+            }
+            .padding(60)
+            .onAppear {
+                if let existing = viewModel.currentRatingStars {
+                    halfStars = max(0, min(10, Int((existing * 2.0).rounded())))
+                }
+            }
+        }
+    }
+}

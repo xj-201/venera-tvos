@@ -1,0 +1,43 @@
+name: VeneraTV
+options:
+  bundleIdPrefix: com.venera.tvos
+  deploymentTarget:
+    tvOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+packages:
+  VeneraTVPackage:
+    path: .
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    TVOS_DEPLOYMENT_TARGET: "17.0"
+
+targets:
+  VeneraTV:
+    type: application
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Sources/VeneraTVApp
+        excludes:
+          - Info.plist
+      - path: Resources/init.js
+        buildPhase: resources
+    dependencies:
+      - package: VeneraTVPackage
+        product: VeneraCore
+    settings:
+      base:
+        PRODUCT_NAME: VeneraTV
+        PRODUCT_BUNDLE_IDENTIFIER: com.venera.tvos.app
+        INFOPLIST_FILE: Sources/VeneraTVApp/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "3"
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+    scheme:
+      testTargets: []

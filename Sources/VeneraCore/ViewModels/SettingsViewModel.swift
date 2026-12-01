@@ -1,0 +1,355 @@
+import Foundation
+import Observation
+
+/// ViewModel managing installed `.js` comic sources, per-source settings & accounts,
+/// online image cache limits/clearing, default reading mode, and the LAN QR companion server.
+///
+/// Intentionally omits WebDAV sync, custom proxy/DNS settings UI, and offline download settings.
+@MainActor
+@Observable
+public final class SettingsViewModel {
+    private let sourceManager: ComicSourceManager
+    private let networkClient: NetworkClient
+    private let imageCache: ImageCacheService
+    private let lanServer: LANCompanionServer
+    private let userDefaultsSuiteName: String?
+
+    private static let maxCacheMBDefaultsKey = "venera.tvos.maxCacheSizeMB"
+    private static let readingModeDefaultsKey = "venera.tvos.readingMode"
+
+    public var onSourcesChanged: (@MainActor () async -> Void)?
+
+    // MARK: - Comic Source Management State
+
+    public var sources: [ComicSourceDescriptor] = []
+    public var sourceLoadErrors: [String: String] = [:]
+    public var authStates: [String: AccountAuthState] = [:]
+    public var dynamicSettingsBySource: [String: [SourceSettingItem]] = [:]
+
+    public var isReloadingSources: Bool = false
+    public var isImportingSource: Bool = false
+    public var statusMessage: String?
+    public var errorMessage: String?
+
+    // MARK: - Cache & Reader Defaults
+
+    public var cacheUsageBytes: Int64 = 0
+    public var maxCacheSizeMB: Int
+    public var defaultReadingMode: ReadingMode
+
+    public var formattedCacheUsage: String {
+        ByteCountFormatter.string(fromByteCount: cacheUsageBytes, countStyle: .file)
+    }
+
+    // MARK: - LAN QR Companion State
+
+    public var lanSession: LANCompanionSessionInfo?
+    public var lanQRCodePNG: Data?
+    public var isLANServerStarting: Bool = false
+    public var lanEventMessage: String?
+
+    // MARK: - Initialization
+
+    public init(
+        sourceManager: ComicSourceManager,
+        networkClient: NetworkClient,
+        imageCache: ImageCacheService,
+        lanServer: LANCompanionServer,
+        userDefaultsSuiteName: String? = nil
+    ) {
+        self.sourceManager = sourceManager
+        self.networkClient = networkClient
+        self.imageCache = imageCache
+        self.lanServer = lanServer
+        self.userDefaultsSuiteName = userDefaultsSuiteName
+
+        let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        let storedMB = defaults.integer(forKey: Self.maxCacheMBDefaultsKey)
+        self.maxCacheSizeMB = storedMB > 0 ? storedMB : 512
+
+        if let rawMode = defaults.string(forKey: Self.readingModeDefaultsKey),
+           let mode = ReadingMode(rawValue: rawMode) {
+            self.defaultReadingMode = mode
+        } else {
+            self.defaultReadingMode = .leftToRight
+        }
+    }
+
+    // MARK: - Source List Sync & Operations
+
+    public func updateSources(
+        _ allSources: [ComicSourceDescriptor],
+        loadErrors: [String: String]
+    ) {
+        sources = allSources
+        sourceLoadErrors = loadErrors
+        refreshAuthStates()
+    }
+
+    public func refreshAuthStates() {
+        var map: [String: AccountAuthState] = [:]
+        for source in sources {
+            map[source.key] = sourceManager.authState(sourceKey: source.key)
+        }
+        authStates = map
+    }
+
+    public func setSourceEnabled(_ enabled: Bool, sourceKey: String) async {
+        errorMessage = nil
+        do {
+            try await sourceManager.setSourceEnabled(enabled, for: sourceKey)
+            await notifySourcesChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func deleteSource(key: String) async {
+        errorMessage = nil
+        do {
+            try await sourceManager.deleteSource(key: key, deletePersistedData: true)
+            dynamicSettingsBySource.removeValue(forKey: key)
+            statusMessage = "已删除漫画源「\(key)」"
+            await notifySourcesChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func reloadSources() async {
+        isReloadingSources = true
+        errorMessage = nil
+        defer { isReloadingSources = false }
+
+        do {
+            try await sourceManager.reload()
+            dynamicSettingsBySource.removeAll()
+            statusMessage = "已重新加载全部漫画源"
+            await notifySourcesChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func importSource(fromURL urlString: String) async -> Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed) else {
+            errorMessage = "请输入有效的 .js 漫画源 URL。"
+            return false
+        }
+
+        isImportingSource = true
+        errorMessage = nil
+        defer { isImportingSource = false }
+
+        do {
+            let response = try await networkClient.fetchData(
+                url: trimmed,
+                method: "GET",
+                headers: ["Cache-Control": "no-cache"]
+            )
+            guard (200..<300).contains(response.statusCode),
+                  let script = String(data: response.data, encoding: .utf8) else {
+                throw AppError.httpError(statusCode: response.statusCode, message: "无法下载漫画源文件")
+            }
+            let fileName = url.lastPathComponent.isEmpty ? "source.js" : url.lastPathComponent
+            let descriptor = try await sourceManager.importSource(script: script, fileName: fileName)
+            statusMessage = "已导入「\(descriptor.name)」(v\(descriptor.version))"
+            await notifySourcesChanged()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func importSource(script: String, fileName: String) async -> Bool {
+        isImportingSource = true
+        errorMessage = nil
+        defer { isImportingSource = false }
+
+        do {
+            let descriptor = try await sourceManager.importSource(script: script, fileName: fileName)
+            statusMessage = "已导入「\(descriptor.name)」(v\(descriptor.version))"
+            await notifySourcesChanged()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    // MARK: - Per-Source Settings & Account
+
+    public func settingsItems(for source: ComicSourceDescriptor) -> [SourceSettingItem] {
+        dynamicSettingsBySource[source.key] ?? source.settings
+    }
+
+    public func refreshDynamicSettings(for sourceKey: String) async {
+        if let dynamic = try? await sourceManager.parser.getDynamicSettings(sourceKey: sourceKey),
+           !dynamic.isEmpty {
+            dynamicSettingsBySource[sourceKey] = dynamic
+        }
+    }
+
+    public func settingValue(forKey settingKey: String, sourceKey: String) async -> SourceSettingValue? {
+        await sourceManager.effectiveSettingValue(forKey: settingKey, sourceKey: sourceKey)
+    }
+
+    public func updateSetting(_ value: SourceSettingValue, forKey settingKey: String, sourceKey: String) async {
+        errorMessage = nil
+        do {
+            try sourceManager.setSettingValue(value, forKey: settingKey, sourceKey: sourceKey)
+            await refreshDynamicSettings(for: sourceKey)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func invokeSettingCallback(forKey settingKey: String, sourceKey: String) async {
+        errorMessage = nil
+        do {
+            try await sourceManager.parser.invokeSettingCallback(sourceKey: sourceKey, settingKey: settingKey)
+            await refreshDynamicSettings(for: sourceKey)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func loginWithPassword(sourceKey: String, username: String, password: String) async -> Bool {
+        errorMessage = nil
+        do {
+            try await sourceManager.parser.login(sourceKey: sourceKey, account: username, password: password)
+            refreshAuthStates()
+            statusMessage = "账号登录成功"
+            await notifySourcesChanged()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    public func validateCookies(sourceKey: String, values: [String]) async -> Bool {
+        errorMessage = nil
+        do {
+            let valid = try await sourceManager.parser.validateCookies(sourceKey: sourceKey, values: values)
+            refreshAuthStates()
+            if valid {
+                statusMessage = "Cookie 验证通过"
+                await notifySourcesChanged()
+            } else {
+                errorMessage = "Cookie 验证失败"
+            }
+            return valid
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    public func logoutSource(key: String) async {
+        errorMessage = nil
+        do {
+            try await sourceManager.parser.logout(sourceKey: key)
+            refreshAuthStates()
+            statusMessage = "已退出账号"
+            await notifySourcesChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Cache & Reader Defaults
+
+    public func refreshCacheUsage() async {
+        cacheUsageBytes = await imageCache.currentDiskUsageBytes()
+    }
+
+    public func setMaxCacheSizeMB(_ mb: Int) async {
+        let clamped = max(64, mb)
+        maxCacheSizeMB = clamped
+        defaults.set(clamped, forKey: Self.maxCacheMBDefaultsKey)
+        await imageCache.setMaxDiskSizeMB(clamped)
+        await refreshCacheUsage()
+    }
+
+    public func clearImageCache() async {
+        errorMessage = nil
+        do {
+            try await imageCache.clearCache()
+            await refreshCacheUsage()
+            statusMessage = "已清理在线图片缓存"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func setDefaultReadingMode(_ mode: ReadingMode) {
+        defaultReadingMode = mode
+        defaults.set(mode.rawValue, forKey: Self.readingModeDefaultsKey)
+    }
+
+    // MARK: - LAN QR Companion Server
+
+    public func startLANCompanion(targetSourceKey: String? = nil) async {
+        isLANServerStarting = true
+        errorMessage = nil
+        lanEventMessage = nil
+        defer { isLANServerStarting = false }
+
+        do {
+            let session = try await lanServer.start(targetSourceKey: targetSourceKey)
+            lanSession = session
+            lanQRCodePNG = await lanServer.qrCodePNGData
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func stopLANCompanion() async {
+        await lanServer.stop()
+        lanSession = nil
+        lanQRCodePNG = nil
+    }
+
+    public func applyLANEvent(_ event: LANCompanionEvent) async {
+        switch event {
+        case .started(let session):
+            lanSession = session
+            lanQRCodePNG = await lanServer.qrCodePNGData
+        case .stopped:
+            lanSession = nil
+            lanQRCodePNG = nil
+        case .sessionImported(_, let message):
+            lanEventMessage = message
+            lanSession = await lanServer.sessionInfo
+            refreshAuthStates()
+            await notifySourcesChanged()
+        case .sourceImported(let descriptor):
+            lanEventMessage = "已通过局域网安装漫画源「\(descriptor.name)」"
+            lanSession = await lanServer.sessionInfo
+            await notifySourcesChanged()
+        case .error(let message):
+            lanEventMessage = message
+            errorMessage = message
+        }
+    }
+
+    // MARK: - Private Helpers
+
+    private var defaults: UserDefaults {
+        if let userDefaultsSuiteName, let suite = UserDefaults(suiteName: userDefaultsSuiteName) {
+            return suite
+        }
+        return .standard
+    }
+
+    private func notifySourcesChanged() async {
+        if let onSourcesChanged {
+            await onSourcesChanged()
+        }
+    }
+}

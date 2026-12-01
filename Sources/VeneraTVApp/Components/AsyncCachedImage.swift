@@ -1,0 +1,95 @@
+import SwiftUI
+import VeneraCore
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+
+/// Loads and displays a downsampled online cover or thumbnail via `ImageCacheService`.
+struct AsyncCachedImage: View {
+    let url: String
+    let sourceKey: String?
+    let comicId: String?
+    let imageCache: ImageCacheService
+    var maxPixelSize: Int = 720
+    var contentMode: ContentMode = .fill
+
+    #if canImport(CoreGraphics)
+    @State private var cgImage: CGImage?
+    #endif
+    @State private var isLoading = false
+    @State private var didFail = false
+
+    private var taskIdentity: String {
+        "\(sourceKey ?? "")|\(comicId ?? "")|\(url)|\(maxPixelSize)"
+    }
+
+    var body: some View {
+        ZStack {
+            Color.white.opacity(0.08)
+
+            #if canImport(CoreGraphics)
+            if let cgImage {
+                Image(decorative: cgImage, scale: 1.0)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+            } else if didFail {
+                fallbackView
+            } else if isLoading {
+                ProgressView()
+                    .scaleEffect(0.85)
+            } else {
+                fallbackView
+            }
+            #else
+            fallbackView
+            #endif
+        }
+        .task(id: taskIdentity) {
+            await loadImage()
+        }
+    }
+
+    private var fallbackView: some View {
+        Image(systemName: didFail ? "photo.badge.exclamationmark" : "photo")
+            .font(.title2)
+            .foregroundStyle(.secondary)
+    }
+
+    @MainActor
+    private func loadImage() async {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            #if canImport(CoreGraphics)
+            cgImage = nil
+            #endif
+            didFail = true
+            isLoading = false
+            return
+        }
+
+        isLoading = true
+        didFail = false
+
+        #if canImport(CoreGraphics) && canImport(ImageIO)
+        do {
+            let decoded = try await imageCache.loadThumbnailCGImage(
+                url: trimmed,
+                sourceKey: sourceKey,
+                comicId: comicId,
+                maxPixelSize: maxPixelSize
+            )
+            guard !Task.isCancelled else { return }
+            cgImage = decoded
+            isLoading = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            cgImage = nil
+            didFail = true
+            isLoading = false
+        }
+        #else
+        isLoading = false
+        didFail = true
+        #endif
+    }
+}

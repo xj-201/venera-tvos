@@ -1,0 +1,116 @@
+name: Build tvOS App
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test-core:
+    name: Swift Test (VeneraCore)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16+
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          else
+            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Run VeneraCoreTests
+        run: swift test
+
+  build-tvos-ipa:
+    name: Build Unsigned tvOS IPA
+    runs-on: macos-15
+    needs: test-core
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16+
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          else
+            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build tvOS App (Unsigned arm64)
+        run: |
+          set -o pipefail
+          xcodebuild clean build \
+            -project VeneraTV.xcodeproj \
+            -scheme VeneraTV \
+            -sdk appletvos \
+            -configuration Release \
+            -derivedDataPath DerivedData \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            ASSETCATALOG_COMPILER_APPICON_NAME=""
+
+      - name: Package Unsigned IPA
+        run: |
+          APP_PATH=$(find DerivedData -name "VeneraTV.app" -type d | grep "Release-appletvos" | head -n 1)
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "Error: Could not find VeneraTV.app"
+            find DerivedData -maxdepth 5
+            exit 1
+          fi
+
+          echo "Found app bundle: $APP_PATH"
+          if [ ! -f "$APP_PATH/init.js" ]; then
+            echo "Error: init.js missing from app bundle!"
+            ls -la "$APP_PATH"
+            exit 1
+          fi
+
+          mkdir -p Payload build-output
+          cp -R "$APP_PATH" Payload/
+          zip -r -y "build-output/VeneraTV_unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh build-output/
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VeneraTV-tvOS-unsigned-ipa
+          path: build-output/VeneraTV_unsigned.ipa
+          retention-days: 14

@@ -1,0 +1,516 @@
+import Foundation
+import Observation
+
+/// ViewModel managing per-source account bookshelves (`ComicSource.favorites != nil`).
+///
+/// Strictly implements per-source remote account favorites (single-folder and multi-folder)
+/// and account authentication (`password`, `cookies`, or LAN QR `webviewCompanion`).
+/// Cross-source local bookshelves are intentionally omitted.
+@MainActor
+@Observable
+public final class BookshelfViewModel {
+    private let sourceManager: ComicSourceManager
+
+    // MARK: - Sources & Selection
+
+    public var favoriteSources: [ComicSourceDescriptor] = []
+    public var selectedSourceKey: String?
+    public var authStateBySource: [String: AccountAuthState] = [:]
+
+    public var selectedSource: ComicSourceDescriptor? {
+        guard let selectedSourceKey else { return nil }
+        return favoriteSources.first { $0.key == selectedSourceKey }
+    }
+
+    public var selectedSourceAuthState: AccountAuthState {
+        guard let selectedSourceKey else { return .loggedOut }
+        return authStateBySource[selectedSourceKey] ?? .loggedOut
+    }
+
+    public var isSelectedSourceLoggedIn: Bool {
+        guard let selectedSource else { return false }
+        if selectedSource.account == nil {
+            // Sources with favorites but no explicit account config behave as immediately accessible.
+            return true
+        }
+        return selectedSourceAuthState.isLoggedIn
+    }
+
+    // MARK: - Account Login Form State
+
+    public var usernameInput: String = ""
+    public var passwordInput: String = ""
+    public var cookieFieldInputs: [String: String] = [:]
+    public var isAuthenticating: Bool = false
+    public var authErrorMessage: String?
+
+    // MARK: - Folders & Comics State
+
+    public var folders: [FavoriteFolder] = []
+    public var selectedFolder: FavoriteFolder?
+    public var comics: [Comic] = []
+
+    public var isLoadingFolders: Bool = false
+    public var isLoadingComics: Bool = false
+    public var isLoadingMoreComics: Bool = false
+    public var isMutatingRemote: Bool = false
+    public var contentErrorMessage: String?
+
+    private var currentPage: Int = 1
+    private var maxPage: Int?
+    private var nextToken: String?
+
+    public var hasMoreComics: Bool {
+        guard let config = selectedSource?.favorites else { return false }
+        if config.usesNextToken {
+            return nextToken?.isEmpty == false
+        }
+        if let maxPage {
+            return currentPage < maxPage
+        }
+        return false
+    }
+
+    // MARK: - Initialization
+
+    public init(sourceManager: ComicSourceManager) {
+        self.sourceManager = sourceManager
+    }
+
+    // MARK: - Source Management
+
+    public func updateSources(_ enabledSources: [ComicSourceDescriptor]) async {
+        favoriteSources = enabledSources.filter(\.supportsFavorites)
+        refreshAuthStates()
+
+        if let currentKey = selectedSourceKey,
+           favoriteSources.contains(where: { $0.key == currentKey }) {
+            return
+        }
+
+        if let first = favoriteSources.first {
+            await selectSource(first.key)
+        } else {
+            selectedSourceKey = nil
+            clearContentState()
+        }
+    }
+
+    public func refreshAuthStates() {
+        var map: [String: AccountAuthState] = [:]
+        for source in favoriteSources {
+            map[source.key] = sourceManager.authState(sourceKey: source.key)
+        }
+        authStateBySource = map
+    }
+
+    public func isSourceLoggedIn(_ sourceKey: String) -> Bool {
+        if let source = favoriteSources.first(where: { $0.key == sourceKey }), source.account == nil {
+            return true
+        }
+        return authStateBySource[sourceKey]?.isLoggedIn ?? sourceManager.isLoggedIn(sourceKey: sourceKey)
+    }
+
+    public func selectSource(_ sourceKey: String) async {
+        guard let source = favoriteSources.first(where: { $0.key == sourceKey }) else { return }
+        selectedSourceKey = source.key
+        clearAuthInputs()
+        clearContentState()
+        refreshAuthStates()
+
+        if isSelectedSourceLoggedIn {
+            await loadBookshelfContent(refresh: true)
+        }
+    }
+
+    // MARK: - Account Authentication
+
+    @discardableResult
+    public func loginWithPassword() async -> Bool {
+        guard let source = selectedSource else { return false }
+        let user = usernameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pass = passwordInput
+        guard !user.isEmpty, !pass.isEmpty else {
+            authErrorMessage = "请输入账号与密码。"
+            return false
+        }
+
+        isAuthenticating = true
+        authErrorMessage = nil
+        defer { isAuthenticating = false }
+
+        do {
+            try await sourceManager.parser.login(sourceKey: source.key, account: user, password: pass)
+            passwordInput = ""
+            refreshAuthStates()
+            await loadBookshelfContent(refresh: true)
+            return true
+        } catch {
+            authErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func validateAndLoginWithCookies() async -> Bool {
+        guard let source = selectedSource,
+              let fields = source.account?.cookieFields,
+              !fields.isEmpty else {
+            return false
+        }
+
+        let values = fields.map { (cookieFieldInputs[$0] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard values.allSatisfy({ !$0.isEmpty }) else {
+            authErrorMessage = "请完整填写所有 Cookie 字段。"
+            return false
+        }
+
+        isAuthenticating = true
+        authErrorMessage = nil
+        defer { isAuthenticating = false }
+
+        do {
+            let valid = try await sourceManager.parser.validateCookies(sourceKey: source.key, values: values)
+            guard valid else {
+                authErrorMessage = "Cookie 验证失败，请检查内容是否有效或已过期。"
+                return false
+            }
+            cookieFieldInputs = [:]
+            refreshAuthStates()
+            await loadBookshelfContent(refresh: true)
+            return true
+        } catch {
+            authErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func reLoginSelectedSource() async -> Bool {
+        guard let source = selectedSource else { return false }
+        isAuthenticating = true
+        authErrorMessage = nil
+        defer { isAuthenticating = false }
+
+        do {
+            let ok = try await sourceManager.parser.reLogin(sourceKey: source.key)
+            refreshAuthStates()
+            if ok {
+                await loadBookshelfContent(refresh: true)
+            } else {
+                authErrorMessage = "没有保存的账号密码凭据，无法自动续登。"
+            }
+            return ok
+        } catch {
+            authErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    public func logoutSelectedSource() async {
+        guard let source = selectedSource else { return }
+        isAuthenticating = true
+        authErrorMessage = nil
+        defer { isAuthenticating = false }
+
+        do {
+            try await sourceManager.parser.logout(sourceKey: source.key)
+        } catch {
+            authErrorMessage = error.localizedDescription
+        }
+        refreshAuthStates()
+        clearContentState()
+    }
+
+    /// Invoked when the LAN QR companion finishes importing WebView cookies / localStorage for `sourceKey`.
+    public func handleExternalSessionImported(sourceKey: String) async {
+        refreshAuthStates()
+        if selectedSourceKey == sourceKey {
+            authErrorMessage = nil
+            await loadBookshelfContent(refresh: true)
+        }
+    }
+
+    // MARK: - Bookshelf Content Loading (Single-Folder & Multi-Folder)
+
+    public func loadBookshelfContent(refresh: Bool = false) async {
+        guard let source = selectedSource, let favConfig = source.favorites else { return }
+        guard isSelectedSourceLoggedIn else {
+            clearContentState()
+            return
+        }
+
+        if refresh {
+            contentErrorMessage = nil
+        }
+
+        if favConfig.multiFolder {
+            await loadFolders(autoSelectFirst: true)
+        } else {
+            folders = []
+            selectedFolder = nil
+            await loadComicsForCurrentSelection(refresh: true)
+        }
+    }
+
+    public func loadFolders(autoSelectFirst: Bool = true) async {
+        guard let source = selectedSource, let favConfig = source.favorites, favConfig.multiFolder else {
+            return
+        }
+
+        isLoadingFolders = true
+        contentErrorMessage = nil
+        defer { isLoadingFolders = false }
+
+        do {
+            let result = try await sourceManager.parser.loadFavoriteFolders(sourceKey: source.key, comicId: nil)
+            var loadedFolders = result.folders
+            if let allID = favConfig.allFavoritesId, !allID.isEmpty,
+               !loadedFolders.contains(where: { $0.id == allID }) {
+                loadedFolders.insert(
+                    FavoriteFolder(id: allID, name: "全部收藏", sourceKey: source.key),
+                    at: 0
+                )
+            }
+            folders = loadedFolders
+            refreshAuthStates()
+
+            if let currentFolder = selectedFolder,
+               let matching = loadedFolders.first(where: { $0.id == currentFolder.id }) {
+                selectedFolder = matching
+                await loadComicsForCurrentSelection(refresh: true)
+            } else if autoSelectFirst, let first = loadedFolders.first {
+                selectedFolder = first
+                await loadComicsForCurrentSelection(refresh: true)
+            } else {
+                selectedFolder = nil
+                comics = []
+            }
+        } catch {
+            contentErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func selectFolder(_ folder: FavoriteFolder) async {
+        selectedFolder = folder
+        await loadComicsForCurrentSelection(refresh: true)
+    }
+
+    public func clearSelectedFolder() {
+        selectedFolder = nil
+        comics = []
+        currentPage = 1
+        maxPage = nil
+        nextToken = nil
+        contentErrorMessage = nil
+    }
+
+    public func loadComicsForCurrentSelection(refresh: Bool = false) async {
+        guard let source = selectedSource, let favConfig = source.favorites else { return }
+        if favConfig.multiFolder && selectedFolder == nil {
+            comics = []
+            return
+        }
+
+        if refresh {
+            comics = []
+            currentPage = 1
+            maxPage = nil
+            nextToken = nil
+            contentErrorMessage = nil
+        }
+
+        isLoadingComics = true
+        contentErrorMessage = nil
+        defer { isLoadingComics = false }
+
+        do {
+            let folderID = favConfig.multiFolder ? selectedFolder?.id : nil
+            let result: ComicPageResult
+            if favConfig.usesNextToken {
+                result = try await sourceManager.parser.loadFavoriteComicsNext(
+                    sourceKey: source.key,
+                    nextToken: nil,
+                    folderId: folderID
+                )
+            } else {
+                result = try await sourceManager.parser.loadFavoriteComics(
+                    sourceKey: source.key,
+                    page: 1,
+                    folderId: folderID
+                )
+            }
+            comics = result.comics
+            maxPage = result.maxPage
+            nextToken = result.nextToken
+            currentPage = 1
+            refreshAuthStates()
+        } catch {
+            contentErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func loadMoreComics() async {
+        guard !isLoadingComics, !isLoadingMoreComics, hasMoreComics,
+              let source = selectedSource, let favConfig = source.favorites else {
+            return
+        }
+
+        isLoadingMoreComics = true
+        defer { isLoadingMoreComics = false }
+
+        do {
+            let folderID = favConfig.multiFolder ? selectedFolder?.id : nil
+            let nextPage = currentPage + 1
+            let result: ComicPageResult
+            if favConfig.usesNextToken {
+                result = try await sourceManager.parser.loadFavoriteComicsNext(
+                    sourceKey: source.key,
+                    nextToken: nextToken,
+                    folderId: folderID
+                )
+            } else {
+                result = try await sourceManager.parser.loadFavoriteComics(
+                    sourceKey: source.key,
+                    page: nextPage,
+                    folderId: folderID
+                )
+            }
+            comics.append(contentsOf: result.comics)
+            maxPage = result.maxPage ?? maxPage
+            nextToken = result.nextToken
+            currentPage = nextPage
+        } catch {
+            contentErrorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Remote Favorite & Folder Mutations
+
+    public func canDeleteFolder(_ folder: FavoriteFolder) -> Bool {
+        guard let config = selectedSource?.favorites, config.supportsDeleteFolder else {
+            return false
+        }
+        return folder.id != config.allFavoritesId
+    }
+
+    @discardableResult
+    public func removeFavorite(comic: Comic) async -> Bool {
+        guard let source = selectedSource,
+              source.favorites?.supportsAddOrRemove == true else {
+            return false
+        }
+
+        isMutatingRemote = true
+        contentErrorMessage = nil
+        defer { isMutatingRemote = false }
+
+        do {
+            let folderID = selectedFolder?.id ?? ""
+            try await sourceManager.parser.addOrDeleteFavorite(
+                sourceKey: comic.sourceKey,
+                comicId: comic.id,
+                folderId: folderID,
+                isAdding: false,
+                favoriteId: comic.favoriteId
+            )
+            comics.removeAll { $0.id == comic.id && $0.sourceKey == comic.sourceKey }
+            return true
+        } catch {
+            contentErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func addFavorite(comicId: String, folderId: String = "") async -> Bool {
+        guard let source = selectedSource,
+              source.favorites?.supportsAddOrRemove == true else {
+            return false
+        }
+
+        isMutatingRemote = true
+        contentErrorMessage = nil
+        defer { isMutatingRemote = false }
+
+        do {
+            try await sourceManager.parser.addOrDeleteFavorite(
+                sourceKey: source.key,
+                comicId: comicId,
+                folderId: folderId,
+                isAdding: true,
+                favoriteId: nil
+            )
+            await loadComicsForCurrentSelection(refresh: true)
+            return true
+        } catch {
+            contentErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func createFolder(name: String) async -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let source = selectedSource,
+              source.favorites?.supportsAddFolder == true else {
+            return false
+        }
+
+        isMutatingRemote = true
+        contentErrorMessage = nil
+        defer { isMutatingRemote = false }
+
+        do {
+            try await sourceManager.parser.addFavoriteFolder(sourceKey: source.key, name: trimmed)
+            await loadFolders(autoSelectFirst: selectedFolder == nil)
+            return true
+        } catch {
+            contentErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func deleteFolder(_ folder: FavoriteFolder) async -> Bool {
+        guard canDeleteFolder(folder), let source = selectedSource else {
+            return false
+        }
+
+        isMutatingRemote = true
+        contentErrorMessage = nil
+        defer { isMutatingRemote = false }
+
+        do {
+            try await sourceManager.parser.deleteFavoriteFolder(sourceKey: source.key, folderId: folder.id)
+            if selectedFolder?.id == folder.id {
+                selectedFolder = nil
+            }
+            await loadFolders(autoSelectFirst: true)
+            return true
+        } catch {
+            contentErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    // MARK: - Private Cleanup Helpers
+
+    private func clearAuthInputs() {
+        usernameInput = ""
+        passwordInput = ""
+        cookieFieldInputs = [:]
+        authErrorMessage = nil
+    }
+
+    private func clearContentState() {
+        folders = []
+        selectedFolder = nil
+        comics = []
+        currentPage = 1
+        maxPage = nil
+        nextToken = nil
+        contentErrorMessage = nil
+    }
+}

@@ -1,0 +1,139 @@
+import SwiftUI
+import VeneraCore
+
+/// Tab 4: Online reading history with one-click resume reading (`OnlineReaderView`)
+/// and comic detail drill-down.
+struct HistoryView: View {
+    let appViewModel: AppViewModel
+    @Bindable var viewModel: HistoryViewModel
+    @Environment(ReaderPresenter.self) private var readerPresenter
+
+    @State private var navPath: [ComicRoute] = []
+    @State private var isClearConfirmPresented = false
+
+    var body: some View {
+        NavigationStack(path: $navPath) {
+            Group {
+                if viewModel.isLoading && viewModel.items.isEmpty {
+                    ProgressView("正在加载阅读历史…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let error = viewModel.errorMessage, viewModel.items.isEmpty {
+                    TVErrorRetryView(message: error) {
+                        Task { await viewModel.load() }
+                    }
+                } else if viewModel.items.isEmpty {
+                    TVEmptyStateView(
+                        systemImage: "clock",
+                        title: "暂无阅读历史",
+                        message: "开始在线阅读漫画后，这里会自动记录您的阅读章节与页码进度。"
+                    )
+                } else {
+                    historyContent
+                }
+            }
+            .navigationTitle("历史")
+            .navigationDestination(for: ComicRoute.self) { route in
+                ComicDetailView(
+                    appViewModel: appViewModel,
+                    comicId: route.comicId,
+                    sourceKey: route.sourceKey,
+                    initialComic: route.initialComic,
+                    onSelectComic: { nextComic in
+                        navPath.append(ComicRoute(comic: nextComic))
+                    }
+                )
+            }
+            .task {
+                await viewModel.load()
+            }
+            .alert("确认清空全部阅读历史？", isPresented: $isClearConfirmPresented) {
+                Button("取消", role: .cancel) {}
+                Button("清空", role: .destructive) {
+                    Task { await viewModel.clearAll() }
+                }
+            } message: {
+                Text("清空后将移除本地保存的全部阅读章节与页码进度。")
+            }
+        }
+    }
+
+    private var historyContent: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 28) {
+                HStack(spacing: 18) {
+                    Text("最近阅读（\(viewModel.items.count) 部）")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    Button {
+                        Task { await viewModel.refreshAllMetadata() }
+                    } label: {
+                        Label(
+                            viewModel.isRefreshingMetadata ? "同步元数据中…" : "刷新信息",
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+                    .disabled(viewModel.isRefreshingMetadata)
+
+                    Button(role: .destructive) {
+                        isClearConfirmPresented = true
+                    } label: {
+                        Label("清空历史", systemImage: "trash")
+                    }
+                    .buttonStyle(TVPillButtonStyle(tint: .red))
+                }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .focusSection()
+
+                LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
+                    ForEach(viewModel.items) { item in
+                        ComicCardView(
+                            comic: item.toComic(),
+                            imageCache: appViewModel.imageCache,
+                            badgeText: sourceName(for: item.sourceKey),
+                            onSelect: {
+                                resumeReading(item)
+                            }
+                        ) {
+                            Button("继续阅读") {
+                                resumeReading(item)
+                            }
+                            Button("查看漫画详情") {
+                                navPath.append(ComicRoute(
+                                    comicId: item.comicId,
+                                    sourceKey: item.sourceKey,
+                                    initialComic: item.toComic()
+                                ))
+                            }
+                            Button("删除此记录", role: .destructive) {
+                                Task { await viewModel.deleteItem(item) }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .focusSection()
+            }
+            .padding(.vertical, TVLayout.verticalPadding)
+        }
+    }
+
+    private func resumeReading(_ item: HistoryItem) {
+        let readerVM = appViewModel.makeReaderViewModel(from: item)
+        readerPresenter.present(
+            ReaderLaunchTarget(
+                viewModel: readerVM,
+                initialChapterNumber: max(1, item.chapterIndex),
+                initialPageNumber: max(1, item.pageIndex),
+                initialGroupNumber: item.groupIndex
+            )
+        )
+    }
+
+    private func sourceName(for key: String) -> String {
+        appViewModel.allSources.first { $0.key == key }?.name ?? key
+    }
+}

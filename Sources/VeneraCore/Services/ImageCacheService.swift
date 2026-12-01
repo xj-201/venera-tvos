@@ -1,0 +1,546 @@
+import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+#if canImport(ImageIO)
+import ImageIO
+#endif
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+
+/// Online-only image caching and 4K tvOS downsampling service.
+///
+/// Combines a memory `NSCache` (bounded by byte cost), a bounded disk cache inside the system
+/// `Caches` directory (never permanent offline storage), in-flight request deduplication,
+/// Venera JS `onImageLoad` / `onThumbnailLoad` / `onResponse` / `modifyImage` hooks,
+/// and `CGImageSource` hardware-friendly downsampling for Apple TV 4K memory ceilings.
+public actor ImageCacheService {
+    public let cacheDirectory: URL
+    private let networkClient: NetworkClient
+    private let sourceManager: ComicSourceManager?
+
+    private let dataCache = LockedDataMemoryCache()
+    #if canImport(CoreGraphics)
+    private let decodedImageCache = LockedCGImageMemoryCache()
+    #endif
+
+    private var inFlightDataTasks: [String: Task<Data, any Error>] = [:]
+    private var maxDiskSizeBytes: Int64
+    private var fileManager: FileManager { .default }
+
+    public init(
+        networkClient: NetworkClient,
+        sourceManager: ComicSourceManager? = nil,
+        cacheDirectory: URL? = nil,
+        maxMemoryDataMB: Int = 96,
+        maxMemoryDecodedMB: Int = 128,
+        maxDiskSizeMB: Int = 512
+    ) {
+        self.networkClient = networkClient
+        self.sourceManager = sourceManager
+        if let cacheDirectory {
+            self.cacheDirectory = cacheDirectory
+        } else {
+            let cachesDir = FileManager.default.urls(
+                for: .cachesDirectory,
+                in: .userDomainMask
+            ).first ?? FileManager.default.temporaryDirectory
+            self.cacheDirectory = cachesDir.appendingPathComponent("VeneraImageCache", isDirectory: true)
+        }
+        self.maxDiskSizeBytes = Int64(max(16, maxDiskSizeMB)) * 1024 * 1024
+        self.dataCache.configure(totalCostLimit: max(8, maxMemoryDataMB) * 1024 * 1024, countLimit: 256)
+        #if canImport(CoreGraphics)
+        self.decodedImageCache.configure(totalCostLimit: max(8, maxMemoryDecodedMB) * 1024 * 1024, countLimit: 120)
+        #endif
+        try? FileManager.default.createDirectory(at: self.cacheDirectory, withIntermediateDirectories: true)
+    }
+
+    // MARK: - Public Loading APIs
+
+    /// Loads and caches a comic page image, applying source `onImageLoad`, `onResponse`,
+    /// `modifyImage`, and `onLoadFailed` hooks when present.
+    public func loadPageImageData(
+        imageKey: String,
+        sourceKey: String?,
+        comicId: String,
+        episodeId: String?
+    ) async throws -> Data {
+        let cacheKey = Self.pageCacheKey(
+            imageKey: imageKey,
+            sourceKey: sourceKey,
+            comicId: comicId,
+            episodeId: episodeId
+        )
+        return try await fetchCachedOrDownload(cacheKey: cacheKey) { [self] in
+            try await self.downloadPageImageData(
+                imageKey: imageKey,
+                sourceKey: sourceKey,
+                comicId: comicId,
+                episodeId: episodeId
+            )
+        }
+    }
+
+    /// Loads and caches a cover or thumbnail image, applying `onThumbnailLoad` if configured.
+    public func loadThumbnailData(
+        url rawURL: String,
+        sourceKey: String?,
+        comicId: String? = nil
+    ) async throws -> Data {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw AppError.imageLoadFailed("Empty thumbnail URL")
+        }
+        let cacheKey = Self.thumbnailCacheKey(url: trimmed, sourceKey: sourceKey, comicId: comicId)
+        return try await fetchCachedOrDownload(cacheKey: cacheKey) { [self] in
+            try await self.downloadThumbnailData(url: trimmed, sourceKey: sourceKey, comicId: comicId)
+        }
+    }
+
+    /// Returns cached bytes from memory or disk without hitting the network.
+    public func cachedData(forKey cacheKey: String) -> Data? {
+        if let memoryData = dataCache.data(forKey: cacheKey) {
+            return memoryData
+        }
+        let diskURL = diskFileURL(forKey: cacheKey)
+        guard fileManager.fileExists(atPath: diskURL.path),
+              let data = try? Data(contentsOf: diskURL),
+              !data.isEmpty else {
+            return nil
+        }
+        touchDiskFile(at: diskURL)
+        dataCache.setData(data, forKey: cacheKey)
+        return data
+    }
+
+    #if canImport(CoreGraphics) && canImport(ImageIO)
+    /// Decodes and caches a downsampled `CGImage` capped at `maxPixelSize` on its longest edge
+    /// to stay safely within Apple TV 4K memory limits.
+    public func downsampledCGImage(
+        forKey cacheKey: String,
+        data: Data,
+        maxPixelSize: Int = 3840
+    ) -> CGImage? {
+        let clampedPixels = max(64, maxPixelSize)
+        let decodedKey = "\(cacheKey)#px\(clampedPixels)"
+        if let cached = decodedImageCache.image(forKey: decodedKey) {
+            return cached
+        }
+        guard let image = Self.downsampleCGImage(data: data, maxPixelSize: clampedPixels) else {
+            return nil
+        }
+        let estimatedBytes = image.bytesPerRow * image.height
+        decodedImageCache.setImage(image, forKey: decodedKey, cost: max(1, estimatedBytes))
+        return image
+    }
+
+    /// Convenience helper loading thumbnail bytes and decoding a downsampled `CGImage`.
+    public func loadThumbnailCGImage(
+        url: String,
+        sourceKey: String?,
+        comicId: String? = nil,
+        maxPixelSize: Int = 720
+    ) async throws -> CGImage {
+        let data = try await loadThumbnailData(url: url, sourceKey: sourceKey, comicId: comicId)
+        let key = Self.thumbnailCacheKey(url: url, sourceKey: sourceKey, comicId: comicId)
+        guard let image = downsampledCGImage(forKey: key, data: data, maxPixelSize: maxPixelSize) else {
+            throw AppError.imageLoadFailed("Failed to decode thumbnail image")
+        }
+        return image
+    }
+
+    /// Convenience helper loading comic page bytes and decoding a downsampled `CGImage`.
+    public func loadPageCGImage(
+        imageKey: String,
+        sourceKey: String?,
+        comicId: String,
+        episodeId: String?,
+        maxPixelSize: Int = 3840
+    ) async throws -> CGImage {
+        let data = try await loadPageImageData(
+            imageKey: imageKey,
+            sourceKey: sourceKey,
+            comicId: comicId,
+            episodeId: episodeId
+        )
+        let key = Self.pageCacheKey(
+            imageKey: imageKey,
+            sourceKey: sourceKey,
+            comicId: comicId,
+            episodeId: episodeId
+        )
+        guard let image = downsampledCGImage(forKey: key, data: data, maxPixelSize: maxPixelSize) else {
+            throw AppError.imageLoadFailed("Failed to decode comic page image")
+        }
+        return image
+    }
+
+    /// Performs `CGImageSource` incremental thumbnail downsampling without allocating a full-res bitmap.
+    public static func downsampleCGImage(data: Data, maxPixelSize: Int) -> CGImage? {
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return nil
+        }
+
+        // Check intrinsic dimensions first so small images are not unnecessarily upscaled.
+        var targetMaxPixel = max(64, maxPixelSize)
+        if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = properties[kCGImagePropertyPixelWidth] as? Int,
+           let height = properties[kCGImagePropertyPixelHeight] as? Int {
+            let maxDimension = max(width, height)
+            if maxDimension > 0 && maxDimension < targetMaxPixel {
+                targetMaxPixel = maxDimension
+            }
+        }
+
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: targetMaxPixel,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary)
+    }
+    #endif
+
+    // MARK: - Cache Management
+
+    /// Updates the disk cache ceiling in megabytes and evicts oldest entries if needed.
+    public func setMaxDiskSizeMB(_ mb: Int) {
+        maxDiskSizeBytes = Int64(max(16, mb)) * 1024 * 1024
+        enforceDiskLimitIfNeeded()
+    }
+
+    /// Computes current on-disk cache footprint in bytes.
+    public func currentDiskUsageBytes() -> Int64 {
+        guard let enumerator = fileManager.enumerator(
+            at: cacheDirectory,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true,
+                  let size = values.fileSize else {
+                continue
+            }
+            total += Int64(size)
+        }
+        return total
+    }
+
+    /// Purges both memory `NSCache` entries and the online disk cache directory.
+    public func clearCache() throws {
+        for task in inFlightDataTasks.values {
+            task.cancel()
+        }
+        inFlightDataTasks.removeAll()
+        dataCache.removeAll()
+        #if canImport(CoreGraphics)
+        decodedImageCache.removeAll()
+        #endif
+        if fileManager.fileExists(atPath: cacheDirectory.path) {
+            try fileManager.removeItem(at: cacheDirectory)
+        }
+        try fileManager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+    }
+
+    // MARK: - Cache Keys
+
+    public static func pageCacheKey(
+        imageKey: String,
+        sourceKey: String?,
+        comicId: String,
+        episodeId: String?
+    ) -> String {
+        "page:\(sourceKey ?? "direct"):\(comicId):\(episodeId ?? "0"):\(imageKey)"
+    }
+
+    public static func thumbnailCacheKey(
+        url: String,
+        sourceKey: String?,
+        comicId: String? = nil
+    ) -> String {
+        if let comicId, !comicId.isEmpty {
+            return "thumb:\(sourceKey ?? "direct"):\(comicId):\(url)"
+        }
+        return "thumb:\(sourceKey ?? "direct"):\(url)"
+    }
+
+    // MARK: - Private Download & Deduplication
+
+    private func fetchCachedOrDownload(
+        cacheKey: String,
+        loader: @escaping @Sendable () async throws -> Data
+    ) async throws -> Data {
+        if let cached = cachedData(forKey: cacheKey) {
+            return cached
+        }
+
+        if let existingTask = inFlightDataTasks[cacheKey] {
+            return try await existingTask.value
+        }
+
+        let task = Task<Data, any Error> {
+            try await loader()
+        }
+        inFlightDataTasks[cacheKey] = task
+
+        defer {
+            inFlightDataTasks.removeValue(forKey: cacheKey)
+        }
+
+        let data = try await task.value
+        guard !data.isEmpty else {
+            throw AppError.imageLoadFailed("Downloaded image payload was empty")
+        }
+        storeData(data, forKey: cacheKey)
+        return data
+    }
+
+    private func downloadPageImageData(
+        imageKey: String,
+        sourceKey: String?,
+        comicId: String,
+        episodeId: String?
+    ) async throws -> Data {
+        var config: ImageLoadingConfig
+        if let sourceKey, let sourceManager {
+            config = try await sourceManager.parser.getImageLoadingConfig(
+                sourceKey: sourceKey,
+                imageKey: imageKey,
+                comicId: comicId,
+                episodeId: episodeId
+            )
+        } else {
+            config = ImageLoadingConfig()
+        }
+
+        var retriesRemaining = 4
+        while true {
+            let currentToken = config.hookToken
+            do {
+                let targetURL = config.url ?? imageKey
+                let response = try await networkClient.fetchData(
+                    url: targetURL,
+                    method: config.method ?? "GET",
+                    headers: config.headers,
+                    bodyData: config.bodyData,
+                    bodyString: config.bodyString
+                )
+                guard (200..<300).contains(response.statusCode) else {
+                    throw AppError.httpError(statusCode: response.statusCode, message: "Image fetch failed")
+                }
+
+                var processed = response.data
+                if config.hasOnResponseHook, let currentToken, let sourceManager {
+                    processed = try await sourceManager.engine.invokeImageOnResponse(
+                        hookToken: currentToken,
+                        data: processed
+                    )
+                }
+                if let modifyScript = config.modifyImageScript, !modifyScript.isEmpty, let sourceManager {
+                    processed = try await sourceManager.engine.modifyImage(
+                        data: processed,
+                        script: modifyScript
+                    )
+                }
+
+                if let currentToken, let sourceManager {
+                    await sourceManager.engine.releaseImageHook(hookToken: currentToken)
+                }
+                return processed
+            } catch {
+                if config.hasOnLoadFailedHook,
+                   let currentToken,
+                   let sourceManager,
+                   retriesRemaining > 0,
+                   let nextConfig = try? await sourceManager.engine.invokeImageOnLoadFailed(hookToken: currentToken) {
+                    await sourceManager.engine.releaseImageHook(hookToken: currentToken)
+                    config = nextConfig
+                    retriesRemaining -= 1
+                    continue
+                }
+                if let currentToken, let sourceManager {
+                    await sourceManager.engine.releaseImageHook(hookToken: currentToken)
+                }
+                throw error
+            }
+        }
+    }
+
+    private func downloadThumbnailData(
+        url rawURL: String,
+        sourceKey: String?,
+        comicId: String?
+    ) async throws -> Data {
+        var config = ImageLoadingConfig()
+        if let sourceKey, let sourceManager {
+            config = try await sourceManager.parser.getThumbnailLoadingConfig(
+                sourceKey: sourceKey,
+                imageKey: rawURL
+            )
+        }
+
+        let currentToken = config.hookToken
+        defer {
+            if let currentToken, let sourceManager {
+                Task {
+                    await sourceManager.engine.releaseImageHook(hookToken: currentToken)
+                }
+            }
+        }
+
+        let resolvedURL = config.url ?? rawURL
+        if resolvedURL.hasPrefix("cover."), let sourceKey, let comicId, let sourceManager {
+            let details = try await sourceManager.parser.loadComicInfo(sourceKey: sourceKey, comicId: comicId)
+            return try await loadThumbnailData(url: details.cover, sourceKey: sourceKey, comicId: nil)
+        }
+
+        let response = try await networkClient.fetchData(
+            url: resolvedURL,
+            method: config.method ?? "GET",
+            headers: config.headers,
+            bodyData: config.bodyData,
+            bodyString: config.bodyString
+        )
+        guard (200..<300).contains(response.statusCode) else {
+            throw AppError.httpError(statusCode: response.statusCode, message: "Thumbnail fetch failed")
+        }
+
+        var data = response.data
+        if config.hasOnResponseHook, let currentToken, let sourceManager {
+            data = try await sourceManager.engine.invokeImageOnResponse(
+                hookToken: currentToken,
+                data: data
+            )
+        }
+        return data
+    }
+
+    // MARK: - Disk Storage & Eviction
+
+    private func storeData(_ data: Data, forKey cacheKey: String) {
+        dataCache.setData(data, forKey: cacheKey)
+        let diskURL = diskFileURL(forKey: cacheKey)
+        try? fileManager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        try? data.write(to: diskURL, options: [.atomic])
+        enforceDiskLimitIfNeeded()
+    }
+
+    private func touchDiskFile(at url: URL) {
+        try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+    }
+
+    private func enforceDiskLimitIfNeeded() {
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: cacheDirectory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+
+        var files: [(url: URL, size: Int64, modified: Date)] = []
+        var totalSize: Int64 = 0
+        for url in entries {
+            guard let values = try? url.resourceValues(
+                forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+            ), values.isRegularFile == true else {
+                continue
+            }
+            let size = Int64(values.fileSize ?? 0)
+            let modified = values.contentModificationDate ?? .distantPast
+            files.append((url: url, size: size, modified: modified))
+            totalSize += size
+        }
+
+        guard totalSize > maxDiskSizeBytes else { return }
+
+        let targetSize = Int64(Double(maxDiskSizeBytes) * 0.8)
+        let sortedOldestFirst = files.sorted { $0.modified < $1.modified }
+        for file in sortedOldestFirst {
+            guard totalSize > targetSize else { break }
+            try? fileManager.removeItem(at: file.url)
+            totalSize -= file.size
+        }
+    }
+
+    private func diskFileURL(forKey cacheKey: String) -> URL {
+        cacheDirectory.appendingPathComponent(Self.sha256Hex(cacheKey), isDirectory: false)
+    }
+
+    private static func sha256Hex(_ string: String) -> String {
+        #if canImport(CryptoKit)
+        let digest = SHA256.hash(data: Data(string.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+        #else
+        var hash: UInt64 = 14695981039346656037
+        for byte in string.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return String(format: "%016llx", hash)
+        #endif
+    }
+}
+
+private final class DataBox: NSObject {
+    let data: Data
+    init(_ data: Data) { self.data = data }
+}
+
+private final class LockedDataMemoryCache: @unchecked Sendable {
+    private let cache = NSCache<NSString, DataBox>()
+
+    func configure(totalCostLimit: Int, countLimit: Int) {
+        cache.totalCostLimit = totalCostLimit
+        cache.countLimit = countLimit
+    }
+
+    func data(forKey key: String) -> Data? {
+        cache.object(forKey: key as NSString)?.data
+    }
+
+    func setData(_ data: Data, forKey key: String) {
+        cache.setObject(DataBox(data), forKey: key as NSString, cost: max(1, data.count))
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+}
+
+#if canImport(CoreGraphics)
+private final class CGImageBox: NSObject {
+    let image: CGImage
+    init(_ image: CGImage) { self.image = image }
+}
+
+private final class LockedCGImageMemoryCache: @unchecked Sendable {
+    private let cache = NSCache<NSString, CGImageBox>()
+
+    func configure(totalCostLimit: Int, countLimit: Int) {
+        cache.totalCostLimit = totalCostLimit
+        cache.countLimit = countLimit
+    }
+
+    func image(forKey key: String) -> CGImage? {
+        cache.object(forKey: key as NSString)?.image
+    }
+
+    func setImage(_ image: CGImage, forKey key: String, cost: Int) {
+        cache.setObject(CGImageBox(image), forKey: key as NSString, cost: max(1, cost))
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+}
+#endif

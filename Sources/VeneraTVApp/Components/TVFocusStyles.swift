@@ -1,0 +1,228 @@
+import SwiftUI
+import VeneraCore
+
+/// Shared tvOS Focus Engine grid constants and reusable focus button styles.
+enum TVLayout {
+    static let horizontalPadding: CGFloat = 64
+    static let verticalPadding: CGFloat = 36
+    static let cardSpacing: CGFloat = 40
+    static let shelfSpacing: CGFloat = 36
+
+    static let posterGridColumns: [GridItem] = [
+        GridItem(.adaptive(minimum: 220, maximum: 270), spacing: 40, alignment: .top)
+    ]
+
+    static let chapterGridColumns: [GridItem] = [
+        GridItem(.adaptive(minimum: 240, maximum: 320), spacing: 24, alignment: .top)
+    ]
+}
+
+/// Focus-reactive button style for poster cards with scale-up and border highlight.
+struct TVPosterCardButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+
+    var cornerRadius: CGFloat = 16
+    var focusScale: CGFloat = 1.07
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.98 : (isFocused ? focusScale : 1.0))
+            .shadow(
+                color: isFocused ? .white.opacity(0.28) : .black.opacity(0.35),
+                radius: isFocused ? 20 : 8,
+                x: 0,
+                y: isFocused ? 10 : 4
+            )
+            .animation(.spring(response: 0.25, dampingFraction: 0.78), value: isFocused)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// Focus-reactive pill button style for source switchers, category tags, and filter chips.
+struct TVPillButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+
+    var isSelected: Bool = false
+    var tint: Color = .accentColor
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout.weight(isSelected ? .semibold : .medium))
+            .foregroundStyle(foregroundColor)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            .background(backgroundShape)
+            .overlay(
+                Capsule()
+                    .strokeBorder(borderColor, lineWidth: isFocused ? 3 : 1)
+            )
+            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
+            .shadow(color: isFocused ? .white.opacity(0.22) : .clear, radius: 12, y: 6)
+            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
+    }
+
+    private var foregroundColor: Color {
+        if isFocused {
+            return .black
+        }
+        return isSelected ? .white : .primary
+    }
+
+    @ViewBuilder
+    private var backgroundShape: some View {
+        if isFocused {
+            Capsule().fill(Color.white)
+        } else if isSelected {
+            Capsule().fill(tint.opacity(0.85))
+        } else {
+            Capsule().fill(Color.white.opacity(0.12))
+        }
+    }
+
+    private var borderColor: Color {
+        if isFocused {
+            return .white
+        }
+        return isSelected ? tint : .white.opacity(0.18)
+    }
+}
+
+/// Focus-reactive surface button style for chapter tiles, folder rows, and action cards.
+struct TVSurfaceCardButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+
+    var isSelected: Bool = false
+    var isMuted: Bool = false
+    var cornerRadius: CGFloat = 14
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isFocused ? Color.black : (isMuted ? Color.secondary : Color.primary))
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(backgroundColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: isFocused ? 3 : 1)
+            )
+            .scaleEffect(configuration.isPressed ? 0.97 : (isFocused ? 1.05 : 1.0))
+            .shadow(color: isFocused ? .white.opacity(0.24) : .clear, radius: 14, y: 6)
+            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
+    }
+
+    private var backgroundColor: Color {
+        if isFocused {
+            return .white
+        }
+        if isSelected {
+            return Color.accentColor.opacity(0.32)
+        }
+        return Color.white.opacity(isMuted ? 0.06 : 0.11)
+    }
+
+    private var borderColor: Color {
+        if isFocused {
+            return .white
+        }
+        return isSelected ? Color.accentColor : Color.white.opacity(0.14)
+    }
+}
+
+/// Shared empty-state placeholder for tvOS views.
+struct TVEmptyStateView: View {
+    let systemImage: String
+    let title: String
+    let message: String
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: systemImage)
+                .font(.system(size: 56))
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.title3.weight(.semibold))
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 680)
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(TVPillButtonStyle(isSelected: true))
+                    .padding(.top, 6)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(48)
+    }
+}
+
+/// Shared error & retry block for tvOS views.
+struct TVErrorRetryView: View {
+    let message: String
+    let retryTitle: String
+    let onRetry: () -> Void
+    var secondaryTitle: String? = nil
+    var onSecondary: (() -> Void)? = nil
+
+    init(
+        message: String,
+        retryTitle: String = "重试",
+        onRetry: @escaping () -> Void,
+        secondaryTitle: String? = nil,
+        onSecondary: (() -> Void)? = nil
+    ) {
+        self.message = message
+        self.retryTitle = retryTitle
+        self.onRetry = onRetry
+        self.secondaryTitle = secondaryTitle
+        self.onSecondary = onSecondary
+    }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 52))
+                .foregroundStyle(.orange)
+            Text("加载失败")
+                .font(.title3.weight(.semibold))
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 740)
+            HStack(spacing: 20) {
+                Button(retryTitle, action: onRetry)
+                    .buttonStyle(TVPillButtonStyle(isSelected: true))
+                if let secondaryTitle, let onSecondary {
+                    Button(secondaryTitle, action: onSecondary)
+                        .buttonStyle(TVPillButtonStyle())
+                }
+            }
+            .padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(48)
+    }
+}
+
+/// Shared onboarding view displayed when no `.js` comic sources are installed/enabled yet.
+struct TVNoSourcesOnboardingView: View {
+    let appViewModel: AppViewModel
+
+    var body: some View {
+        TVEmptyStateView(
+            systemImage: "puzzlepiece.extension",
+            title: "暂无可用漫画源",
+            message: "请通过「局域网扫码上传」从手机浏览器导入 Venera .js 漫画源文件，或前往「设置 → 漫画源管理」通过 URL 导入并启用。",
+            actionTitle: "打开局域网扫码传源"
+        ) {
+            Task {
+                await appViewModel.presentLANCompanion()
+            }
+        }
+    }
+}

@@ -1,0 +1,77 @@
+import SwiftUI
+import VeneraCore
+
+/// Navigation route pushing `ComicDetailView` within any tab's `NavigationStack`.
+struct ComicRoute: Identifiable, Hashable, Sendable {
+    var id: String { "\(sourceKey)@\(comicId)" }
+    let comicId: String
+    let sourceKey: String
+    let initialComic: Comic?
+
+    init(comic: Comic) {
+        self.comicId = comic.id
+        self.sourceKey = comic.sourceKey
+        self.initialComic = comic
+    }
+
+    init(comicId: String, sourceKey: String, initialComic: Comic? = nil) {
+        self.comicId = comicId
+        self.sourceKey = sourceKey
+        self.initialComic = initialComic
+    }
+}
+
+/// Payload launching the full-screen `OnlineReaderView` from comic details or reading history.
+@MainActor
+struct ReaderLaunchTarget: Identifiable {
+    let id = UUID()
+    let viewModel: ReaderViewModel
+    let initialChapterNumber: Int
+    let initialPageNumber: Int
+    let initialGroupNumber: Int?
+    let onDismiss: (@MainActor () async -> Void)?
+
+    init(
+        viewModel: ReaderViewModel,
+        initialChapterNumber: Int = 1,
+        initialPageNumber: Int = 1,
+        initialGroupNumber: Int? = nil,
+        onDismiss: (@MainActor () async -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.initialChapterNumber = initialChapterNumber
+        self.initialPageNumber = initialPageNumber
+        self.initialGroupNumber = initialGroupNumber
+        self.onDismiss = onDismiss
+    }
+}
+
+/// Coordinates full-screen reader presentation above the root `TabView`.
+@MainActor
+@Observable
+final class ReaderPresenter {
+    var activeTarget: ReaderLaunchTarget?
+
+    func present(_ target: ReaderLaunchTarget) {
+        activeTarget = target
+    }
+
+    func dismiss() {
+        activeTarget = nil
+    }
+}
+
+@main
+struct VeneraTVApp: App {
+    @State private var appViewModel = AppViewModel()
+
+    var body: some Scene {
+        WindowGroup {
+            RootTabView(appViewModel: appViewModel)
+                .preferredColorScheme(.dark)
+                .task {
+                    await appViewModel.initialize()
+                }
+        }
+    }
+}
