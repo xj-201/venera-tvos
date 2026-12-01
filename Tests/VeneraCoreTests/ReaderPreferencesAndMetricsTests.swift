@@ -1,0 +1,230 @@
+import XCTest
+@testable import VeneraCore
+
+private actor ReaderTestHTTPTransport: JSHTTPTransport {
+    func sendRequest(_ request: JSHTTPRequest) async throws -> JSHTTPResponse {
+        JSHTTPResponse(statusCode: 200, headers: [:], bodyText: "{}")
+    }
+}
+
+final class ReaderPreferencesAndMetricsTests: XCTestCase {
+    private static func repoInitJSURL() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Resources/init.js")
+    }
+
+    private func makeTempDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("venera-reader-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testComicPreferredEngagementMetricPriorityAndFormatting() throws {
+        let bothMetrics = Comic(
+            id: "c1",
+            sourceKey: "picacg",
+            title: "Both Metrics",
+            cover: "https://example.com/1.jpg",
+            tags: ["校园", "恋爱"],
+            likesCount: 18291,
+            favoriteCount: 9500
+        )
+        XCTAssertEqual(bothMetrics.preferredEngagementMetric?.count, 18291)
+        XCTAssertEqual(bothMetrics.preferredEngagementMetric?.isLikes, true)
+        XCTAssertEqual(Comic.formatCompactCount(18291), "1.8万")
+
+        let onlyFavorite = Comic(
+            id: "c2",
+            sourceKey: "komiic",
+            title: "Fav Only",
+            cover: "https://example.com/2.jpg",
+            likesCount: nil,
+            favoriteCount: 432
+        )
+        XCTAssertEqual(onlyFavorite.preferredEngagementMetric?.count, 432)
+        XCTAssertEqual(onlyFavorite.preferredEngagementMetric?.isLikes, false)
+        XCTAssertEqual(Comic.formatCompactCount(432), "432")
+
+        let neitherMetric = Comic(
+            id: "c3",
+            sourceKey: "copy",
+            title: "None",
+            cover: "https://example.com/3.jpg"
+        )
+        XCTAssertNil(neitherMetric.preferredEngagementMetric)
+
+        let encoded = try JSONEncoder().encode(bothMetrics)
+        let decoded = try JSONDecoder().decode(Comic.self, from: encoded)
+        XCTAssertEqual(decoded.likesCount, 18291)
+        XCTAssertEqual(decoded.favoriteCount, 9500)
+        XCTAssertEqual(decoded.tags, ["校园", "恋爱"])
+    }
+
+    func testReadingModesAndWebtoonWidthClamping() {
+        XCTAssertFalse(ReadingMode.leftToRight.isDoublePage)
+        XCTAssertFalse(ReadingMode.rightToLeft.isDoublePage)
+        XCTAssertTrue(ReadingMode.doublePageLeftToRight.isDoublePage)
+        XCTAssertTrue(ReadingMode.doublePageRightToLeft.isDoublePage)
+        XCTAssertFalse(ReadingMode.webtoon.isDoublePage)
+
+        XCTAssertTrue(ReadingMode.rightToLeft.isRightToLeft)
+        XCTAssertTrue(ReadingMode.doublePageRightToLeft.isRightToLeft)
+        XCTAssertFalse(ReadingMode.doublePageLeftToRight.isRightToLeft)
+
+        XCTAssertTrue(ReadingMode.doublePageLeftToRight.isPaged)
+        XCTAssertFalse(ReadingMode.webtoon.isPaged)
+
+        XCTAssertEqual(WebtoonWidthPreset.clampedRatio(0.1), 0.45, accuracy: 0.0001)
+        XCTAssertEqual(WebtoonWidthPreset.clampedRatio(1.5), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(WebtoonWidthPreset.clampedRatio(.nan), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(WebtoonWidthPreset.clampedRatio(0.72), 0.72, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func testReaderViewModelDoublePageSpreadStartIdempotencyAndWebtoonSync() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pluginJS = """
+        class ReaderTestSource extends ComicSource {
+            name = "Reader Test Source"
+            key = "reader_test"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            explore = [
+                {
+                    title: "List",
+                    type: "multiComicPage",
+                    load: async () => ({
+                        comics: [
+                            new Comic({
+                                id: "c1",
+                                title: "Metric Comic",
+                                cover: "https://example.com/c.jpg",
+                                tags: ["TagA", "TagB"],
+                                likes: 1200,
+                                favorites: 300
+                            })
+                        ],
+                        maxPage: 1
+                    })
+                }
+            ]
+
+            comic = {
+                loadInfo: async (id) => new ComicDetails({
+                    title: "Test Comic",
+                    cover: "https://example.com/c.jpg",
+                    chapters: {
+                        "ep1": "第1话",
+                        "ep2": "第2话"
+                    }
+                }),
+                loadEp: async (comicId, epId) => ({
+                    images: [
+                        "https://example.com/" + epId + "/1.jpg",
+                        "https://example.com/" + epId + "/2.jpg",
+                        "https://example.com/" + epId + "/3.jpg",
+                        "https://example.com/" + epId + "/4.jpg",
+                        "https://example.com/" + epId + "/5.jpg"
+                    ]
+                })
+            }
+        }
+        """
+
+        let manager = ComicSourceManager(
+            sourcesDirectory: dir,
+            initScriptURL: Self.repoInitJSURL(),
+            httpTransport: ReaderTestHTTPTransport()
+        )
+        _ = try await manager.importSource(script: pluginJS, fileName: "reader_test.js")
+
+        let exploreResult = try await manager.parser.loadExplorePage(sourceKey: "reader_test", pageTitle: "List", page: 1)
+        XCTAssertEqual(exploreResult.comics.first?.likesCount, 1200)
+        XCTAssertEqual(exploreResult.comics.first?.favoriteCount, 300)
+        XCTAssertEqual(exploreResult.comics.first?.preferredEngagementMetric?.count, 1200)
+        XCTAssertEqual(exploreResult.comics.first?.preferredEngagementMetric?.isLikes, true)
+
+        let suiteName = "venera.reader.test.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let imageCache = ImageCacheService(
+            networkClient: NetworkClient(),
+            sourceManager: manager,
+            cacheDirectory: dir.appendingPathComponent("cache", isDirectory: true)
+        )
+        let historyStore = HistoryStore(storageURL: dir.appendingPathComponent("history.json"))
+
+        let vm = ReaderViewModel(
+            sourceKey: "reader_test",
+            comicId: "c1",
+            sourceManager: manager,
+            imageCache: imageCache,
+            historyStore: historyStore,
+            userDefaultsSuiteName: suiteName
+        )
+
+        await vm.start(initialChapterNumber: 1, initialPageNumber: 1)
+        XCTAssertEqual(vm.currentChapterContext?.chapterId, "ep1")
+        XCTAssertEqual(vm.pages.count, 5)
+
+        // Switching chapter then calling start() again must NOT reset back to chapter 1.
+        await vm.selectChapter(id: "ep2")
+        XCTAssertEqual(vm.currentChapterContext?.chapterId, "ep2")
+        await vm.start(initialChapterNumber: 1, initialPageNumber: 1)
+        XCTAssertEqual(vm.currentChapterContext?.chapterId, "ep2")
+
+        // Double-page spread pairing + wide-image fallback
+        vm.setReadingMode(.doublePageLeftToRight)
+        XCTAssertEqual(vm.displayedPageIndices, [0, 1])
+
+        await vm.goToNextPage()
+        XCTAssertEqual(vm.currentPageIndex, 2)
+
+        // Mark page 2 as wide (> 1.15 aspect ratio): must render alone.
+        vm.updatePageAspectRatio(1.6, forPageAt: 2)
+        XCTAssertEqual(vm.displayedPageIndices, [2])
+
+        await vm.goToNextPage()
+        XCTAssertEqual(vm.currentPageIndex, 3)
+        XCTAssertEqual(vm.displayedPageIndices, [3, 4])
+
+        // Stepping backwards from [3, 4] past wide page 2 stops at [2] instead of [1].
+        await vm.goToPreviousPage()
+        XCTAssertEqual(vm.currentPageIndex, 2)
+
+        // Webtoon jump vs scroll-sync separation
+        vm.setReadingMode(.webtoon)
+        let tokenAfterSwitch = vm.webtoonJumpRequest?.token
+        vm.updateVisibleWebtoonPage(4)
+        XCTAssertEqual(vm.currentPageIndex, 4)
+        XCTAssertEqual(vm.webtoonJumpRequest?.token, tokenAfterSwitch)
+
+        vm.jumpToPage(1)
+        XCTAssertEqual(vm.currentPageIndex, 1)
+        XCTAssertEqual(vm.webtoonJumpRequest?.pageIndex, 1)
+        XCTAssertNotEqual(vm.webtoonJumpRequest?.token, tokenAfterSwitch)
+
+        // Scroll direction, webtoon width & jog wheel persistence
+        vm.setScrollDirection(.traditional)
+        vm.setWebtoonWidthRatio(0.72)
+        vm.setJogWheelEnabled(false)
+
+        let settingsVM = SettingsViewModel(
+            sourceManager: manager,
+            imageCache: imageCache,
+            lanCompanion: LANCompanionServer(sourceManager: manager, cookieStore: CookieStore()),
+            userDefaultsSuiteName: suiteName
+        )
+        XCTAssertEqual(settingsVM.defaultReadingMode, .webtoon)
+        XCTAssertEqual(settingsVM.scrollDirection, .traditional)
+        XCTAssertEqual(settingsVM.webtoonWidthRatio, 0.72, accuracy: 0.0001)
+        XCTAssertFalse(settingsVM.isJogWheelEnabled)
+    }
+}

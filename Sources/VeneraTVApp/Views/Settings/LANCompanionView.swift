@@ -21,7 +21,7 @@ struct LANCompanionView: View {
                 }
                 .padding(60)
             }
-            .navigationTitle("局域网扫码助手")
+            .toolbar(.hidden, for: .navigationBar)
             .onAppear {
                 selectedTargetSourceKey = viewModel.lanSession?.targetSourceKey
             }

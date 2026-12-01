@@ -71,7 +71,7 @@ struct SourceSearchResultView: View {
             }
             .padding(.vertical, TVLayout.verticalPadding)
         }
-        .navigationTitle(viewModel.drilldownSource?.name ?? "源内搜索")
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     private var keywordHeaderBar: some View {

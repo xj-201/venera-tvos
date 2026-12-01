@@ -24,12 +24,12 @@ struct SourceBookshelfView: View {
                     ) {
                         Task { await appViewModel.presentLANCompanion() }
                     }
-                    .navigationTitle("书架")
+                    .toolbar(.hidden, for: .navigationBar)
                 }
             } else {
                 NavigationSplitView {
                     sidebarContent
-                        .navigationTitle("漫画源书架")
+                        .toolbar(.hidden, for: .navigationBar)
                 } detail: {
                     NavigationStack(path: $detailNavPath) {
                         detailPane
@@ -128,7 +128,7 @@ struct SourceBookshelfView: View {
                     }
                     .padding(.vertical, TVLayout.verticalPadding)
                 }
-                .navigationTitle(source.favorites?.title ?? source.name)
+                .toolbar(.hidden, for: .navigationBar)
             }
         } else {
             TVEmptyStateView(
@@ -448,7 +448,7 @@ struct SourceBookshelfView: View {
             .padding(.horizontal, TVLayout.horizontalPadding)
             .padding(.vertical, TVLayout.verticalPadding)
         }
-        .navigationTitle(source.name)
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     private var createFolderSheet: some View {

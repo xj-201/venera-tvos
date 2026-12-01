@@ -1585,6 +1585,17 @@ private extension ComicSourceParser {
         let language = ArrayBufferBridge.stringValue(value.forProperty("language"))
         let favoriteId = ArrayBufferBridge.stringValue(value.forProperty("favoriteId"))
         let stars = doubleValue(value.forProperty("stars"))
+        let likesCount = intValue(value.forProperty("likesCount"))
+            ?? intValue(value.forProperty("likes"))
+            ?? intValue(value.forProperty("totalLikes"))
+            ?? intValue(value.forProperty("likeCount"))
+            ?? intValue(value.forProperty("total_likes"))
+        let favoriteCount = intValue(value.forProperty("favoriteCount"))
+            ?? intValue(value.forProperty("favoritesCount"))
+            ?? intValue(value.forProperty("favorites"))
+            ?? intValue(value.forProperty("bookmarks"))
+            ?? intValue(value.forProperty("collections"))
+            ?? intValue(value.forProperty("favouriteCount"))
 
         return Comic(
             id: id,
@@ -1597,7 +1608,9 @@ private extension ComicSourceParser {
             maxPage: maxPage,
             language: language,
             favoriteId: favoriteId,
-            stars: stars
+            stars: stars,
+            likesCount: likesCount,
+            favoriteCount: favoriteCount
         )
     }
 

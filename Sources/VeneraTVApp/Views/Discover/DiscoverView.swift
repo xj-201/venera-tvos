@@ -27,7 +27,7 @@ struct DiscoverView: View {
                     discoverContent
                 }
             }
-            .navigationTitle("发现")
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: DiscoverRoute.self) { route in
                 switch route {
                 case .categories:

@@ -14,9 +14,33 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
     public let favoriteId: String?
     /// Star rating in the range `0.0...5.0`.
     public let stars: Double?
+    /// Optional number of likes exposed by some comic sources.
+    public let likesCount: Int?
+    /// Optional number of favorites/bookmarks exposed by some comic sources.
+    public let favoriteCount: Int?
 
     /// Globally unique identifier across comic sources (`"\(sourceKey)@\(id)"`).
     public var uniqueID: String { "\(sourceKey)@\(id)" }
+
+    /// Preferred engagement metric for list cards:
+    /// prefers `likesCount` when both are available, falls back to `favoriteCount`, or `nil` if neither exists.
+    public var preferredEngagementMetric: (count: Int, isLikes: Bool)? {
+        if let likesCount {
+            return (likesCount, true)
+        }
+        if let favoriteCount {
+            return (favoriteCount, false)
+        }
+        return nil
+    }
+
+    public static func formatCompactCount(_ count: Int) -> String {
+        if count >= 10_000 {
+            let wan = Double(count) / 10_000.0
+            return String(format: wan >= 100 ? "%.0f万" : "%.1f万", wan)
+        }
+        return "\(count)"
+    }
 
     public init(
         id: String,
@@ -29,7 +53,9 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
         maxPage: Int? = nil,
         language: String? = nil,
         favoriteId: String? = nil,
-        stars: Double? = nil
+        stars: Double? = nil,
+        likesCount: Int? = nil,
+        favoriteCount: Int? = nil
     ) {
         self.id = id
         self.sourceKey = sourceKey
@@ -42,6 +68,8 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
         self.language = language
         self.favoriteId = favoriteId
         self.stars = stars
+        self.likesCount = likesCount
+        self.favoriteCount = favoriteCount
     }
 
     public static func == (lhs: Comic, rhs: Comic) -> Bool {
@@ -66,6 +94,8 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
         case language
         case favoriteId
         case stars
+        case likesCount
+        case favoriteCount
     }
 
     public init(from decoder: any Decoder) throws {
@@ -83,6 +113,8 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
         self.language = try container.decodeIfPresent(String.self, forKey: .language)
         self.favoriteId = try container.decodeIfPresent(String.self, forKey: .favoriteId)
         self.stars = try container.decodeIfPresent(Double.self, forKey: .stars)
+        self.likesCount = try container.decodeIfPresent(Int.self, forKey: .likesCount)
+        self.favoriteCount = try container.decodeIfPresent(Int.self, forKey: .favoriteCount)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -98,6 +130,8 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
         try container.encodeIfPresent(language, forKey: .language)
         try container.encodeIfPresent(favoriteId, forKey: .favoriteId)
         try container.encodeIfPresent(stars, forKey: .stars)
+        try container.encodeIfPresent(likesCount, forKey: .likesCount)
+        try container.encodeIfPresent(favoriteCount, forKey: .favoriteCount)
     }
 }
 

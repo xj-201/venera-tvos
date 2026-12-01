@@ -38,7 +38,7 @@ struct SettingsView: View {
                 .padding(.vertical, TVLayout.verticalPadding)
                 .padding(.horizontal, TVLayout.horizontalPadding)
             }
-            .navigationTitle("设置")
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
                 case .sourceManagement:
@@ -131,16 +131,74 @@ struct SettingsView: View {
     }
 
     private var readingDefaultsSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("阅读默认模式")
+        VStack(alignment: .leading, spacing: 22) {
+            Text("阅读默认设置")
                 .font(.title3.weight(.bold))
 
-            HStack(spacing: 18) {
-                ForEach(ReadingMode.allCases, id: \.self) { mode in
-                    Button(mode.displayName) {
-                        viewModel.setDefaultReadingMode(mode)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("默认阅读模式")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        ForEach(ReadingMode.allCases, id: \.self) { mode in
+                            Button(mode.displayName) {
+                                viewModel.setDefaultReadingMode(mode)
+                            }
+                            .buttonStyle(TVPillButtonStyle(isSelected: viewModel.defaultReadingMode == mode))
+                        }
                     }
-                    .buttonStyle(TVPillButtonStyle(isSelected: viewModel.defaultReadingMode == mode))
+                    .padding(.vertical, 6)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text("触控板滑动 / 滚动方向")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 16) {
+                    ForEach(ScrollDirectionMode.allCases, id: \.self) { direction in
+                        Button(direction.displayName) {
+                            viewModel.setScrollDirection(direction)
+                        }
+                        .buttonStyle(TVPillButtonStyle(isSelected: viewModel.scrollDirection == direction, tint: .indigo))
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text("条漫默认图片宽度")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 16) {
+                    ForEach(WebtoonWidthPreset.allCases, id: \.self) { preset in
+                        let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.03
+                        Button(preset.displayName) {
+                            viewModel.setWebtoonWidthRatio(preset.rawValue)
+                        }
+                        .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text("遥控器圆环时间线微调")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 16) {
+                    Button {
+                        viewModel.setJogWheelEnabled(!viewModel.isJogWheelEnabled)
+                    } label: {
+                        Label(
+                            viewModel.isJogWheelEnabled ? "已开启：沿圆环顺/逆时针画圈微调跳转" : "已关闭圆环手势",
+                            systemImage: viewModel.isJogWheelEnabled ? "dial.medium.fill" : "dial.medium"
+                        )
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .mint))
                 }
             }
         }

@@ -3,10 +3,13 @@ import VeneraCore
 #if canImport(CoreGraphics)
 import CoreGraphics
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 
-/// Full-screen pure-online tvOS comic reader supporting LTR, RTL, and Vertical Webtoon modes,
-/// sliding-window preloading, Siri Remote navigation, and Play/Pause HUD overlay.
-/// Strictly omits any offline download UI.
+/// Full-screen pure-online tvOS comic reader supporting single-page, double-page spread,
+/// continuous vertical Webtoon mode, natural/traditional scroll directions, Siri Remote
+/// circular jog-wheel timeline scrubbing, and a Play/Pause HUD overlay.
 struct OnlineReaderView: View {
     @Bindable var viewModel: ReaderViewModel
     let appViewModel: AppViewModel
@@ -15,37 +18,94 @@ struct OnlineReaderView: View {
     let initialGroupNumber: Int?
     let onClose: () -> Void
 
-    @FocusState private var isPagedCanvasFocused: Bool
-    @FocusState private var focusedWebtoonPageIndex: Int?
     @State private var isChapterPickerPresented = false
     @State private var isChapterCommentsPresented = false
+    @State private var isJogOverlayVisible = false
+    @State private var jogHideTask: Task<Void, Never>?
+
+    @FocusState private var focusedOverlayControl: OverlayControlFocus?
+
+    private enum OverlayControlFocus: Hashable {
+        case resume
+        case chapterPicker
+    }
+
+    private var isControlsLocked: Bool {
+        viewModel.isOverlayVisible || isChapterPickerPresented || isChapterCommentsPresented
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
             readerContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
 
-            if viewModel.isOverlayVisible {
+            if isJogOverlayVisible && !isControlsLocked && !viewModel.pages.isEmpty {
+                jogTimelineScrubber
+                    .transition(.opacity)
+            }
+
+            if viewModel.isOverlayVisible && !isChapterPickerPresented && !isChapterCommentsPresented {
                 hudOverlay
                     .transition(.opacity)
             }
+
+            if isChapterPickerPresented {
+                ReaderChapterPickerOverlay(
+                    viewModel: viewModel,
+                    onClose: {
+                        isChapterPickerPresented = false
+                    },
+                    onSelectChapter: { flatIndex in
+                        isChapterPickerPresented = false
+                        viewModel.isOverlayVisible = false
+                        Task {
+                            await viewModel.flushProgress()
+                            await viewModel.loadChapter(at: flatIndex, initialPageIndex: 0)
+                        }
+                    }
+                )
+                .transition(.opacity)
+            }
+
+            if isChapterCommentsPresented,
+               let details = viewModel.details,
+               let chapter = viewModel.currentChapterContext {
+                ReaderCommentsOverlay(
+                    appViewModel: appViewModel,
+                    comic: details,
+                    episodeId: chapter.chapterId,
+                    onClose: {
+                        isChapterCommentsPresented = false
+                    }
+                )
+                .transition(.opacity)
+            }
         }
         .animation(.easeInOut(duration: 0.18), value: viewModel.isOverlayVisible)
+        .animation(.easeInOut(duration: 0.18), value: isChapterPickerPresented)
+        .animation(.easeInOut(duration: 0.18), value: isChapterCommentsPresented)
+        .animation(.easeInOut(duration: 0.15), value: isJogOverlayVisible)
         .onPlayPauseCommand {
+            guard !isChapterPickerPresented && !isChapterCommentsPresented else { return }
             viewModel.toggleOverlay()
         }
         .onChange(of: viewModel.isOverlayVisible) { _, visible in
-            if !visible {
-                if viewModel.readingMode.isPaged {
-                    isPagedCanvasFocused = true
-                } else {
-                    focusedWebtoonPageIndex = viewModel.currentPageIndex
+            if visible {
+                isJogOverlayVisible = false
+                DispatchQueue.main.async {
+                    focusedOverlayControl = .resume
                 }
             }
         }
         .onExitCommand {
-            if viewModel.isOverlayVisible {
+            if isChapterPickerPresented {
+                isChapterPickerPresented = false
+            } else if isChapterCommentsPresented {
+                isChapterCommentsPresented = false
+            } else if viewModel.isOverlayVisible {
                 viewModel.isOverlayVisible = false
             } else {
                 onClose()
@@ -57,28 +117,12 @@ struct OnlineReaderView: View {
                 initialPageNumber: initialPageNumber,
                 initialGroupNumber: initialGroupNumber
             )
-            if viewModel.readingMode.isPaged {
-                isPagedCanvasFocused = true
-            } else {
-                focusedWebtoonPageIndex = viewModel.currentPageIndex
-            }
         }
         .onDisappear {
+            jogHideTask?.cancel()
             let vm = viewModel
             Task { @MainActor in
                 await vm.cleanupOnDisappear()
-            }
-        }
-        .sheet(isPresented: $isChapterPickerPresented) {
-            ReaderChapterPickerSheet(viewModel: viewModel)
-        }
-        .sheet(isPresented: $isChapterCommentsPresented) {
-            if let details = viewModel.details, let chapter = viewModel.currentChapterContext {
-                CommentsView(
-                    appViewModel: appViewModel,
-                    comic: details,
-                    episodeId: chapter.chapterId
-                )
             }
         }
     }
@@ -126,34 +170,131 @@ struct OnlineReaderView: View {
     }
 
     private var pagedReaderCanvas: some View {
-        ZStack {
-            ReaderPageImageView(
-                viewModel: viewModel,
-                pageIndex: viewModel.currentPageIndex,
-                maxPixelSize: 3840
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // Focusable Siri Remote primary-action responder when HUD is hidden.
-            if !viewModel.isOverlayVisible {
-                Button {
-                    Task { await viewModel.goToNextPage() }
-                } label: {
-                    Color.clear
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
+        let indices = viewModel.displayedPageIndices
+        return ZStack {
+            if indices.count == 2 {
+                let leftIndex = viewModel.readingMode.isRightToLeft ? indices[1] : indices[0]
+                let rightIndex = viewModel.readingMode.isRightToLeft ? indices[0] : indices[1]
+                HStack(spacing: 4) {
+                    ReaderPageImageView(
+                        viewModel: viewModel,
+                        pageIndex: leftIndex,
+                        maxPixelSize: 3840,
+                        alignment: .trailing
+                    )
+                    ReaderPageImageView(
+                        viewModel: viewModel,
+                        pageIndex: rightIndex,
+                        maxPixelSize: 3840,
+                        alignment: .leading
+                    )
                 }
-                .buttonStyle(.plain)
-                .focused($isPagedCanvasFocused)
-                .onAppear {
-                    isPagedCanvasFocused = true
-                }
-                .onMoveCommand { direction in
-                    handlePagedMove(direction)
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+            } else if let singleIndex = indices.first {
+                ReaderPageImageView(
+                    viewModel: viewModel,
+                    pageIndex: singleIndex,
+                    maxPixelSize: 3840,
+                    alignment: .center
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
             }
 
-            if !viewModel.isOverlayVisible {
+            #if canImport(UIKit)
+            PagedReaderControlOverlay(
+                readingMode: viewModel.readingMode,
+                scrollDirection: viewModel.scrollDirection,
+                isJogWheelEnabled: viewModel.isJogWheelEnabled,
+                isControlsLocked: isControlsLocked,
+                onPreviousPage: {
+                    Task { await viewModel.goToPreviousPage() }
+                },
+                onNextPage: {
+                    Task { await viewModel.goToNextPage() }
+                },
+                onToggleOverlay: {
+                    viewModel.toggleOverlay()
+                },
+                onJogStep: { delta in
+                    handleJogStep(delta)
+                },
+                onJogEnded: {
+                    scheduleJogOverlayHide()
+                }
+            )
+            .ignoresSafeArea()
+            #endif
+
+            if !isControlsLocked {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Text(pageIndicatorLabel(for: indices))
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(.black.opacity(0.65), in: Capsule())
+                            .padding(28)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func pageIndicatorLabel(for indices: [Int]) -> String {
+        if indices.count == 2 {
+            return "\(indices[0] + 1)-\(indices[1] + 1) / \(viewModel.totalPages)"
+        }
+        return "\(viewModel.currentDisplayPageNumber) / \(viewModel.totalPages)"
+    }
+
+    @ViewBuilder
+    private var webtoonReaderCanvas: some View {
+        #if canImport(UIKit)
+        ZStack {
+            WebtoonScrollContainerView(
+                chapterId: viewModel.currentChapterContext?.chapterId ?? "ch-\(viewModel.currentChapterFlatIndex)",
+                pageCount: viewModel.pages.count,
+                pageStates: viewModel.pageStates,
+                pageAspectRatios: viewModel.pageAspectRatios,
+                widthRatio: viewModel.webtoonWidthRatio,
+                scrollDirection: viewModel.scrollDirection,
+                isJogWheelEnabled: viewModel.isJogWheelEnabled,
+                isControlsLocked: isControlsLocked,
+                jumpRequest: viewModel.webtoonJumpRequest,
+                imageProvider: { pageIndex in
+                    await loadWebtoonUIImage(at: pageIndex)
+                },
+                onVisiblePageChanged: { pageIndex in
+                    viewModel.updateVisibleWebtoonPage(pageIndex)
+                },
+                onPageAspectRatio: { pageIndex, ratio in
+                    viewModel.updatePageAspectRatio(ratio, forPageAt: pageIndex)
+                },
+                onToggleOverlay: {
+                    viewModel.toggleOverlay()
+                },
+                onJogStep: { delta in
+                    handleJogStep(delta)
+                },
+                onJogEnded: {
+                    scheduleJogOverlayHide()
+                },
+                onNextChapter: {
+                    Task { await viewModel.nextChapter() }
+                },
+                onPreviousChapter: {
+                    Task { await viewModel.previousChapter(jumpToLastPage: true) }
+                }
+            )
+            .ignoresSafeArea()
+
+            if !isControlsLocked {
                 VStack {
                     Spacer()
                     HStack {
@@ -163,65 +304,105 @@ struct OnlineReaderView: View {
                             .foregroundStyle(.white.opacity(0.88))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
-                            .background(.black.opacity(0.6), in: Capsule())
+                            .background(.black.opacity(0.65), in: Capsule())
                             .padding(28)
                     }
                 }
                 .allowsHitTesting(false)
             }
         }
+        #else
+        ScrollView(.vertical) {
+            LazyVStack(spacing: 0) {
+                ForEach(viewModel.pages) { page in
+                    ReaderPageImageView(
+                        viewModel: viewModel,
+                        pageIndex: page.index,
+                        maxPixelSize: 3840,
+                        alignment: .center
+                    )
+                    .onAppear {
+                        viewModel.preloadWindow(around: page.index)
+                    }
+                }
+            }
+        }
+        #endif
     }
 
-    private var webtoonReaderCanvas: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-                LazyVStack(spacing: 12) {
-                    ForEach(viewModel.pages) { page in
-                        ReaderPageImageView(
-                            viewModel: viewModel,
-                            pageIndex: page.index,
-                            maxPixelSize: 3840,
-                            fixedAspectWidthFit: true
-                        )
-                        .id(page.index)
-                        .focusable(!viewModel.isOverlayVisible)
-                        .focused($focusedWebtoonPageIndex, equals: page.index)
-                        .onAppear {
-                            viewModel.preloadWindow(around: page.index)
-                        }
-                    }
+    #if canImport(UIKit) && canImport(CoreGraphics) && canImport(ImageIO)
+    @MainActor
+    private func loadWebtoonUIImage(at pageIndex: Int) async -> (image: UIImage, aspectRatio: Double)? {
+        guard case .loaded = viewModel.pageState(at: pageIndex) else {
+            return nil
+        }
+        guard let cgImage = await viewModel.downsampledPageImage(at: pageIndex, maxPixelSize: 3840) else {
+            return nil
+        }
+        let height = max(1, cgImage.height)
+        let aspectRatio = Double(cgImage.width) / Double(height)
+        return (UIImage(cgImage: cgImage), aspectRatio)
+    }
+    #endif
 
-                    if viewModel.hasNextChapter {
-                        Button {
-                            Task {
-                                await viewModel.nextChapter()
-                                focusedWebtoonPageIndex = 0
-                            }
-                        } label: {
-                            Label("下一话", systemImage: "forward.end.fill")
-                        }
-                        .buttonStyle(TVPillButtonStyle(isSelected: true))
-                        .padding(.vertical, 36)
+    // MARK: - Jog Wheel Timeline Scrubber
+
+    private var jogTimelineScrubber: some View {
+        let total = max(1, viewModel.totalPages)
+        let current = max(1, viewModel.currentDisplayPageNumber)
+        let progress = Double(current) / Double(total)
+
+        return VStack {
+            Spacer()
+            VStack(spacing: 12) {
+                HStack {
+                    Label("时间线微调跳转", systemImage: "dial.medium.fill")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Text("第 \(current) / \(total) 页")
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(.white)
+                }
+
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.22))
+                        Capsule()
+                            .fill(Color.teal)
+                            .frame(width: max(12, proxy.size.width * CGFloat(progress)))
                     }
                 }
-                .padding(.horizontal, 120)
-                .padding(.vertical, 24)
+                .frame(height: 10)
             }
-            .onAppear {
-                proxy.scrollTo(viewModel.currentPageIndex, anchor: .top)
-            }
-            .onChange(of: focusedWebtoonPageIndex) { _, newIndex in
-                if let newIndex {
-                    viewModel.goToPage(newIndex)
-                }
-            }
-            .onChange(of: viewModel.currentPageIndex) { _, newIndex in
-                if viewModel.readingMode == .webtoon {
-                    withAnimation {
-                        proxy.scrollTo(newIndex, anchor: .top)
-                    }
-                }
-            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 20)
+            .frame(maxWidth: 720)
+            .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+            )
+            .padding(.bottom, 54)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func handleJogStep(_ delta: Int) {
+        guard !viewModel.pages.isEmpty else { return }
+        let target = max(0, min(viewModel.pages.count - 1, viewModel.currentPageIndex + delta))
+        viewModel.jumpToPage(target)
+        isJogOverlayVisible = true
+        scheduleJogOverlayHide()
+    }
+
+    private func scheduleJogOverlayHide() {
+        jogHideTask?.cancel()
+        jogHideTask = Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            guard !Task.isCancelled else { return }
+            isJogOverlayVisible = false
         }
     }
 
@@ -236,7 +417,7 @@ struct OnlineReaderView: View {
         .padding(44)
         .background(
             LinearGradient(
-                colors: [.black.opacity(0.8), .clear, .clear, .black.opacity(0.85)],
+                colors: [.black.opacity(0.82), .clear, .clear, .black.opacity(0.88)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -275,8 +456,8 @@ struct OnlineReaderView: View {
     }
 
     private var bottomHUD: some View {
-        VStack(spacing: 20) {
-            HStack(spacing: 18) {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 16) {
                 Button {
                     Task { await viewModel.previousChapter() }
                 } label: {
@@ -298,6 +479,7 @@ struct OnlineReaderView: View {
                     Label("章节目录", systemImage: "list.bullet")
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: true))
+                .focused($focusedOverlayControl, equals: .chapterPicker)
 
                 Button {
                     Task { await viewModel.goToNextPage() }
@@ -322,38 +504,87 @@ struct OnlineReaderView: View {
                     }
                     .buttonStyle(TVPillButtonStyle())
                 }
-            }
-
-            HStack(spacing: 16) {
-                Text("阅读模式：")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-
-                ForEach(ReadingMode.allCases, id: \.self) { mode in
-                    Button(mode.displayName) {
-                        viewModel.setReadingMode(mode)
-                    }
-                    .buttonStyle(TVPillButtonStyle(
-                        isSelected: viewModel.readingMode == mode,
-                        tint: .teal
-                    ))
-                }
 
                 Spacer()
 
                 Button("继续阅读") {
                     viewModel.isOverlayVisible = false
-                    if viewModel.readingMode.isPaged {
-                        isPagedCanvasFocused = true
-                    } else {
-                        focusedWebtoonPageIndex = viewModel.currentPageIndex
-                    }
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: true))
+                .focused($focusedOverlayControl, equals: .resume)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    Text("阅读模式：")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+
+                    ForEach(ReadingMode.allCases, id: \.self) { mode in
+                        Button(mode.displayName) {
+                            viewModel.setReadingMode(mode)
+                        }
+                        .buttonStyle(TVPillButtonStyle(
+                            isSelected: viewModel.readingMode == mode,
+                            tint: .teal
+                        ))
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            HStack(spacing: 16) {
+                HStack(spacing: 10) {
+                    Text("滚动方向：")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+
+                    ForEach(ScrollDirectionMode.allCases, id: \.self) { direction in
+                        Button(direction.displayName) {
+                            viewModel.setScrollDirection(direction)
+                        }
+                        .buttonStyle(TVPillButtonStyle(
+                            isSelected: viewModel.scrollDirection == direction,
+                            tint: .indigo
+                        ))
+                    }
+                }
+
+                if viewModel.readingMode == .webtoon {
+                    HStack(spacing: 10) {
+                        Text("条漫宽度：")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+
+                        ForEach(WebtoonWidthPreset.allCases, id: \.self) { preset in
+                            let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.03
+                            Button(preset.displayName) {
+                                viewModel.setWebtoonWidthRatio(preset.rawValue)
+                            }
+                            .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
+                        }
+                    }
+                }
+
+                Button {
+                    viewModel.setJogWheelEnabled(!viewModel.isJogWheelEnabled)
+                } label: {
+                    Label(
+                        viewModel.isJogWheelEnabled ? "圆环时间线：开启" : "圆环时间线：关闭",
+                        systemImage: "dial.medium"
+                    )
+                }
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .mint))
+
+                Spacer()
             }
         }
         .padding(24)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+        )
         .focusSection()
     }
 
@@ -363,42 +594,15 @@ struct OnlineReaderView: View {
         }
         return source.supportsChapterComments && viewModel.details != nil && viewModel.currentChapterContext != nil
     }
-
-    private func handlePagedMove(_ direction: MoveCommandDirection) {
-        switch direction {
-        case .left:
-            Task {
-                if viewModel.readingMode.isRightToLeft {
-                    await viewModel.goToNextPage()
-                } else {
-                    await viewModel.goToPreviousPage()
-                }
-            }
-        case .right:
-            Task {
-                if viewModel.readingMode.isRightToLeft {
-                    await viewModel.goToPreviousPage()
-                } else {
-                    await viewModel.goToNextPage()
-                }
-            }
-        case .up:
-            viewModel.isOverlayVisible = true
-        case .down:
-            viewModel.isOverlayVisible = true
-        @unknown default:
-            break
-        }
-    }
 }
 
-// MARK: - Single Page Image Renderer
+// MARK: - Single / Spread Page Image Renderer
 
 private struct ReaderPageImageView: View {
     @Bindable var viewModel: ReaderViewModel
     let pageIndex: Int
     var maxPixelSize: Int = 3840
-    var fixedAspectWidthFit: Bool = false
+    var alignment: Alignment = .center
 
     #if canImport(CoreGraphics)
     @State private var cgImage: CGImage?
@@ -422,28 +626,22 @@ private struct ReaderPageImageView: View {
     }
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: alignment) {
             #if canImport(CoreGraphics)
             if let cgImage {
-                if fixedAspectWidthFit {
-                    Image(decorative: cgImage, scale: 1.0)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    Image(decorative: cgImage, scale: 1.0)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+                Image(decorative: cgImage, scale: 1.0)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
             } else {
                 statusPlaceholder
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             #else
             statusPlaceholder
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             #endif
         }
-        .frame(minHeight: fixedAspectWidthFit ? 540 : nil)
         .task(id: stateRenderKey) {
             await refreshDecodedImage()
         }
@@ -487,48 +685,119 @@ private struct ReaderPageImageView: View {
         let decoded = await viewModel.downsampledPageImage(at: pageIndex, maxPixelSize: maxPixelSize)
         guard !Task.isCancelled else { return }
         cgImage = decoded
+        if let decoded {
+            let ratio = Double(decoded.width) / Double(max(1, decoded.height))
+            viewModel.updatePageAspectRatio(ratio, forPageAt: pageIndex)
+        }
         #endif
     }
 }
 
-// MARK: - Chapter Picker Sheet
+// MARK: - Full-Screen Opaque Chapter Picker Overlay
 
-private struct ReaderChapterPickerSheet: View {
+private struct ReaderChapterPickerOverlay: View {
     @Bindable var viewModel: ReaderViewModel
-    @Environment(\.dismiss) private var dismiss
+    let onClose: () -> Void
+    let onSelectChapter: (Int) -> Void
+
+    @FocusState private var isCloseButtonFocused: Bool
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVGrid(columns: TVLayout.chapterGridColumns, spacing: 20) {
-                    ForEach(Array(viewModel.allFlatChapters.enumerated()), id: \.offset) { idx, chapter in
-                        let isCurrent = idx == viewModel.currentChapterFlatIndex
-                        Button {
-                            dismiss()
-                            Task {
-                                await viewModel.flushProgress()
-                                await viewModel.loadChapter(at: idx, initialPageIndex: 0)
-                            }
-                        } label: {
-                            HStack {
-                                Text(chapter.title)
-                                    .font(.callout.weight(.medium))
-                                    .lineLimit(2)
-                                Spacer()
-                                if isCurrent {
-                                    Image(systemName: "play.fill")
-                                        .font(.caption)
-                                }
-                            }
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 16)
-                        }
-                        .buttonStyle(TVSurfaceCardButtonStyle(isSelected: isCurrent))
+        ZStack {
+            Color.black.opacity(0.96).ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 24) {
+                HStack(spacing: 20) {
+                    Text("选择章节（共 \(viewModel.totalChaptersCount) 话）")
+                        .font(.title2.weight(.bold))
+
+                    Spacer()
+
+                    Button("关闭") {
+                        onClose()
                     }
+                    .buttonStyle(TVPillButtonStyle())
+                    .focused($isCloseButtonFocused)
                 }
-                .padding(60)
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .padding(.top, 44)
+                .focusSection()
+
+                ScrollView {
+                    LazyVGrid(columns: TVLayout.chapterGridColumns, spacing: 20) {
+                        ForEach(Array(viewModel.allFlatChapters.enumerated()), id: \.offset) { idx, chapter in
+                            let isCurrent = idx == viewModel.currentChapterFlatIndex
+                            Button {
+                                onSelectChapter(idx)
+                            } label: {
+                                HStack {
+                                    Text(chapter.title)
+                                        .font(.callout.weight(.medium))
+                                        .lineLimit(2)
+                                    Spacer()
+                                    if isCurrent {
+                                        Image(systemName: "play.fill")
+                                            .font(.caption)
+                                    }
+                                }
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 16)
+                            }
+                            .buttonStyle(TVSurfaceCardButtonStyle(isSelected: isCurrent))
+                        }
+                    }
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .padding(.bottom, 60)
+                }
             }
-            .navigationTitle("选择章节（共 \(viewModel.totalChaptersCount) 话）")
+        }
+        .onAppear {
+            DispatchQueue.main.async {
+                isCloseButtonFocused = true
+            }
+        }
+    }
+}
+
+// MARK: - Full-Screen Opaque Chapter Comments Overlay
+
+private struct ReaderCommentsOverlay: View {
+    let appViewModel: AppViewModel
+    let comic: ComicDetails
+    let episodeId: String
+    let onClose: () -> Void
+
+    @FocusState private var isCloseFocused: Bool
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.96).ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("章节评论")
+                        .font(.title2.weight(.bold))
+                    Spacer()
+                    Button("关闭") {
+                        onClose()
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+                    .focused($isCloseFocused)
+                }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .padding(.top, 44)
+
+                CommentsView(
+                    appViewModel: appViewModel,
+                    comic: comic,
+                    episodeId: episodeId
+                )
+            }
+        }
+        .onAppear {
+            DispatchQueue.main.async {
+                isCloseFocused = true
+            }
         }
     }
 }

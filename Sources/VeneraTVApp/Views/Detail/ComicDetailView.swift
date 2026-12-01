@@ -47,7 +47,7 @@ struct ComicDetailView: View {
                 detailScrollContent
             }
         }
-        .navigationTitle(viewModel.displayTitle.isEmpty ? "漫画详情" : viewModel.displayTitle)
+        .toolbar(.hidden, for: .navigationBar)
         .task {
             if viewModel.details == nil {
                 await viewModel.load()
@@ -75,12 +75,16 @@ struct ComicDetailView: View {
         .sheet(isPresented: $isDescriptionSheetPresented) {
             NavigationStack {
                 ScrollView {
-                    Text(viewModel.details?.description ?? "")
-                        .font(.body)
-                        .padding(60)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text("作品简介")
+                            .font(.title2.weight(.bold))
+                        Text(viewModel.details?.description ?? "")
+                            .font(.body)
+                    }
+                    .padding(60)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .navigationTitle("作品简介")
+                .toolbar(.hidden, for: .navigationBar)
             }
         }
         .alert(
@@ -589,7 +593,7 @@ private struct FavoriteFolderPickerSheet: View {
                     }
                 }
             }
-            .navigationTitle("选择源账号收藏夹")
+            .toolbar(.hidden, for: .navigationBar)
             .task {
                 if viewModel.isLoggedInToSource {
                     await viewModel.loadFavoriteFoldersForPicker()

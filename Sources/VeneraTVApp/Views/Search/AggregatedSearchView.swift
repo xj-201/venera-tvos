@@ -25,7 +25,7 @@ struct AggregatedSearchView: View {
                     searchContent
                 }
             }
-            .navigationTitle("搜索")
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: SearchRoute.self) { route in
                 switch route {
                 case .drilldown:

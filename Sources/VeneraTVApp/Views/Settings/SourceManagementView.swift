@@ -40,7 +40,7 @@ struct SourceManagementView: View {
             .padding(.vertical, TVLayout.verticalPadding)
             .padding(.horizontal, TVLayout.horizontalPadding)
         }
-        .navigationTitle("漫画源管理")
+        .toolbar(.hidden, for: .navigationBar)
         .alert(
             "确认删除漫画源？",
             isPresented: Binding(
@@ -309,7 +309,7 @@ struct SourceDetailSettingsView: View {
             .padding(.vertical, TVLayout.verticalPadding)
             .padding(.horizontal, TVLayout.horizontalPadding)
         }
-        .navigationTitle("\(source.name) 设置")
+        .toolbar(.hidden, for: .navigationBar)
         .task(id: source.key) {
             await viewModel.refreshDynamicSettings(for: source.key)
             await loadAllSettingValues()

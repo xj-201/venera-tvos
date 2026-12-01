@@ -69,7 +69,7 @@ struct CategoryComicsView: View {
             }
             .padding(.vertical, TVLayout.verticalPadding)
         }
-        .navigationTitle(viewModel.selectedCategory ?? "分类漫画")
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     private var filterGroupsBar: some View {
@@ -191,7 +191,7 @@ struct RankingComicsView: View {
             }
             .padding(.vertical, TVLayout.verticalPadding)
         }
-        .navigationTitle("排行榜")
+        .toolbar(.hidden, for: .navigationBar)
         .task(id: viewModel.selectedSourceKey) {
             await viewModel.loadRankings(refresh: viewModel.rankingComics.isEmpty)
         }

@@ -39,7 +39,7 @@ struct CommentsView: View {
                     composerBar
                 }
             }
-            .navigationTitle(viewModel.replyToComment == nil ? (viewModel.episodeId == nil ? "作品评论" : "章节评论") : "评论回复")
+            .toolbar(.hidden, for: .navigationBar)
             .task {
                 await viewModel.loadInitial()
             }

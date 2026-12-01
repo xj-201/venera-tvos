@@ -16,10 +16,18 @@ struct ComicCardView<MenuContent: View>: View {
         width * 1.42
     }
 
+    private var displayedTags: [String] {
+        comic.tags
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(3)
+            .map { $0 }
+    }
+
     var body: some View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 12) {
-                ZStack(alignment: .topTrailing) {
+                ZStack(alignment: .topLeading) {
                     AsyncCachedImage(
                         url: comic.cover,
                         sourceKey: comic.sourceKey,
@@ -30,20 +38,39 @@ struct ComicCardView<MenuContent: View>: View {
                     .frame(width: width, height: posterHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                    if let stars = comic.stars, stars > 0 {
-                        HStack(spacing: 4) {
-                            Image(systemName: "star.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.yellow)
-                            Text(String(format: "%.1f", stars))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
+                    HStack(alignment: .top, spacing: 8) {
+                        if let metric = comic.preferredEngagementMetric {
+                            HStack(spacing: 4) {
+                                Image(systemName: metric.isLikes ? "heart.fill" : "bookmark.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(metric.isLikes ? .pink : .orange)
+                                Text(Comic.formatCompactCount(metric.count))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.black.opacity(0.75), in: Capsule())
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.black.opacity(0.75), in: Capsule())
-                        .padding(10)
+
+                        Spacer(minLength: 0)
+
+                        if let stars = comic.stars, stars > 0 {
+                            HStack(spacing: 4) {
+                                Image(systemName: "star.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.yellow)
+                                Text(String(format: "%.1f", stars))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.black.opacity(0.75), in: Capsule())
+                        }
                     }
+                    .frame(width: width)
+                    .padding(10)
 
                     if let badgeText, !badgeText.isEmpty {
                         VStack {
@@ -70,7 +97,7 @@ struct ComicCardView<MenuContent: View>: View {
                         )
                 )
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(comic.title)
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.primary)
@@ -87,6 +114,20 @@ struct ComicCardView<MenuContent: View>: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                    }
+
+                    if !displayedTags.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(displayedTags, id: \.self) { tag in
+                                Text(tag)
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.86))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                        }
                     }
                 }
                 .frame(width: width, alignment: .leading)

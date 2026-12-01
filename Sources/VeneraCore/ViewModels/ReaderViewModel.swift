@@ -15,7 +15,7 @@ public final class ReaderViewModel {
     private let historyStore: HistoryStore
     private let userDefaultsSuiteName: String?
 
-    private static let readingModeDefaultsKey = "venera.tvos.readingMode"
+    private static let readingModeDefaultsKey = ReaderPreferenceKeys.readingMode
 
     public let sourceKey: String
     public let comicId: String
@@ -41,10 +41,16 @@ public final class ReaderViewModel {
     public var currentPageIndex: Int = 0
 
     public var readingMode: ReadingMode
+    public var scrollDirection: ScrollDirectionMode
+    public var webtoonWidthRatio: Double
+    public var isJogWheelEnabled: Bool
     public var isLoadingChapter: Bool = false
     public var errorMessage: String?
     public var isOverlayVisible: Bool = false
+    public private(set) var pageAspectRatios: [Int: Double] = [:]
+    public private(set) var webtoonJumpRequest: (pageIndex: Int, token: UUID)?
 
+    private var hasStarted: Bool = false
     private var pageTasks: [Int: Task<Void, Never>] = [:]
     private var historySaveTask: Task<Void, Never>?
     private var activeLoadGeneration: UInt64 = 0
@@ -114,6 +120,22 @@ public final class ReaderViewModel {
         } else {
             self.readingMode = .leftToRight
         }
+
+        if let rawDirection = defaults.string(forKey: ReaderPreferenceKeys.scrollDirection),
+           let savedDirection = ScrollDirectionMode(rawValue: rawDirection) {
+            self.scrollDirection = savedDirection
+        } else {
+            self.scrollDirection = .natural
+        }
+
+        let storedWidth = defaults.double(forKey: ReaderPreferenceKeys.webtoonWidthRatio)
+        self.webtoonWidthRatio = storedWidth > 0 ? WebtoonWidthPreset.clampedRatio(storedWidth) : 1.0
+
+        if defaults.object(forKey: ReaderPreferenceKeys.jogWheelEnabled) != nil {
+            self.isJogWheelEnabled = defaults.bool(forKey: ReaderPreferenceKeys.jogWheelEnabled)
+        } else {
+            self.isJogWheelEnabled = true
+        }
     }
 
     // MARK: - Session Startup & Chapter Navigation
@@ -125,6 +147,8 @@ public final class ReaderViewModel {
         initialPageNumber: Int? = nil,
         initialGroupNumber: Int? = nil
     ) async {
+        guard !hasStarted else { return }
+        hasStarted = true
         let resolvedChapter = max(1, initialChapterNumber ?? defaultInitialChapterNumber)
         let resolvedPage = max(1, initialPageNumber ?? defaultInitialPageNumber)
         let resolvedGroup = initialGroupNumber ?? defaultInitialGroupNumber
@@ -175,6 +199,8 @@ public final class ReaderViewModel {
 
         pages = []
         pageStates = [:]
+        pageAspectRatios = [:]
+        webtoonJumpRequest = nil
         currentPageIndex = 0
         isLoadingChapter = true
         errorMessage = nil
@@ -212,6 +238,9 @@ public final class ReaderViewModel {
             }
 
             currentPageIndex = resolvedPage
+            if readingMode == .webtoon && resolvedPage > 0 {
+                webtoonJumpRequest = (pageIndex: resolvedPage, token: UUID())
+            }
             preloadWindow(around: resolvedPage)
             scheduleProgressSave()
         } catch {
@@ -245,6 +274,33 @@ public final class ReaderViewModel {
 
     // MARK: - Page Navigation & Reading Mode
 
+    /// Returns 1 page index (single/webtoon mode or wide double-spread page) or 2 page indices
+    /// for double-page reading mode.
+    public var displayedPageIndices: [Int] {
+        guard !pages.isEmpty else { return [] }
+        let current = max(0, min(pages.count - 1, currentPageIndex))
+        guard readingMode.isDoublePage else { return [current] }
+
+        if let currentRatio = pageAspectRatios[current], currentRatio > 1.15 {
+            return [current]
+        }
+
+        let next = current + 1
+        guard next < pages.count else { return [current] }
+        if let nextRatio = pageAspectRatios[next], nextRatio > 1.15 {
+            return [current]
+        }
+        return [current, next]
+    }
+
+    public func updatePageAspectRatio(_ ratio: Double, forPageAt index: Int) {
+        guard ratio.isFinite, ratio > 0 else { return }
+        if let existing = pageAspectRatios[index], abs(existing - ratio) < 0.01 {
+            return
+        }
+        pageAspectRatios[index] = ratio
+    }
+
     public func goToPage(_ index: Int) {
         guard !pages.isEmpty else { return }
         let clamped = max(0, min(pages.count - 1, index))
@@ -257,10 +313,24 @@ public final class ReaderViewModel {
         scheduleProgressSave()
     }
 
+    /// Jumps to a target page and notifies continuous readers (such as Webtoon) to scroll explicitly.
+    public func jumpToPage(_ index: Int) {
+        guard !pages.isEmpty else { return }
+        let clamped = max(0, min(pages.count - 1, index))
+        goToPage(clamped)
+        webtoonJumpRequest = (pageIndex: clamped, token: UUID())
+    }
+
+    /// Updates visible page tracking from continuous scroll without triggering another scroll jump.
+    public func updateVisibleWebtoonPage(_ index: Int) {
+        goToPage(index)
+    }
+
     public func goToNextPage() async {
         guard !pages.isEmpty else { return }
-        if currentPageIndex + 1 < pages.count {
-            goToPage(currentPageIndex + 1)
+        let step = readingMode.isDoublePage ? max(1, displayedPageIndices.count) : 1
+        if currentPageIndex + step < pages.count {
+            goToPage(currentPageIndex + step)
         } else if hasNextChapter {
             await nextChapter()
         }
@@ -269,7 +339,18 @@ public final class ReaderViewModel {
     public func goToPreviousPage() async {
         guard !pages.isEmpty else { return }
         if currentPageIndex > 0 {
-            goToPage(currentPageIndex - 1)
+            if !readingMode.isDoublePage {
+                goToPage(currentPageIndex - 1)
+            } else {
+                let prev = currentPageIndex - 1
+                if prev == 0 {
+                    goToPage(0)
+                } else if (pageAspectRatios[prev] ?? 0) > 1.15 || (pageAspectRatios[prev - 1] ?? 0) > 1.15 {
+                    goToPage(prev)
+                } else {
+                    goToPage(max(0, currentPageIndex - 2))
+                }
+            }
         } else if hasPreviousChapter {
             await previousChapter(jumpToLastPage: true)
         }
@@ -279,6 +360,28 @@ public final class ReaderViewModel {
         readingMode = mode
         let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         defaults.set(mode.rawValue, forKey: Self.readingModeDefaultsKey)
+        if mode == .webtoon {
+            webtoonJumpRequest = (pageIndex: currentPageIndex, token: UUID())
+        }
+    }
+
+    public func setScrollDirection(_ direction: ScrollDirectionMode) {
+        scrollDirection = direction
+        let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        defaults.set(direction.rawValue, forKey: ReaderPreferenceKeys.scrollDirection)
+    }
+
+    public func setWebtoonWidthRatio(_ ratio: Double) {
+        let clamped = WebtoonWidthPreset.clampedRatio(ratio)
+        webtoonWidthRatio = clamped
+        let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        defaults.set(clamped, forKey: ReaderPreferenceKeys.webtoonWidthRatio)
+    }
+
+    public func setJogWheelEnabled(_ enabled: Bool) {
+        isJogWheelEnabled = enabled
+        let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        defaults.set(enabled, forKey: ReaderPreferenceKeys.jogWheelEnabled)
     }
 
     public func toggleOverlay() {
@@ -292,8 +395,8 @@ public final class ReaderViewModel {
     public func preloadWindow(around index: Int) {
         guard !pages.isEmpty else { return }
         let clamped = max(0, min(pages.count - 1, index))
-        let lowerFetchBound = max(0, clamped - 1)
-        let upperFetchBound = min(pages.count - 1, clamped + 3)
+        let lowerFetchBound = max(0, clamped - (readingMode.isDoublePage ? 2 : 1))
+        let upperFetchBound = min(pages.count - 1, clamped + (readingMode.isDoublePage ? 4 : 3))
         let activeFetchRange = lowerFetchBound...upperFetchBound
 
         // Cancel tasks outside the active sliding window.

@@ -4,14 +4,20 @@ import Foundation
 public enum ReadingMode: String, CaseIterable, Hashable, Codable, Sendable {
     case leftToRight = "galleryLeftToRight"
     case rightToLeft = "galleryRightToLeft"
+    case doublePageLeftToRight = "doublePageLeftToRight"
+    case doublePageRightToLeft = "doublePageRightToLeft"
     case webtoon = "continuousTopToBottom"
 
     public var displayName: String {
         switch self {
         case .leftToRight:
-            return "从左到右翻页"
+            return "单页 · 从左到右"
         case .rightToLeft:
-            return "从右到左翻页"
+            return "单页 · 从右到左"
+        case .doublePageLeftToRight:
+            return "双页 · 从左到右"
+        case .doublePageRightToLeft:
+            return "双页 · 从右到左"
         case .webtoon:
             return "条漫纵向滚动"
         }
@@ -21,9 +27,58 @@ public enum ReadingMode: String, CaseIterable, Hashable, Codable, Sendable {
         self != .webtoon
     }
 
-    public var isRightToLeft: Bool {
-        self == .rightToLeft
+    public var isDoublePage: Bool {
+        self == .doublePageLeftToRight || self == .doublePageRightToLeft
     }
+
+    public var isRightToLeft: Bool {
+        self == .rightToLeft || self == .doublePageRightToLeft
+    }
+}
+
+/// Scrolling & swipe polarity preference for tvOS Siri Remote navigation.
+public enum ScrollDirectionMode: String, CaseIterable, Hashable, Codable, Sendable {
+    case natural
+    case traditional
+
+    public var displayName: String {
+        switch self {
+        case .natural:
+            return "自然滚动"
+        case .traditional:
+            return "传统 / 反向滚动"
+        }
+    }
+}
+
+/// Preset screen-width ratios for vertical webtoon images on 16:9 TV screens.
+public enum WebtoonWidthPreset: Double, CaseIterable, Hashable, Sendable {
+    case compact = 0.55
+    case balanced = 0.72
+    case wide = 0.86
+    case full = 1.0
+
+    public var displayName: String {
+        switch self {
+        case .compact: return "55%"
+        case .balanced: return "72%"
+        case .wide: return "86%"
+        case .full: return "100% 铺满"
+        }
+    }
+
+    public static func clampedRatio(_ value: Double) -> Double {
+        guard value.isFinite, value > 0 else { return 1.0 }
+        return min(1.0, max(0.45, value))
+    }
+}
+
+/// Shared `UserDefaults` keys for reader preferences synchronized between `SettingsViewModel` and `ReaderViewModel`.
+public enum ReaderPreferenceKeys {
+    public static let readingMode = "venera.tvos.readingMode"
+    public static let scrollDirection = "venera.tvos.scrollDirection"
+    public static let webtoonWidthRatio = "venera.tvos.webtoonWidthRatio"
+    public static let jogWheelEnabled = "venera.tvos.jogWheelEnabled"
 }
 
 /// Request and post-processing configuration returned by `comic.onImageLoad` / `comic.onThumbnailLoad`.

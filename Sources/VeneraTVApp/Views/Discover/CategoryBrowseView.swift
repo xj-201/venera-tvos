@@ -44,7 +44,7 @@ struct CategoryBrowseView: View {
                 )
             }
         }
-        .navigationTitle(viewModel.categoryData?.title ?? "分类浏览")
+        .toolbar(.hidden, for: .navigationBar)
         .task(id: viewModel.selectedSourceKey) {
             await viewModel.loadDynamicCategoriesIfNeeded()
         }

@@ -31,7 +31,7 @@ struct HistoryView: View {
                     historyContent
                 }
             }
-            .navigationTitle("历史")
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: ComicRoute.self) { route in
                 ComicDetailView(
                     appViewModel: appViewModel,

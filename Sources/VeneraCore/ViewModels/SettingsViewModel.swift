@@ -15,7 +15,7 @@ public final class SettingsViewModel {
     private let userDefaultsSuiteName: String?
 
     private static let maxCacheMBDefaultsKey = "venera.tvos.maxCacheSizeMB"
-    private static let readingModeDefaultsKey = "venera.tvos.readingMode"
+    private static let readingModeDefaultsKey = ReaderPreferenceKeys.readingMode
 
     public var onSourcesChanged: (@MainActor () async -> Void)?
 
@@ -39,6 +39,9 @@ public final class SettingsViewModel {
     public var cacheUsageBytes: Int64 = 0
     public var maxCacheSizeMB: Int
     public var defaultReadingMode: ReadingMode
+    public var scrollDirection: ScrollDirectionMode
+    public var webtoonWidthRatio: Double
+    public var isJogWheelEnabled: Bool
 
     public var formattedCacheUsage: String {
         ByteCountFormatter.string(fromByteCount: cacheUsageBytes, countStyle: .file)
@@ -75,6 +78,22 @@ public final class SettingsViewModel {
             self.defaultReadingMode = mode
         } else {
             self.defaultReadingMode = .leftToRight
+        }
+
+        if let rawDirection = defaults.string(forKey: ReaderPreferenceKeys.scrollDirection),
+           let direction = ScrollDirectionMode(rawValue: rawDirection) {
+            self.scrollDirection = direction
+        } else {
+            self.scrollDirection = .natural
+        }
+
+        let storedWidth = defaults.double(forKey: ReaderPreferenceKeys.webtoonWidthRatio)
+        self.webtoonWidthRatio = storedWidth > 0 ? WebtoonWidthPreset.clampedRatio(storedWidth) : 1.0
+
+        if defaults.object(forKey: ReaderPreferenceKeys.jogWheelEnabled) != nil {
+            self.isJogWheelEnabled = defaults.bool(forKey: ReaderPreferenceKeys.jogWheelEnabled)
+        } else {
+            self.isJogWheelEnabled = true
         }
     }
 
@@ -336,6 +355,22 @@ public final class SettingsViewModel {
     public func setDefaultReadingMode(_ mode: ReadingMode) {
         defaultReadingMode = mode
         defaults.set(mode.rawValue, forKey: Self.readingModeDefaultsKey)
+    }
+
+    public func setScrollDirection(_ direction: ScrollDirectionMode) {
+        scrollDirection = direction
+        defaults.set(direction.rawValue, forKey: ReaderPreferenceKeys.scrollDirection)
+    }
+
+    public func setWebtoonWidthRatio(_ ratio: Double) {
+        let clamped = WebtoonWidthPreset.clampedRatio(ratio)
+        webtoonWidthRatio = clamped
+        defaults.set(clamped, forKey: ReaderPreferenceKeys.webtoonWidthRatio)
+    }
+
+    public func setJogWheelEnabled(_ enabled: Bool) {
+        isJogWheelEnabled = enabled
+        defaults.set(enabled, forKey: ReaderPreferenceKeys.jogWheelEnabled)
     }
 
     // MARK: - LAN QR Companion Server
