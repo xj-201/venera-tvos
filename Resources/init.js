@@ -1015,18 +1015,21 @@ let console = {
  * @param stars {number?} - 0-5, double
  * @constructor
  */
-function Comic({id, title, subtitle, subTitle, cover, tags, description, maxPage, language, favoriteId, stars}) {
-    this.id = id;
-    this.title = title;
-    this.subtitle = subtitle;
-    this.subTitle = subTitle;
-    this.cover = cover;
-    this.tags = tags;
-    this.description = description;
-    this.maxPage = maxPage;
-    this.language = language;
-    this.favoriteId = favoriteId;
-    this.stars = stars;
+function Comic(params) {
+    const obj = params || {};
+    this.id = obj.id;
+    this.title = obj.title;
+    this.subtitle = obj.subtitle;
+    this.subTitle = obj.subTitle;
+    this.cover = obj.cover;
+    this.tags = obj.tags;
+    this.description = obj.description;
+    this.maxPage = obj.maxPage;
+    this.language = obj.language;
+    this.favoriteId = obj.favoriteId;
+    this.stars = obj.stars;
+    this.likesCount = obj.likesCount ?? obj.likes ?? obj.totalLikes ?? obj.likeCount ?? obj.total_likes ?? null;
+    this.favoriteCount = obj.favoriteCount ?? obj.favoritesCount ?? obj.favorites ?? obj.bookmarks ?? obj.collections ?? obj.favouriteCount ?? null;
 }
 
 /**
