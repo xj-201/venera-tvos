@@ -265,10 +265,14 @@ final class ComicSourceParserAndManagerTests: XCTestCase {
         XCTAssertTrue(descriptor.supportsComments)
         XCTAssertTrue(descriptor.supportsStarRating)
 
-        XCTAssertEqual(await manager.favoriteSources().map(\.key), ["sample_source"])
-        XCTAssertEqual(await manager.searchSources().map(\.key), ["sample_source"])
-        XCTAssertEqual(await manager.exploreSources().map(\.key), ["sample_source"])
-        XCTAssertEqual(await manager.categorySources().map(\.key), ["sample_source"])
+        let favoriteKeys = await manager.favoriteSources().map(\.key)
+        let searchKeys = await manager.searchSources().map(\.key)
+        let exploreKeys = await manager.exploreSources().map(\.key)
+        let categoryKeys = await manager.categorySources().map(\.key)
+        XCTAssertEqual(favoriteKeys, ["sample_source"])
+        XCTAssertEqual(searchKeys, ["sample_source"])
+        XCTAssertEqual(exploreKeys, ["sample_source"])
+        XCTAssertEqual(categoryKeys, ["sample_source"])
 
         // Settings persistence to ${key}.data
         try manager.setSettingValue(.string("compressed"), forKey: "imageQuality", sourceKey: "sample_source")
@@ -277,16 +281,21 @@ final class ComicSourceParserAndManagerTests: XCTestCase {
 
         // Reload from disk preserves ${key}.data and disabled state
         try await manager.setSourceEnabled(false, for: "sample_source")
-        XCTAssertTrue(await manager.favoriteSources(enabledOnly: true).isEmpty)
-        XCTAssertEqual(await manager.favoriteSources(enabledOnly: false).count, 1)
+        let enabledFavsAfterDisable = await manager.favoriteSources(enabledOnly: true)
+        let allFavsAfterDisable = await manager.favoriteSources(enabledOnly: false)
+        XCTAssertTrue(enabledFavsAfterDisable.isEmpty)
+        XCTAssertEqual(allFavsAfterDisable.count, 1)
 
         try await manager.reload()
-        XCTAssertEqual(await manager.effectiveSettingValue(forKey: "imageQuality", sourceKey: "sample_source"), .string("compressed"))
-        XCTAssertTrue(await manager.favoriteSources(enabledOnly: true).isEmpty)
+        let reloadedSetting = await manager.effectiveSettingValue(forKey: "imageQuality", sourceKey: "sample_source")
+        let enabledFavsAfterReload = await manager.favoriteSources(enabledOnly: true)
+        XCTAssertEqual(reloadedSetting, .string("compressed"))
+        XCTAssertTrue(enabledFavsAfterReload.isEmpty)
 
         // Delete removes .js and .data
         try await manager.deleteSource(key: "sample_source", deletePersistedData: true)
-        XCTAssertTrue(await manager.allSources.isEmpty)
+        let sourcesAfterDelete = await manager.allSources
+        XCTAssertTrue(sourcesAfterDelete.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("sample.js").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("sample_source.data").path))
         #else
@@ -370,8 +379,10 @@ final class ComicSourceParserAndManagerTests: XCTestCase {
 
         let comments = try await manager.parser.loadComments(sourceKey: "sample_source", comicId: "c1", subId: "sub_7", page: 1)
         XCTAssertEqual(comments.comments.first?.canReply, false)
-        XCTAssertEqual(try await manager.parser.voteComment(sourceKey: "sample_source", comicId: "c1", subId: nil, commentId: "cm1", isUp: true, isCancel: false), 42)
-        XCTAssertEqual(try await manager.parser.likeComment(sourceKey: "sample_source", comicId: "c1", subId: nil, commentId: "cm1", isLiking: true), 11)
+        let voteScore = try await manager.parser.voteComment(sourceKey: "sample_source", comicId: "c1", subId: nil, commentId: "cm1", isUp: true, isCancel: false)
+        let likesCount = try await manager.parser.likeComment(sourceKey: "sample_source", comicId: "c1", subId: nil, commentId: "cm1", isLiking: true)
+        XCTAssertEqual(voteScore, 42)
+        XCTAssertEqual(likesCount, 11)
         try await manager.parser.starRating(sourceKey: "sample_source", comicId: "c1", rating: 9)
 
         // Deep link resolution
