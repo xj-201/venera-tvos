@@ -99,7 +99,7 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
             explore = [
                 {
                     title: "List",
-                    type: "multiComicPage",
+                    type: "multiPageComicList",
                     load: async () => ({
                         comics: [
                             new Comic({
@@ -145,7 +145,10 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
         )
         _ = try await manager.importSource(script: pluginJS, fileName: "reader_test.js")
 
-        let exploreResult = try await manager.parser.loadExplorePage(sourceKey: "reader_test", pageTitle: "List", page: 1)
+        let exploreContent = try await manager.parser.loadExplorePage(sourceKey: "reader_test", pageIndex: 0, page: 1)
+        guard case .comicList(let exploreResult) = exploreContent else {
+            return XCTFail("Expected .comicList explore content")
+        }
         XCTAssertEqual(exploreResult.comics.first?.likesCount, 1200)
         XCTAssertEqual(exploreResult.comics.first?.favoriteCount, 300)
         XCTAssertEqual(exploreResult.comics.first?.preferredEngagementMetric?.count, 1200)
