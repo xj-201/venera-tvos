@@ -28,6 +28,9 @@ public final class SettingsViewModel {
 
     public var isReloadingSources: Bool = false
     public var isImportingSource: Bool = false
+    public var isLoadingIndex: Bool = false
+    public var indexURLInput: String = ComicSourceIndexParser.defaultIndexURL
+    public var indexEntries: [ComicSourceIndexEntry] = []
     public var statusMessage: String?
     public var errorMessage: String?
 
@@ -132,10 +135,10 @@ public final class SettingsViewModel {
     }
 
     @discardableResult
-    public func importSource(fromURL urlString: String) async -> Bool {
+    public func importSource(fromURL urlString: String, explicitFileName: String? = nil) async -> Bool {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let url = URL(string: trimmed) else {
-            errorMessage = "请输入有效的 .js 漫画源 URL。"
+            errorMessage = "请输入有效的 .js 漫画源或 index.json URL。"
             return false
         }
 
@@ -150,11 +153,20 @@ public final class SettingsViewModel {
                 headers: ["Cache-Control": "no-cache"]
             )
             guard (200..<300).contains(response.statusCode),
-                  let script = String(data: response.data, encoding: .utf8) else {
+                  let text = String(data: response.data, encoding: .utf8) else {
                 throw AppError.httpError(statusCode: response.statusCode, message: "无法下载漫画源文件")
             }
-            let fileName = url.lastPathComponent.isEmpty ? "source.js" : url.lastPathComponent
-            let descriptor = try await sourceManager.importSource(script: script, fileName: fileName)
+
+            if url.pathExtension.lowercased() == "json" || ComicSourceIndexParser.looksLikeIndexJSON(text) {
+                let entries = try ComicSourceIndexParser.parse(data: response.data, indexURL: trimmed)
+                indexURLInput = trimmed
+                indexEntries = entries
+                statusMessage = "已加载源仓库列表（共 \(entries.count) 个漫画源），请选择要安装的源。"
+                return true
+            }
+
+            let fileName = explicitFileName ?? (url.lastPathComponent.isEmpty ? "source.js" : url.lastPathComponent)
+            let descriptor = try await sourceManager.importSource(script: text, fileName: fileName)
             statusMessage = "已导入「\(descriptor.name)」(v\(descriptor.version))"
             await notifySourcesChanged()
             return true
@@ -162,6 +174,40 @@ public final class SettingsViewModel {
             errorMessage = error.localizedDescription
             return false
         }
+    }
+
+    public func fetchSourceIndex(from urlString: String? = nil) async {
+        let target = (urlString ?? indexURLInput).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, URL(string: target) != nil else {
+            errorMessage = "请输入有效的 index.json 仓库 URL。"
+            return
+        }
+
+        isLoadingIndex = true
+        errorMessage = nil
+        defer { isLoadingIndex = false }
+
+        do {
+            let response = try await networkClient.fetchData(
+                url: target,
+                method: "GET",
+                headers: ["Cache-Control": "no-cache"]
+            )
+            guard (200..<300).contains(response.statusCode) else {
+                throw AppError.httpError(statusCode: response.statusCode, message: "无法拉取漫画源仓库索引")
+            }
+            let entries = try ComicSourceIndexParser.parse(data: response.data, indexURL: target)
+            indexURLInput = target
+            indexEntries = entries
+            statusMessage = "已加载 \(entries.count) 个可选漫画源"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func installIndexEntry(_ entry: ComicSourceIndexEntry) async -> Bool {
+        await importSource(fromURL: entry.downloadURL, explicitFileName: entry.fileName)
     }
 
     @discardableResult

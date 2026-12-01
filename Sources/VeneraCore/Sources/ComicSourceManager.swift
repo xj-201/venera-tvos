@@ -65,10 +65,7 @@ public actor ComicSourceManager {
     }
 
     public static func defaultSourcesDirectory() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return appSupport
-            .appendingPathComponent("VeneraTV", isDirectory: true)
+        VeneraStoragePaths.appStorageDirectory()
             .appendingPathComponent("comic_source", isDirectory: true)
     }
 

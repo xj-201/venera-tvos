@@ -20,12 +20,7 @@ public final class CookieStore: JSCookieTransport, @unchecked Sendable {
         if let storageURL {
             self.storageURL = storageURL
         } else {
-            let supportDir = FileManager.default.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first ?? FileManager.default.temporaryDirectory
-            self.storageURL = supportDir
-                .appendingPathComponent("VeneraTV", isDirectory: true)
+            self.storageURL = VeneraStoragePaths.appStorageDirectory()
                 .appendingPathComponent("cookies.json", isDirectory: false)
         }
         self.httpCookieStorage = httpCookieStorage

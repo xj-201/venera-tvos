@@ -123,7 +123,11 @@ public final class AppViewModel {
         )
         let historyStore = HistoryStore(storageURL: historyStorageURL)
         let searchService = AggregatedSearchService(sourceManager: sourceManager)
-        let lanServer = LANCompanionServer(sourceManager: sourceManager, cookieStore: cookieStore)
+        let lanServer = LANCompanionServer(
+            sourceManager: sourceManager,
+            cookieStore: cookieStore,
+            networkClient: networkClient
+        )
 
         self.cookieStore = cookieStore
         self.networkClient = networkClient
@@ -171,7 +175,11 @@ public final class AppViewModel {
         self.imageCache = imageCache
         self.historyStore = historyStore
         self.searchService = AggregatedSearchService(sourceManager: sourceManager)
-        self.lanServer = LANCompanionServer(sourceManager: sourceManager, cookieStore: cookieStore)
+        self.lanServer = LANCompanionServer(
+            sourceManager: sourceManager,
+            cookieStore: cookieStore,
+            networkClient: networkClient
+        )
         self.jsUIDelegateBridge = AppJSUIDelegateBridge()
 
         self.discoverViewModel = DiscoverViewModel(sourceManager: sourceManager)

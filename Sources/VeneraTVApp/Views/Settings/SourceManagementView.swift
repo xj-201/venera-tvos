@@ -20,16 +20,20 @@ struct SourceManagementView: View {
                     loadErrorsSection
                 }
 
-                if viewModel.sources.isEmpty {
+                if !viewModel.indexEntries.isEmpty {
+                    sourceIndexSection
+                }
+
+                if viewModel.sources.isEmpty && viewModel.indexEntries.isEmpty {
                     TVEmptyStateView(
                         systemImage: "puzzlepiece.extension",
                         title: "尚未安装漫画源",
-                        message: "输入 .js 漫画源下载 URL，或点击「局域网扫码上传」从手机传输 .js 文件。",
-                        actionTitle: "打开局域网扫码上传"
+                        message: "点击「拉取官方源库」直接安装，或使用「扫码上传 .js」从手机导入漫画源。",
+                        actionTitle: "拉取官方源库"
                     ) {
-                        Task { await appViewModel.presentLANCompanion() }
+                        Task { await viewModel.fetchSourceIndex() }
                     }
-                } else {
+                } else if !viewModel.sources.isEmpty {
                     sourcesListSection
                 }
             }
@@ -65,7 +69,7 @@ struct SourceManagementView: View {
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 18) {
-                TextField("输入 .js 漫画源 URL（例如 https://.../komiic.js）", text: $importURLString)
+                TextField("输入 .js 漫画源或 index.json URL", text: $importURLString)
                     .submitLabel(.done)
                     .onSubmit {
                         Task {
@@ -82,6 +86,14 @@ struct SourceManagementView: View {
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: true))
                 .disabled(viewModel.isImportingSource || importURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button {
+                    Task { await viewModel.fetchSourceIndex() }
+                } label: {
+                    Label(viewModel.isLoadingIndex ? "拉取中…" : "官方源库", systemImage: "tray.and.arrow.down")
+                }
+                .buttonStyle(TVPillButtonStyle())
+                .disabled(viewModel.isLoadingIndex)
 
                 Button {
                     Task { await appViewModel.presentLANCompanion() }
@@ -119,6 +131,62 @@ struct SourceManagementView: View {
         .padding(22)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var sourceIndexSection: some View {
+        let installedKeys = Set(viewModel.sources.map(\.key))
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("可选漫画源仓库 (\(viewModel.indexEntries.count))", systemImage: "list.bullet.rectangle")
+                    .font(.headline)
+                Spacer()
+                Button("收起列表") {
+                    viewModel.indexEntries = []
+                }
+                .buttonStyle(TVPillButtonStyle())
+            }
+
+            LazyVStack(spacing: 14) {
+                ForEach(viewModel.indexEntries) { entry in
+                    let isInstalled = entry.key.map { installedKeys.contains($0) } ?? false
+                    HStack(spacing: 18) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 10) {
+                                Text(entry.name)
+                                    .font(.headline)
+                                if let version = entry.version {
+                                    Text("v\(version)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if let desc = entry.description {
+                                Text(desc)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+
+                        Spacer()
+
+                        Button(isInstalled ? "重新安装" : "安装") {
+                            Task {
+                                _ = await viewModel.installIndexEntry(entry)
+                            }
+                        }
+                        .buttonStyle(TVPillButtonStyle(isSelected: !isInstalled))
+                        .disabled(viewModel.isImportingSource)
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 14)
+                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+                }
+            }
+        }
+        .padding(24)
+        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 20))
+        .focusSection()
     }
 
     private var sourcesListSection: some View {

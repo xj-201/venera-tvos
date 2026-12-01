@@ -28,6 +28,7 @@ public enum LANCompanionEvent: Sendable, Hashable {
 public actor LANCompanionServer {
     private let sourceManager: ComicSourceManager
     private let cookieStore: CookieStore
+    private let networkClient: NetworkClient
 
     private var currentSession: LANCompanionSessionInfo?
     private var currentQRCodePNG: Data?
@@ -37,9 +38,14 @@ public actor LANCompanionServer {
     private var listenerCoordinator: NWListenerCoordinator?
     #endif
 
-    public init(sourceManager: ComicSourceManager, cookieStore: CookieStore) {
+    public init(
+        sourceManager: ComicSourceManager,
+        cookieStore: CookieStore,
+        networkClient: NetworkClient? = nil
+    ) {
         self.sourceManager = sourceManager
         self.cookieStore = cookieStore
+        self.networkClient = networkClient ?? NetworkClient(cookieStore: cookieStore)
     }
 
     deinit {
@@ -224,6 +230,12 @@ public actor LANCompanionServer {
         case ("POST", "/api/source"):
             return await handleSourceUpload(headers: headers, body: body)
 
+        case ("POST", "/api/source/url"):
+            return await handleSourceURLInstall(body: body)
+
+        case ("POST", "/api/index/fetch"):
+            return await handleIndexFetch(body: body)
+
         default:
             return Self.jsonError(status: 404, message: "Not found")
         }
@@ -366,6 +378,92 @@ public actor LANCompanionServer {
             return Self.jsonError(status: 400, message: "JavaScript source content cannot be empty.")
         }
 
+        if ComicSourceIndexParser.looksLikeIndexJSON(script) {
+            return Self.jsonError(
+                status: 400,
+                message: "检测到粘贴内容是 index.json 索引配置而非单个 .js 漫画源源码，请使用上方「从漫画源仓库 (index.json) 安装」区域拉取或解析。"
+            )
+        }
+
+        return await importSourceScript(script: script, fileName: fileName)
+    }
+
+    private func handleSourceURLInstall(body: Data) async -> (Int, String, Data) {
+        guard let request = try? JSONDecoder().decode(SourceURLInstallRequestDTO.self, from: body),
+              let urlString = Self.nonEmpty(request.url),
+              let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return Self.jsonError(status: 400, message: "请提供有效的 http/https .js 漫画源 URL。")
+        }
+
+        do {
+            let response = try await networkClient.fetchData(
+                url: urlString,
+                method: "GET",
+                headers: ["Cache-Control": "no-cache"]
+            )
+            guard (200..<300).contains(response.statusCode),
+                  let script = String(data: response.data, encoding: .utf8),
+                  !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AppError.httpError(statusCode: response.statusCode, message: "无法从 URL 下载 .js 文件")
+            }
+
+            let fileName = Self.nonEmpty(request.fileName)
+                ?? (url.lastPathComponent.isEmpty ? "source.js" : url.lastPathComponent)
+            return await importSourceScript(script: script, fileName: fileName)
+        } catch {
+            broadcast(.error(error.localizedDescription))
+            return Self.jsonError(status: 400, message: error.localizedDescription)
+        }
+    }
+
+    private func handleIndexFetch(body: Data) async -> (Int, String, Data) {
+        guard let request = try? JSONDecoder().decode(IndexFetchRequestDTO.self, from: body) else {
+            return Self.jsonError(status: 400, message: "Invalid index fetch request.")
+        }
+
+        let indexURL = Self.nonEmpty(request.indexURL) ?? ComicSourceIndexParser.defaultIndexURL
+        do {
+            let payloadData: Data
+            if let inlineJSON = Self.nonEmpty(request.indexJSON) {
+                payloadData = Data(inlineJSON.utf8)
+            } else {
+                let response = try await networkClient.fetchData(
+                    url: indexURL,
+                    method: "GET",
+                    headers: ["Cache-Control": "no-cache"]
+                )
+                guard (200..<300).contains(response.statusCode) else {
+                    throw AppError.httpError(statusCode: response.statusCode, message: "拉取 index.json 失败")
+                }
+                payloadData = response.data
+            }
+
+            let entries = try ComicSourceIndexParser.parse(data: payloadData, indexURL: indexURL)
+            let installedSources = await sourceManager.allSources
+            let installedByKey = Dictionary(uniqueKeysWithValues: installedSources.map { ($0.key, $0) })
+
+            let dtos = entries.map { entry in
+                let installed = entry.key.flatMap { installedByKey[$0] }
+                return IndexEntryDTO(
+                    name: entry.name,
+                    key: entry.key,
+                    version: entry.version,
+                    description: entry.description,
+                    fileName: entry.fileName,
+                    downloadURL: entry.downloadURL,
+                    installed: installed != nil,
+                    installedVersion: installed?.version
+                )
+            }
+            return Self.jsonResponse(status: 200, payload: IndexFetchResponseDTO(ok: true, entries: dtos))
+        } catch {
+            return Self.jsonError(status: 400, message: error.localizedDescription)
+        }
+    }
+
+    private func importSourceScript(script: String, fileName: String) async -> (Int, String, Data) {
         do {
             let descriptor = try await sourceManager.importSource(script: script, fileName: fileName)
             let msg = "已成功导入漫画源「\(descriptor.name)」(v\(descriptor.version))"
@@ -580,7 +678,17 @@ public actor LANCompanionServer {
             </div>
 
             <div class="card">
-              <h2>2. 上传 .js 漫画源文件</h2>
+              <h2>2. 从漫画源仓库 (index.json) 安装</h2>
+              <label for="indexURL">源列表索引 URL（默认 Venera 官方源库）</label>
+              <input id="indexURL" type="url" value="\(htmlEscape(ComicSourceIndexParser.defaultIndexURL))" />
+              <button class="btn" onclick="fetchIndexFromURL()">拉取源列表</button>
+              <div id="indexStatus" class="status"></div>
+              <div id="indexList" style="margin-top:12px; display:grid; gap:10px;"></div>
+            </div>
+
+            <div class="card">
+              <h2>3. 上传单个 .js 漫画源文件</h2>
+              <p class="hint">仅支持单个 <code>.js</code> 漫画源源码（若您复制的是 <code>index.json</code> 列表，也可直接粘贴在下方，系统会自动解析为安装列表）。</p>
               <label for="jsFile">选择本地 .js 文件</label>
               <input id="jsFile" type="file" accept=".js,text/javascript,application/javascript" onchange="readJSFile(this)" />
 
@@ -645,6 +753,27 @@ public actor LANCompanionServer {
               el.textContent = text;
             }
 
+            async function refreshSourceSelect(selectKey) {
+              try {
+                const res = await fetch("/api/sources?token=" + encodeURIComponent(TOKEN));
+                const json = await res.json();
+                if (!res.ok || !json.ok || !Array.isArray(json.sources)) return;
+                const previous = selectKey || sourceSelect.value;
+                sourceSelect.innerHTML = "";
+                json.sources.forEach(s => {
+                  const opt = document.createElement("option");
+                  opt.value = s.key;
+                  opt.textContent = s.name + " (" + s.key + ")";
+                  opt.setAttribute("data-url", s.loginWebsite || "");
+                  opt.setAttribute("data-fields", (s.cookieFields || []).join(","));
+                  opt.setAttribute("data-validate", s.supportsCookieValidation ? "1" : "0");
+                  if (s.key === previous) opt.selected = true;
+                  sourceSelect.appendChild(opt);
+                });
+                syncSelectedSource();
+              } catch (_) {}
+            }
+
             async function submitSession() {
               const sourceKey = sourceSelect.value;
               if (!sourceKey) {
@@ -674,6 +803,93 @@ public actor LANCompanionServer {
               }
             }
 
+            async function fetchIndexFromURL(inlineJSON) {
+              const indexURL = document.getElementById("indexURL").value.trim();
+              showStatus("indexStatus", true, "正在加载漫画源列表…");
+              try {
+                const res = await fetch("/api/index/fetch?token=" + encodeURIComponent(TOKEN), {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
+                  body: JSON.stringify({
+                    token: TOKEN,
+                    indexURL: indexURL || null,
+                    indexJSON: inlineJSON || null
+                  })
+                });
+                const json = await res.json();
+                if (!res.ok || !json.ok) {
+                  showStatus("indexStatus", false, json.error || "拉取源列表失败");
+                  return;
+                }
+                renderIndexEntries(json.entries || []);
+                showStatus("indexStatus", true, "已加载 " + (json.entries || []).length + " 个漫画源，点击即可安装到 Apple TV。");
+              } catch (e) {
+                showStatus("indexStatus", false, String(e));
+              }
+            }
+
+            function renderIndexEntries(entries) {
+              const container = document.getElementById("indexList");
+              container.innerHTML = "";
+              entries.forEach(entry => {
+                const row = document.createElement("div");
+                row.style.cssText = "border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;";
+
+                const info = document.createElement("div");
+                info.style.cssText = "min-width:0;flex:1;";
+
+                const title = document.createElement("div");
+                title.style.cssText = "font-weight:600;font-size:14px;";
+                title.textContent = entry.name + (entry.version ? " (v" + entry.version + ")" : "");
+                info.appendChild(title);
+
+                if (entry.description) {
+                  const desc = document.createElement("div");
+                  desc.className = "hint";
+                  desc.textContent = entry.description;
+                  info.appendChild(desc);
+                }
+
+                const btn = document.createElement("button");
+                btn.className = "btn";
+                btn.style.cssText = "width:auto;margin-top:0;padding:8px 14px;font-size:13px;flex-shrink:0;";
+                btn.textContent = entry.installed ? "重新安装" : "安装";
+                btn.onclick = async () => {
+                  btn.disabled = true;
+                  btn.textContent = "安装中…";
+                  try {
+                    const res = await fetch("/api/source/url?token=" + encodeURIComponent(TOKEN), {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
+                      body: JSON.stringify({
+                        token: TOKEN,
+                        url: entry.downloadURL,
+                        fileName: entry.fileName || null
+                      })
+                    });
+                    const json = await res.json();
+                    if (res.ok && json.ok) {
+                      btn.textContent = "已安装";
+                      showStatus("indexStatus", true, json.message || "安装成功");
+                      await refreshSourceSelect(json.sourceKey);
+                    } else {
+                      btn.textContent = "重试";
+                      showStatus("indexStatus", false, json.error || "安装失败");
+                    }
+                  } catch (e) {
+                    btn.textContent = "重试";
+                    showStatus("indexStatus", false, String(e));
+                  } finally {
+                    btn.disabled = false;
+                  }
+                };
+
+                row.appendChild(info);
+                row.appendChild(btn);
+                container.appendChild(row);
+              });
+            }
+
             function readJSFile(input) {
               const file = input.files && input.files[0];
               if (!file) return;
@@ -688,8 +904,14 @@ public actor LANCompanionServer {
             async function submitSource() {
               const fileName = document.getElementById("jsFileName").value.trim() || "uploaded_source.js";
               const script = document.getElementById("jsScript").value;
-              if (!script.trim()) {
+              const trimmed = script.trim();
+              if (!trimmed) {
                 showStatus("sourceStatus", false, "请先选择或粘贴 .js 漫画源内容。");
+                return;
+              }
+              if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+                await fetchIndexFromURL(trimmed);
+                showStatus("sourceStatus", true, "检测到您粘贴的是 index.json 索引，已为您在上方「从漫画源仓库安装」区域解析出源列表。");
                 return;
               }
               try {
@@ -700,6 +922,9 @@ public actor LANCompanionServer {
                 });
                 const json = await res.json();
                 showStatus("sourceStatus", res.ok && json.ok, json.message || json.error || "上传完成");
+                if (res.ok && json.ok) {
+                  await refreshSourceSelect(json.sourceKey);
+                }
               } catch (e) {
                 showStatus("sourceStatus", false, String(e));
               }
@@ -774,6 +999,34 @@ private struct SourceUploadRequestDTO: Decodable {
     let token: String?
     let fileName: String
     let script: String
+}
+
+private struct SourceURLInstallRequestDTO: Decodable {
+    let token: String?
+    let url: String
+    let fileName: String?
+}
+
+private struct IndexFetchRequestDTO: Decodable {
+    let token: String?
+    let indexURL: String?
+    let indexJSON: String?
+}
+
+private struct IndexEntryDTO: Encodable {
+    let name: String
+    let key: String?
+    let version: String?
+    let description: String?
+    let fileName: String?
+    let downloadURL: String
+    let installed: Bool
+    let installedVersion: String?
+}
+
+private struct IndexFetchResponseDTO: Encodable {
+    let ok: Bool
+    let entries: [IndexEntryDTO]
 }
 
 private struct SourceSummaryDTO: Encodable {

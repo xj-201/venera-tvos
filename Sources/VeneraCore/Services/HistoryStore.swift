@@ -15,12 +15,7 @@ public struct JSONHistoryStorageBackend: HistoryStorageBackend, Sendable {
         if let fileURL {
             self.fileURL = fileURL
         } else {
-            let supportDir = FileManager.default.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first ?? FileManager.default.temporaryDirectory
-            self.fileURL = supportDir
-                .appendingPathComponent("VeneraTV", isDirectory: true)
+            self.fileURL = VeneraStoragePaths.appStorageDirectory()
                 .appendingPathComponent("history.json", isDirectory: false)
         }
     }
