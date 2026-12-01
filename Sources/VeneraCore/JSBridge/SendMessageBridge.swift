@@ -806,12 +806,15 @@ final class SendMessageBridge: @unchecked Sendable {
 
         case "showLoading":
             let callbackID = registerCallback(message.forProperty("onCancel"))
-            let onCancel: (@Sendable () -> Void)? = callbackID.map { cid in
-                { [weak self] in
+            let onCancel: (@Sendable () -> Void)?
+            if let callbackID {
+                onCancel = { [weak self] in
                     self?.dispatchToQueue { [weak self] in
-                        self?.invokeCallback(id: cid, arguments: [], releaseAfter: true)
+                        self?.invokeCallback(id: callbackID, arguments: [], releaseAfter: true)
                     }
                 }
+            } else {
+                onCancel = nil
             }
             let loadingID = dependencies.uiDelegate.showLoading(onCancel: onCancel)
             return JSValue(int32: Int32(loadingID), in: context)
@@ -863,12 +866,15 @@ final class SendMessageBridge: @unchecked Sendable {
             let imageURL: String? = (imageVal?.isString == true) ? imageVal?.toString() : nil
             let imageData: Data? = ArrayBufferBridge.extractData(from: imageVal)
             let validatorID = registerCallback(message.forProperty("validator"))
-            let validator: (@Sendable (String) async -> String?)? = validatorID.map { vid in
-                { [weak self] input in
+            let validator: (@Sendable (String) async -> String?)?
+            if let validatorID {
+                validator = { [weak self] input in
                     guard let self else { return nil }
-                    let res = await self.invokeCallbackAsync(id: vid, arguments: [.string(input)], releaseAfter: false)
+                    let res = await self.invokeCallbackAsync(id: validatorID, arguments: [.string(input)], releaseAfter: false)
                     return res.stringValue
                 }
+            } else {
+                validator = nil
             }
             let promiseID = pending.id
             let uiDelegate = dependencies.uiDelegate
