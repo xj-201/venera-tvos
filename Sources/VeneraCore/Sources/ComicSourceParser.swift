@@ -1649,7 +1649,7 @@ private extension ComicSourceParser {
                 for element in ArrayBufferBridge.arrayElements(of: propertyVal) {
                     extract(from: element)
                 }
-            } else if let str = ArrayBufferBridge.stringValue(propertyVal) {
+            } else if propertyVal.isString, let str = ArrayBufferBridge.stringValue(propertyVal) {
                 if str.contains(",") || str.contains("，") || str.contains("、") {
                     for part in str.components(separatedBy: CharacterSet(charactersIn: ",，、")) {
                         appendCleanedTag(part)
