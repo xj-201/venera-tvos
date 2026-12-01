@@ -1584,23 +1584,17 @@ private extension ComicSourceParser {
         let favoriteId = ArrayBufferBridge.stringValue(value.forProperty("favoriteId"))
         let stars = doubleValue(value.forProperty("stars"))
 
-        let explicitLikes = parseMetricCount(from: value.forProperty("likesCount"))
-            ?? parseMetricCount(from: value.forProperty("likes"))
-            ?? parseMetricCount(from: value.forProperty("totalLikes"))
-            ?? parseMetricCount(from: value.forProperty("likeCount"))
-            ?? parseMetricCount(from: value.forProperty("total_likes"))
-            ?? parseMetricCount(from: value.forProperty("likes_count"))
-            ?? parseMetricCount(from: value.forProperty("like_count"))
+        let likesKeys = [
+            "likesCount", "likes", "totalLikes", "likeCount",
+            "total_likes", "likes_count", "like_count"
+        ]
+        let favoriteKeys = [
+            "favoriteCount", "favoritesCount", "favorites", "bookmarks",
+            "collections", "favouriteCount", "favorite_count", "favCount", "totalFavorites"
+        ]
 
-        let explicitFavorites = parseMetricCount(from: value.forProperty("favoriteCount"))
-            ?? parseMetricCount(from: value.forProperty("favoritesCount"))
-            ?? parseMetricCount(from: value.forProperty("favorites"))
-            ?? parseMetricCount(from: value.forProperty("bookmarks"))
-            ?? parseMetricCount(from: value.forProperty("collections"))
-            ?? parseMetricCount(from: value.forProperty("favouriteCount"))
-            ?? parseMetricCount(from: value.forProperty("favorite_count"))
-            ?? parseMetricCount(from: value.forProperty("favCount"))
-            ?? parseMetricCount(from: value.forProperty("totalFavorites"))
+        let explicitLikes = firstMetricCount(in: value, keys: likesKeys)
+        let explicitFavorites = firstMetricCount(in: value, keys: favoriteKeys)
 
         let combinedMetaTexts = [description, subtitle ?? ""]
         let likesCount = explicitLikes ?? combinedMetaTexts.lazy
@@ -1682,6 +1676,15 @@ private extension ComicSourceParser {
             extract(from: comicVal.forProperty(key))
         }
         return collected
+    }
+
+    static func firstMetricCount(in value: JSValue, keys: [String]) -> Int? {
+        for key in keys {
+            if let parsed = parseMetricCount(from: value.forProperty(key)) {
+                return parsed
+            }
+        }
+        return nil
     }
 
     static func parseMetricCount(from val: JSValue?) -> Int? {
