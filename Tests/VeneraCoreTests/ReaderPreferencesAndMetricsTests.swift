@@ -154,8 +154,9 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
         let suiteName = "venera.reader.test.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
 
+        let testNetworkClient = NetworkClient()
         let imageCache = ImageCacheService(
-            networkClient: NetworkClient(),
+            networkClient: testNetworkClient,
             sourceManager: manager,
             cacheDirectory: dir.appendingPathComponent("cache", isDirectory: true)
         )
@@ -218,8 +219,9 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
 
         let settingsVM = SettingsViewModel(
             sourceManager: manager,
+            networkClient: testNetworkClient,
             imageCache: imageCache,
-            lanCompanion: LANCompanionServer(sourceManager: manager, cookieStore: CookieStore()),
+            lanServer: LANCompanionServer(sourceManager: manager, cookieStore: CookieStore()),
             userDefaultsSuiteName: suiteName
         )
         XCTAssertEqual(settingsVM.defaultReadingMode, .webtoon)
