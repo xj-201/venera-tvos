@@ -41,9 +41,9 @@ private final class MockUIDelegate: JSUIDelegate, @unchecked Sendable {
     }
 
     func showDialog(title: String, content: String, actions: [JSDialogAction]) async {
-        lock.lock()
-        shownDialogActionTexts.append(actions.map(\.text))
-        lock.unlock()
+        lock.withLock {
+            shownDialogActionTexts.append(actions.map(\.text))
+        }
         if let first = actions.first {
             await first.callback()
         }

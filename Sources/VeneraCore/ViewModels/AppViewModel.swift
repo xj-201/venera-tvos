@@ -490,11 +490,14 @@ private final class AppJSUIDelegateBridge: JSUIDelegate, @unchecked Sendable {
         deltaHandler?(-1)
     }
 
+    private func currentPromptHandlers() -> ((@Sendable (AppDialogPrompt) -> Void)?, (@Sendable (UUID) -> Void)?) {
+        lock.withLock {
+            (onPresentPrompt, onDismissPrompt)
+        }
+    }
+
     func showDialog(title: String, content: String, actions: [JSDialogAction]) async {
-        lock.lock()
-        let present = onPresentPrompt
-        let dismiss = onDismissPrompt
-        lock.unlock()
+        let (present, dismiss) = currentPromptHandlers()
         guard let present else { return }
 
         let promptID = UUID()
@@ -520,10 +523,7 @@ private final class AppJSUIDelegateBridge: JSUIDelegate, @unchecked Sendable {
         imageData: Data?,
         validator: (@Sendable (String) async -> String?)?
     ) async -> String? {
-        lock.lock()
-        let present = onPresentPrompt
-        let dismiss = onDismissPrompt
-        lock.unlock()
+        let (present, dismiss) = currentPromptHandlers()
         guard let present else { return nil }
 
         let promptID = UUID()
@@ -553,10 +553,7 @@ private final class AppJSUIDelegateBridge: JSUIDelegate, @unchecked Sendable {
     }
 
     func showSelectDialog(title: String, options: [String], initialIndex: Int?) async -> Int? {
-        lock.lock()
-        let present = onPresentPrompt
-        let dismiss = onDismissPrompt
-        lock.unlock()
+        let (present, dismiss) = currentPromptHandlers()
         guard let present else { return nil }
 
         let promptID = UUID()
