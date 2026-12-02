@@ -143,6 +143,7 @@ struct TagAggregatedSearchView: View {
                     appViewModel: appViewModel,
                     viewModel: sessionViewModel,
                     headerTitle: "标签聚合搜索：\(route.keyword)",
+                    tagFilterKeyword: route.keyword,
                     onSelectComic: onSelectComic,
                     onOpenDrilldown: { sourceKey in
                         Task {
@@ -166,7 +167,7 @@ struct TagAggregatedSearchView: View {
         .task {
             guard !hasTriggeredInitialSearch else { return }
             hasTriggeredInitialSearch = true
-            await sessionViewModel.search(keyword: route.keyword)
+            await sessionViewModel.search(keyword: route.keyword, tagPriority: route.keyword)
         }
     }
 }
@@ -176,18 +177,37 @@ struct AggregatedSearchContentView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: SearchViewModel
     var headerTitle: String? = nil
+    var tagFilterKeyword: String? = nil
     let onSelectComic: (Comic) -> Void
     let onOpenDrilldown: (String) -> Void
 
     @FocusState private var isSearchFieldFocused: Bool
+    @State private var onlyShowExactTagMatches = false
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 32) {
                 if let headerTitle, !headerTitle.isEmpty {
-                    Text(headerTitle)
-                        .font(.title3.weight(.bold))
-                        .padding(.horizontal, TVLayout.horizontalPadding)
+                    HStack(spacing: 18) {
+                        Text(headerTitle)
+                            .font(.title3.weight(.bold))
+
+                        Spacer()
+
+                        if let tag = tagFilterKeyword, !tag.isEmpty {
+                            Button {
+                                onlyShowExactTagMatches.toggle()
+                            } label: {
+                                Label(
+                                    onlyShowExactTagMatches ? "仅看含「\(tag)」标签：开" : "仅看含「\(tag)」标签：关",
+                                    systemImage: onlyShowExactTagMatches ? "tag.fill" : "tag"
+                                )
+                            }
+                            .buttonStyle(TVPillButtonStyle(isSelected: onlyShowExactTagMatches, tint: .teal))
+                        }
+                    }
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .focusSection()
                 }
 
                 searchInputSection
@@ -205,15 +225,16 @@ struct AggregatedSearchContentView: View {
 
     private var searchInputSection: some View {
         HStack(spacing: 20) {
-            TextField("输入漫画名、作者或标签（支持 Siri 听写 / 手机键盘输入）", text: $viewModel.keyword)
+            TextField("输入漫画名、作者、标签或禁漫数字 ID（如 97186）", text: $viewModel.keyword)
                 .focused($isSearchFieldFocused)
+                .autocorrectionDisabled(true)
                 .submitLabel(.search)
                 .onSubmit {
-                    Task { await viewModel.search() }
+                    submitSearch()
                 }
 
             Button {
-                Task { await viewModel.search() }
+                submitSearch()
             } label: {
                 Label(viewModel.isSearching ? "搜索中" : "搜索", systemImage: "magnifyingglass")
             }
@@ -230,6 +251,34 @@ struct AggregatedSearchContentView: View {
         .focusSection()
     }
 
+    private func submitSearch(overrideKeyword: String? = nil) {
+        let rawQuery = overrideKeyword ?? viewModel.keyword
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        // If the user enters a pure numeric ID (e.g. 97186) and an enabled JM source exists,
+        // open the matching JM comic detail page directly instead of doing a keyword search.
+        if tagFilterKeyword == nil,
+           AppViewModel.isPureNumericComicID(trimmed),
+           let jmSource = appViewModel.enabledJMComicSource() {
+            viewModel.keyword = trimmed
+            viewModel.addSearchHistory(trimmed)
+            onSelectComic(
+                Comic(
+                    id: trimmed,
+                    sourceKey: jmSource.key,
+                    title: "JM \(trimmed)",
+                    cover: ""
+                )
+            )
+            return
+        }
+
+        Task {
+            await viewModel.search(keyword: trimmed, tagPriority: tagFilterKeyword)
+        }
+    }
+
     private var sourceFilterSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 16) {
@@ -237,63 +286,72 @@ struct AggregatedSearchContentView: View {
                     .font(.headline)
                     .foregroundStyle(.secondary)
 
-                Spacer()
-
                 Button("全选") {
                     viewModel.selectAllSources()
                 }
                 .buttonStyle(TVPillButtonStyle())
+
+                Text("点击漫画源可勾选 / 取消（至少保留 1 个）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Spacer()
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
+            .focusSection()
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 16) {
-                    ForEach(viewModel.searchableSources) { source in
-                        let selected = viewModel.isSourceSelected(source.key)
-                        Button {
+            // Dedicated `.focusSection()` on the chip grid so tvOS focus always enters the source buttons cleanly.
+            SearchFilterChipFlowLayout(horizontalSpacing: 16, verticalSpacing: 14) {
+                ForEach(viewModel.searchableSources) { source in
+                    let selected = viewModel.isSourceSelected(source.key)
+                    Button {
+                        if selected && viewModel.selectedSourceKeys.count <= 1 {
+                            appViewModel.showToast("至少需要保留 1 个搜索源")
+                        } else {
                             viewModel.toggleSourceSelection(source.key)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                Text(source.name)
-                            }
                         }
-                        .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .indigo))
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            Text(source.name)
+                        }
                     }
+                    .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .indigo))
                 }
-                .padding(.horizontal, TVLayout.horizontalPadding)
-                .padding(.vertical, 6)
             }
+            .padding(.horizontal, TVLayout.horizontalPadding)
+            .padding(.vertical, 6)
+            .focusSection()
         }
-        .focusSection()
     }
 
     private var searchHistorySection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            HStack(spacing: 16) {
                 Text("搜索历史")
                     .font(.headline)
                     .foregroundStyle(.secondary)
-                Spacer()
+
                 Button("清空历史") {
                     viewModel.clearSearchHistory()
                 }
                 .buttonStyle(TVPillButtonStyle())
+
+                Spacer()
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
+            .focusSection()
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
                     ForEach(viewModel.searchHistory, id: \.self) { term in
                         Button(term) {
-                            Task {
-                                await viewModel.search(keyword: term)
-                            }
+                            submitSearch(overrideKeyword: term)
                         }
                         .buttonStyle(TVPillButtonStyle())
                         .contextMenu {
                             Button("搜索「\(term)」") {
-                                Task { await viewModel.search(keyword: term) }
+                                submitSearch(overrideKeyword: term)
                             }
                             Button("删除此记录", role: .destructive) {
                                 viewModel.removeSearchHistory(term)
@@ -304,8 +362,8 @@ struct AggregatedSearchContentView: View {
                 .padding(.horizontal, TVLayout.horizontalPadding)
                 .padding(.vertical, 6)
             }
+            .focusSection()
         }
-        .focusSection()
     }
 
     @ViewBuilder
@@ -314,7 +372,7 @@ struct AggregatedSearchContentView: View {
             TVEmptyStateView(
                 systemImage: "magnifyingglass",
                 title: "跨源聚合搜索",
-                message: "输入关键词后将并发检索已勾选的漫画源，并按漫画源分组展示结果。"
+                message: "输入关键词后将并发检索已勾选的漫画源；输入纯数字（如 97186）且已启用禁漫天堂时将直接打开对应漫画详情页。"
             )
             .padding(.top, 24)
         } else {
@@ -326,6 +384,13 @@ struct AggregatedSearchContentView: View {
         }
     }
 
+    private func filteredComics(for page: ComicPageResult) -> [Comic] {
+        guard onlyShowExactTagMatches, let tag = tagFilterKeyword, !tag.isEmpty else {
+            return page.comics
+        }
+        return page.comics.filter { SearchViewModel.comicMatchesTag($0, tag: tag) }
+    }
+
     private func searchGroupShelf(_ group: AggregatedSearchGroup) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 16) {
@@ -333,7 +398,8 @@ struct AggregatedSearchContentView: View {
                     .font(.title3.weight(.bold))
 
                 if case .loaded(let page) = group.status {
-                    Text("\(page.comics.count) 条结果\(group.hasMore ? "+" : "")")
+                    let visible = filteredComics(for: page)
+                    Text("\(visible.count) 条结果\(group.hasMore ? "+" : "")")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -373,8 +439,9 @@ struct AggregatedSearchContentView: View {
                 .padding(.vertical, 28)
 
             case .loaded(let page):
-                if page.comics.isEmpty {
-                    Text("未在该漫画源中找到匹配作品")
+                let visibleComics = filteredComics(for: page)
+                if visibleComics.isEmpty {
+                    Text(onlyShowExactTagMatches ? "该源当前页结果中暂无显式包含该标签的作品（可关闭右上角「仅看标签匹配」）" : "未在该漫画源中找到匹配作品")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, TVLayout.horizontalPadding)
@@ -382,7 +449,7 @@ struct AggregatedSearchContentView: View {
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 36) {
-                            ForEach(page.comics) { comic in
+                            ForEach(visibleComics) { comic in
                                 ComicCardView(
                                     comic: comic,
                                     imageCache: appViewModel.imageCache,
@@ -406,5 +473,65 @@ struct AggregatedSearchContentView: View {
             }
         }
         .focusSection()
+    }
+}
+
+/// Multi-row wrapping layout for search source filter pills on tvOS so every source chip
+/// remains directly reachable by D-pad without right-aligned header buttons trapping focus.
+private struct SearchFilterChipFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 16
+    var verticalSpacing: CGFloat = 14
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        computePlacement(maxWidth: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        let placement = computePlacement(maxWidth: bounds.width, subviews: subviews)
+        for (index, frame) in placement.frames.enumerated() where index < subviews.count {
+            subviews[index].place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(width: frame.width, height: frame.height)
+            )
+        }
+    }
+
+    private func computePlacement(
+        maxWidth: CGFloat,
+        subviews: Subviews
+    ) -> (size: CGSize, frames: [CGRect]) {
+        var frames: [CGRect] = []
+        frames.reserveCapacity(subviews.count)
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let measured = subview.sizeThatFits(.unspecified)
+            let clampedWidth = min(measured.width, maxWidth)
+            if x > 0 && x + clampedWidth > maxWidth {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            let frame = CGRect(x: x, y: y, width: clampedWidth, height: measured.height)
+            frames.append(frame)
+            usedWidth = max(usedWidth, frame.maxX)
+            rowHeight = max(rowHeight, measured.height)
+            x += clampedWidth + horizontalSpacing
+        }
+
+        let totalHeight = frames.isEmpty ? 0 : (y + rowHeight)
+        return (CGSize(width: min(maxWidth, usedWidth), height: totalHeight), frames)
     }
 }

@@ -110,7 +110,7 @@ public final class SearchViewModel {
 
     // MARK: - Aggregated Search
 
-    public func search(keyword overrideKeyword: String? = nil) async {
+    public func search(keyword overrideKeyword: String? = nil, tagPriority: String? = nil) async {
         let query = (overrideKeyword ?? keyword).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
 
@@ -137,12 +137,15 @@ public final class SearchViewModel {
         isSearching = true
 
         let service = searchService
+        let normalizedTagPriority = tagPriority?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let task = Task { [weak self] in
             let _ = await service.searchAll(keyword: query, sources: targetSources) { groupUpdate in
+                let prioritizedUpdate = Self.prioritizingTagMatches(groupUpdate, tag: normalizedTagPriority)
                 await MainActor.run {
                     guard let self, !Task.isCancelled else { return }
-                    if let idx = self.groups.firstIndex(where: { $0.sourceKey == groupUpdate.sourceKey }) {
-                        self.groups[idx] = groupUpdate
+                    if let idx = self.groups.firstIndex(where: { $0.sourceKey == prioritizedUpdate.sourceKey }) {
+                        self.groups[idx] = prioritizedUpdate
                     }
                 }
             }
@@ -153,6 +156,54 @@ public final class SearchViewModel {
         }
         activeSearchTask = task
         await task.value
+    }
+
+    /// Checks whether a comic directly carries `tag` in its `tags` list or `subtitle` (author/label).
+    public nonisolated static func comicMatchesTag(_ comic: Comic, tag: String) -> Bool {
+        let needle = tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return false }
+        if comic.tags.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == needle }) {
+            return true
+        }
+        if let subtitle = comic.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !subtitle.isEmpty,
+           subtitle == needle || subtitle.contains(needle) {
+            return true
+        }
+        return comic.tags.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains(needle) })
+    }
+
+    private nonisolated static func prioritizingTagMatches(
+        _ group: AggregatedSearchGroup,
+        tag: String?
+    ) -> AggregatedSearchGroup {
+        guard let tag, !tag.isEmpty, case .loaded(let page) = group.status, !page.comics.isEmpty else {
+            return group
+        }
+        var matched: [Comic] = []
+        var remaining: [Comic] = []
+        matched.reserveCapacity(page.comics.count)
+        for comic in page.comics {
+            if comicMatchesTag(comic, tag: tag) {
+                matched.append(comic)
+            } else {
+                remaining.append(comic)
+            }
+        }
+        guard !matched.isEmpty && !remaining.isEmpty else {
+            return group
+        }
+        let reorderedPage = ComicPageResult(
+            comics: matched + remaining,
+            maxPage: page.maxPage,
+            nextToken: page.nextToken,
+            currentPage: page.currentPage
+        )
+        return AggregatedSearchGroup(
+            sourceKey: group.sourceKey,
+            sourceName: group.sourceName,
+            status: .loaded(reorderedPage)
+        )
     }
 
     public func cancelSearch() {

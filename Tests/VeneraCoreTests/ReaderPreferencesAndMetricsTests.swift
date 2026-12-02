@@ -316,4 +316,128 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
         XCTAssertEqual(settingsVM.webtoonWidthRatio, 0.72, accuracy: 0.0001)
         XCTAssertFalse(settingsVM.isJogWheelEnabled)
     }
+
+    @MainActor
+    func testJMNumericIDShortcutSourceFilterToggleAndTagPrioritization() async throws {
+        XCTAssertTrue(AppViewModel.isPureNumericComicID("97186"))
+        XCTAssertTrue(AppViewModel.isPureNumericComicID(" 422866 "))
+        XCTAssertFalse(AppViewModel.isPureNumericComicID("jm97186"))
+        XCTAssertFalse(AppViewModel.isPureNumericComicID("97186a"))
+        XCTAssertFalse(AppViewModel.isPureNumericComicID("   "))
+
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let jmJS = """
+        class MockJMSource extends ComicSource {
+            name = "禁漫天堂"
+            key = "jm"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            search = {
+                load: async (keyword, options, page) => ({
+                    comics: [
+                        new Comic({
+                            id: "other1",
+                            title: "中文标题但无标签",
+                            subtitle: "OtherAuthor",
+                            cover: "https://example.com/o.jpg",
+                            tags: ["日常"]
+                        }),
+                        new Comic({
+                            id: "matchTag",
+                            title: "Body Position",
+                            subtitle: "Ttodareun",
+                            cover: "https://example.com/m.jpg",
+                            tags: ["韓漫", "中文"]
+                        })
+                    ],
+                    maxPage: 1
+                })
+            }
+        }
+        """
+
+        let otherJS = """
+        class MockOtherSource extends ComicSource {
+            name = "其他漫画源"
+            key = "other_src"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            search = {
+                load: async (keyword, options, page) => ({
+                    comics: [],
+                    maxPage: 1
+                })
+            }
+        }
+        """
+
+        let suiteName = "venera.search.test.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let cookieStore = CookieStore(storageURL: dir.appendingPathComponent("cookies.json"))
+        let networkClient = NetworkClient(cookieStore: cookieStore)
+        let manager = ComicSourceManager(
+            sourcesDirectory: dir,
+            initScriptURL: Self.repoInitJSURL(),
+            httpTransport: ReaderTestHTTPTransport()
+        )
+        _ = try await manager.importSource(script: jmJS, fileName: "jm.js")
+        _ = try await manager.importSource(script: otherJS, fileName: "other_src.js")
+
+        let imageCache = ImageCacheService(
+            networkClient: networkClient,
+            sourceManager: manager,
+            cacheDirectory: dir.appendingPathComponent("cache", isDirectory: true)
+        )
+        let historyStore = HistoryStore(storageURL: dir.appendingPathComponent("history.json"))
+        let appVM = AppViewModel(
+            cookieStore: cookieStore,
+            networkClient: networkClient,
+            sourceManager: manager,
+            imageCache: imageCache,
+            historyStore: historyStore,
+            userDefaultsSuiteName: suiteName
+        )
+        await appVM.refreshSources()
+
+        XCTAssertEqual(appVM.enabledJMComicSource()?.key, "jm")
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, Set(["jm", "other_src"]))
+
+        // Unchecking a source works and persists; last remaining source is preserved.
+        appVM.searchViewModel.toggleSourceSelection("other_src")
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, Set(["jm"]))
+        appVM.searchViewModel.toggleSourceSelection("jm")
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, Set(["jm"]))
+
+        // Tag search prioritizes comics carrying the tag/author in tags or subtitle.
+        await appVM.searchViewModel.search(keyword: "中文", tagPriority: "中文")
+        XCTAssertEqual(appVM.searchViewModel.groups.count, 1)
+        if case .loaded(let page) = appVM.searchViewModel.groups.first?.status {
+            XCTAssertEqual(page.comics.map(\.id), ["matchTag", "other1"])
+        } else {
+            XCTFail("Expected loaded search group")
+        }
+
+        // Author tag matching via subtitle also works cleanly.
+        let sampleComic = Comic(
+            id: "a1",
+            sourceKey: "jm",
+            title: "Body Position",
+            cover: "https://example.com/a.jpg",
+            subtitle: "Jsol&NEUR, Ttodareun",
+            tags: ["韓漫", "中文"]
+        )
+        XCTAssertTrue(SearchViewModel.comicMatchesTag(sampleComic, tag: "Ttodareun"))
+        XCTAssertTrue(SearchViewModel.comicMatchesTag(sampleComic, tag: "中文"))
+        XCTAssertFalse(SearchViewModel.comicMatchesTag(sampleComic, tag: "科幻"))
+
+        // Disabling JM removes it from enabledJMComicSource().
+        try await manager.setSourceEnabled(false, for: "jm")
+        await appVM.refreshSources()
+        XCTAssertNil(appVM.enabledJMComicSource())
+    }
 }

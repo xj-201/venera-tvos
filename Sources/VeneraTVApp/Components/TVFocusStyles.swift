@@ -44,7 +44,7 @@ struct TVPillButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
 
     var isSelected: Bool = false
-    var tint: Color = .accentColor
+    var tint: Color = .blue
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -55,7 +55,7 @@ struct TVPillButtonStyle: ButtonStyle {
             .background(backgroundShape)
             .overlay(
                 Capsule()
-                    .strokeBorder(borderColor, lineWidth: isFocused ? 3 : 1)
+                    .strokeBorder(borderColor, lineWidth: isFocused ? (isSelected ? 4 : 3) : 1)
             )
             .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
             .shadow(color: isFocused ? .white.opacity(0.22) : .clear, radius: 12, y: 6)
@@ -82,7 +82,7 @@ struct TVPillButtonStyle: ButtonStyle {
 
     private var borderColor: Color {
         if isFocused {
-            return .white
+            return isSelected ? tint : .white
         }
         return isSelected ? tint : .white.opacity(0.18)
     }

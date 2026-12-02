@@ -384,6 +384,24 @@ public final class AppViewModel {
         tagSearchSessions.removeValue(forKey: sessionId)
     }
 
+    /// Returns the active (non-disabled) 禁漫天堂 / JM source if installed and enabled.
+    public func enabledJMComicSource() -> ComicSourceDescriptor? {
+        activeSources.first { source in
+            guard source.isEnabled else { return false }
+            let lowerKey = source.key.lowercased()
+            return lowerKey == "jm"
+                || lowerKey.hasPrefix("jm_")
+                || source.name.contains("禁漫天堂")
+        }
+    }
+
+    /// Returns `true` when `raw` trims to a non-empty ASCII digit string (e.g. `"97186"`).
+    public nonisolated static func isPureNumericComicID(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return trimmed.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
     public func makeComicDetailViewModel(
         comicId: String,
         sourceKey: String,
