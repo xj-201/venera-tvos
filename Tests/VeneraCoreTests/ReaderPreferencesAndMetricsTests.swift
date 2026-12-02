@@ -441,6 +441,7 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
         XCTAssertNil(appVM.enabledJMComicSource())
     }
 
+    @MainActor
     func testSourceReorderingPersistenceAndJMMetadataEnrichment() async throws {
         let suiteName = "venera.order.test.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
@@ -577,10 +578,10 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
 
         // Verify SearchViewModel re-sorts existing search groups when source order changes.
         await appVM.searchViewModel.search(keyword: "Body")
-        let beforeGroupOrder = appVM.searchViewModel.groups.map(\.source.key)
+        let beforeGroupOrder = appVM.searchViewModel.groups.map(\.sourceKey)
         XCTAssertEqual(beforeGroupOrder.first, afterStepKeys.first)
         await appVM.moveSourceToFirst(key: afterStepKeys[2])
-        let afterGroupOrder = appVM.searchViewModel.groups.map(\.source.key)
+        let afterGroupOrder = appVM.searchViewModel.groups.map(\.sourceKey)
         XCTAssertEqual(afterGroupOrder.first, afterStepKeys[2])
 
         // Verify JM metadata enrichment extracts the explicit "Tag" group and likesCount.
