@@ -11,6 +11,18 @@ enum DiscoverRoute: Hashable {
     case tagDrilldown(TagDrilldownRoute)
 }
 
+private enum DiscoverFocusRow: Hashable {
+    case headerActions
+    case sources
+    case exploreSubpages
+    case emptyCategoryAction
+    case partHeader(Int)
+    case partShelf(Int)
+    case mixedGrid(Int)
+    case exploreGrid
+    case loadMore
+}
+
 /// Tab 1: Discover page supporting source switching, explore shelves/grids/mixed feeds,
 /// category entry, and rankings.
 struct DiscoverView: View {
@@ -19,7 +31,7 @@ struct DiscoverView: View {
 
     @State private var navPath: [DiscoverRoute] = []
     @State private var isSourceOrderPresented = false
-    @FocusState private var focusedSourceKey: String?
+    @FocusState private var focusedItem: TVRowFocusItem<DiscoverFocusRow>?
 
     var body: some View {
         NavigationStack(path: $navPath) {
@@ -82,12 +94,9 @@ struct DiscoverView: View {
                         }
                     )
                 case .tagDrilldown(let drilldownRoute):
-                    SourceSearchResultView(
+                    TagDrilldownSearchView(
                         appViewModel: appViewModel,
-                        viewModel: appViewModel.tagSearchSession(
-                            for: drilldownRoute.sessionId,
-                            initialKeyword: drilldownRoute.keyword
-                        ),
+                        route: drilldownRoute,
                         onSelectComic: { comic in
                             navPath.append(.comic(ComicRoute(comic: comic)))
                         }
@@ -124,7 +133,8 @@ struct DiscoverView: View {
     private var discoverContent: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 36) {
-                sourceSwitcherBar
+                headerActionsRow
+                sourcesChipsRow
 
                 if !viewModel.explorePages.isEmpty {
                     exploreSubpageBar
@@ -134,64 +144,78 @@ struct DiscoverView: View {
             }
             .padding(.vertical, TVLayout.verticalPadding)
         }
+        .tvRowFocusNavigation(
+            focus: $focusedItem,
+            orderedRows: orderedFocusRows,
+            isMultiRowGrid: { row in
+                switch row {
+                case .exploreGrid, .mixedGrid:
+                    return true
+                default:
+                    return false
+                }
+            },
+            preferredItem: preferredFocusItem(for:)
+        )
     }
 
-    private var sourceSwitcherBar: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 16) {
-                Text("漫画源")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
+    private var headerActionsRow: some View {
+        HStack(spacing: 16) {
+            Text("漫画源")
+                .font(.headline)
+                .foregroundStyle(.secondary)
 
-                Spacer()
+            Spacer()
 
-                if viewModel.selectedSource?.supportsCategory == true {
-                    Button {
-                        navPath.append(.categories)
-                    } label: {
-                        Label("分类浏览", systemImage: "square.grid.2x2")
-                    }
-                    .buttonStyle(TVPillButtonStyle())
-                }
-
-                if viewModel.selectedSource?.ranking != nil {
-                    Button {
-                        navPath.append(.rankings)
-                    } label: {
-                        Label("排行榜", systemImage: "chart.bar.fill")
-                    }
-                    .buttonStyle(TVPillButtonStyle())
-                }
-
+            if viewModel.selectedSource?.supportsCategory == true {
                 Button {
-                    isSourceOrderPresented = true
+                    navPath.append(.categories)
                 } label: {
-                    Label("排序", systemImage: "arrow.up.arrow.down")
+                    Label("分类浏览", systemImage: "square.grid.2x2")
                 }
                 .buttonStyle(TVPillButtonStyle())
-
-                Button {
-                    Task {
-                        await viewModel.loadCurrentExplorePage(refresh: true)
-                    }
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(TVPillButtonStyle())
+                .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 0, id: "categories"))
             }
-            .padding(.horizontal, TVLayout.horizontalPadding)
 
+            if viewModel.selectedSource?.ranking != nil {
+                Button {
+                    navPath.append(.rankings)
+                } label: {
+                    Label("排行榜", systemImage: "chart.bar.fill")
+                }
+                .buttonStyle(TVPillButtonStyle())
+                .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 1, id: "rankings"))
+            }
+
+            Button {
+                Task {
+                    await viewModel.loadCurrentExplorePage(refresh: true)
+                }
+            } label: {
+                Label("刷新", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(TVPillButtonStyle())
+            .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 2, id: "refresh"))
+        }
+        .padding(.horizontal, TVLayout.horizontalPadding)
+        .tvFullWidthFocusSection()
+    }
+
+    private var sourcesChipsRow: some View {
+        ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 18) {
+                HStack(spacing: 18) {
                     let subsetKeys = viewModel.availableSources.map(\.key)
                     ForEach(Array(viewModel.availableSources.enumerated()), id: \.element.key) { index, source in
+                        let item = TVRowFocusItem(row: .sources, index: index, id: source.key)
                         Button(source.name) {
                             Task {
                                 await viewModel.selectSource(source.key)
                             }
                         }
                         .buttonStyle(TVPillButtonStyle(isSelected: viewModel.selectedSourceKey == source.key))
-                        .focused($focusedSourceKey, equals: source.key)
+                        .focused($focusedItem, equals: item)
+                        .id(item)
                         .contextMenu {
                             if index > 0 {
                                 Button("置顶") {
@@ -215,48 +239,80 @@ struct DiscoverView: View {
                 .padding(.horizontal, TVLayout.horizontalPadding)
                 .padding(.vertical, 8)
             }
+            .onChange(of: focusedItem) { _, newValue in
+                if let newValue, newValue.row == .sources {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                    }
+                }
+            }
         }
-        .focusSection()
+        .tvFullWidthFocusSection()
     }
 
     private var exploreSubpageBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 16) {
-                ForEach(Array(viewModel.explorePages.enumerated()), id: \.element.id) { index, page in
-                    let localizedTitle = viewModel.selectedSource?.localizedString(
-                        page.title,
-                        localeIdentifier: Locale.current.identifier
-                    ) ?? page.title
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    ForEach(Array(viewModel.explorePages.enumerated()), id: \.element.id) { index, page in
+                        let localizedTitle = viewModel.selectedSource?.localizedString(
+                            page.title,
+                            localeIdentifier: Locale.current.identifier
+                        ) ?? page.title
+                        let item = TVRowFocusItem(row: .exploreSubpages, index: index, id: "\(index)")
 
-                    Button(localizedTitle) {
-                        Task {
-                            await viewModel.selectExplorePage(index: index)
+                        Button(localizedTitle) {
+                            Task {
+                                await viewModel.selectExplorePage(index: index)
+                            }
                         }
+                        .buttonStyle(TVPillButtonStyle(
+                            isSelected: viewModel.selectedExploreIndex == index,
+                            tint: .teal
+                        ))
+                        .focused($focusedItem, equals: item)
+                        .id(item)
                     }
-                    .buttonStyle(TVPillButtonStyle(
-                        isSelected: viewModel.selectedExploreIndex == index,
-                        tint: .teal
-                    ))
+                }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .padding(.vertical, 6)
+            }
+            .onChange(of: focusedItem) { _, newValue in
+                if let newValue, newValue.row == .exploreSubpages {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                    }
                 }
             }
-            .padding(.horizontal, TVLayout.horizontalPadding)
-            .padding(.vertical, 6)
         }
-        .focusSection()
+        .tvFullWidthFocusSection()
     }
 
     @ViewBuilder
     private var exploreBody: some View {
         if viewModel.explorePages.isEmpty {
             if viewModel.selectedSource?.supportsCategory == true {
-                TVEmptyStateView(
-                    systemImage: "square.grid.2x2",
-                    title: "该漫画源仅支持分类浏览",
-                    message: "请打开「分类浏览」查看标签或排行榜内容。",
-                    actionTitle: "打开分类浏览"
-                ) {
-                    navPath.append(.categories)
+                VStack(spacing: 18) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 56))
+                        .foregroundStyle(.secondary)
+                    Text("该漫画源仅支持分类浏览")
+                        .font(.title3.weight(.semibold))
+                    Text("请打开「分类浏览」查看标签或排行榜内容。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 680)
+                    Button("打开分类浏览") {
+                        navPath.append(.categories)
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: true))
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .emptyCategoryAction, index: 0, id: "open-cat"))
+                    .padding(.top, 6)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(48)
+                .tvFullWidthFocusSection()
             } else {
                 TVEmptyStateView(
                     systemImage: "sparkles",
@@ -305,26 +361,27 @@ struct DiscoverView: View {
 
     private var multiPartExploreList: some View {
         LazyVStack(alignment: .leading, spacing: 42) {
-            ForEach(viewModel.exploreParts) { part in
-                explorePartShelf(part)
+            ForEach(Array(viewModel.exploreParts.enumerated()), id: \.element.id) { idx, part in
+                explorePartShelf(part, partIndex: idx)
             }
         }
     }
 
     private var mixedExploreList: some View {
         LazyVStack(alignment: .leading, spacing: 42) {
-            ForEach(Array(viewModel.exploreMixedItems.enumerated()), id: \.offset) { _, item in
+            ForEach(Array(viewModel.exploreMixedItems.enumerated()), id: \.offset) { idx, item in
                 switch item {
                 case .part(let part):
-                    explorePartShelf(part)
+                    explorePartShelf(part, partIndex: idx)
                 case .comics(let comics):
                     LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                        ForEach(comics) { comic in
+                        ForEach(Array(comics.enumerated()), id: \.element.id) { cIdx, comic in
                             discoverComicCard(comic)
+                                .focused($focusedItem, equals: TVRowFocusItem(row: .mixedGrid(idx), index: cIdx, id: comic.uniqueID))
                         }
                     }
                     .padding(.horizontal, TVLayout.horizontalPadding)
-                    .focusSection()
+                    .tvFullWidthFocusSection()
                 }
             }
 
@@ -334,7 +391,7 @@ struct DiscoverView: View {
         }
     }
 
-    private func explorePartShelf(_ part: ExplorePart) -> some View {
+    private func explorePartShelf(_ part: ExplorePart, partIndex: Int) -> some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 16) {
                 Text(part.title)
@@ -351,21 +408,35 @@ struct DiscoverView: View {
                         Label("查看更多", systemImage: "chevron.right")
                     }
                     .buttonStyle(TVPillButtonStyle())
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .partHeader(partIndex), index: 0, id: "more-\(partIndex)"))
                 }
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
+            .tvFullWidthFocusSection()
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 36) {
-                    ForEach(part.comics) { comic in
-                        discoverComicCard(comic)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 36) {
+                        ForEach(Array(part.comics.enumerated()), id: \.element.id) { cIdx, comic in
+                            let cardItem = TVRowFocusItem(row: .partShelf(partIndex), index: cIdx, id: comic.uniqueID)
+                            discoverComicCard(comic)
+                                .focused($focusedItem, equals: cardItem)
+                                .id(cardItem)
+                        }
+                    }
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .padding(.vertical, 16)
+                }
+                .onChange(of: focusedItem) { _, newValue in
+                    if let newValue, newValue.row == .partShelf(partIndex) && newValue.index == 0 {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(newValue, anchor: .leading)
+                        }
                     }
                 }
-                .padding(.horizontal, TVLayout.horizontalPadding)
-                .padding(.vertical, 16)
             }
+            .tvFullWidthFocusSection()
         }
-        .focusSection()
     }
 
     private func comicGridSection(comics: [Comic]) -> some View {
@@ -378,8 +449,9 @@ struct DiscoverView: View {
                 )
             } else {
                 LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                    ForEach(comics) { comic in
+                    ForEach(Array(comics.enumerated()), id: \.element.id) { cIdx, comic in
                         discoverComicCard(comic)
+                            .focused($focusedItem, equals: TVRowFocusItem(row: .exploreGrid, index: cIdx, id: comic.uniqueID))
                             .onAppear {
                                 if comic.id == comics.last?.id, viewModel.hasMoreExplorePages {
                                     Task { await viewModel.loadMoreExplore() }
@@ -388,7 +460,7 @@ struct DiscoverView: View {
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
-                .focusSection()
+                .tvFullWidthFocusSection()
 
                 if viewModel.hasMoreExplorePages {
                     loadMoreExploreButton
@@ -410,10 +482,12 @@ struct DiscoverView: View {
                 }
             }
             .buttonStyle(TVPillButtonStyle(isSelected: true))
+            .focused($focusedItem, equals: TVRowFocusItem(row: .loadMore, index: 0, id: "load-more"))
             .disabled(viewModel.isLoadingMoreExplore)
             Spacer()
         }
         .padding(.vertical, 24)
+        .tvFullWidthFocusSection()
     }
 
     private func discoverComicCard(_ comic: Comic) -> some View {
@@ -434,6 +508,122 @@ struct DiscoverView: View {
                     await appViewModel.searchViewModel.search(keyword: comic.title)
                 }
             }
+        }
+    }
+
+    // MARK: - Row Focus Order
+
+    private var orderedFocusRows: [DiscoverFocusRow] {
+        var rows: [DiscoverFocusRow] = [.headerActions, .sources]
+        if !viewModel.explorePages.isEmpty {
+            rows.append(.exploreSubpages)
+        }
+
+        if viewModel.explorePages.isEmpty {
+            if viewModel.selectedSource?.supportsCategory == true {
+                rows.append(.emptyCategoryAction)
+            }
+        } else if let currentPage = viewModel.selectedExplorePage {
+            switch currentPage.type {
+            case .singlePageWithMultiPart:
+                for (idx, part) in viewModel.exploreParts.enumerated() {
+                    if let target = part.viewMore, target.action != .unknown {
+                        rows.append(.partHeader(idx))
+                    }
+                    if !part.comics.isEmpty {
+                        rows.append(.partShelf(idx))
+                    }
+                }
+            case .multiPageComicList:
+                if !viewModel.exploreComics.isEmpty {
+                    rows.append(.exploreGrid)
+                    if viewModel.hasMoreExplorePages {
+                        rows.append(.loadMore)
+                    }
+                }
+            case .mixed:
+                for (idx, item) in viewModel.exploreMixedItems.enumerated() {
+                    switch item {
+                    case .part(let part):
+                        if let target = part.viewMore, target.action != .unknown {
+                            rows.append(.partHeader(idx))
+                        }
+                        if !part.comics.isEmpty {
+                            rows.append(.partShelf(idx))
+                        }
+                    case .comics(let comics):
+                        if !comics.isEmpty {
+                            rows.append(.mixedGrid(idx))
+                        }
+                    }
+                }
+                if viewModel.hasMoreExplorePages {
+                    rows.append(.loadMore)
+                }
+            case .override:
+                break
+            }
+        }
+        return rows
+    }
+
+    private func preferredFocusItem(for row: DiscoverFocusRow) -> TVRowFocusItem<DiscoverFocusRow>? {
+        switch row {
+        case .headerActions:
+            if viewModel.selectedSource?.supportsCategory == true {
+                return TVRowFocusItem(row: .headerActions, index: 0, id: "categories")
+            }
+            if viewModel.selectedSource?.ranking != nil {
+                return TVRowFocusItem(row: .headerActions, index: 1, id: "rankings")
+            }
+            return TVRowFocusItem(row: .headerActions, index: 2, id: "refresh")
+
+        case .sources:
+            guard !viewModel.availableSources.isEmpty else { return nil }
+            if let key = viewModel.selectedSourceKey,
+               let idx = viewModel.availableSources.firstIndex(where: { $0.key == key }) {
+                return TVRowFocusItem(row: .sources, index: idx, id: key)
+            }
+            return TVRowFocusItem(row: .sources, index: 0, id: viewModel.availableSources[0].key)
+
+        case .exploreSubpages:
+            guard !viewModel.explorePages.isEmpty else { return nil }
+            let idx = viewModel.explorePages.indices.contains(viewModel.selectedExploreIndex)
+                ? viewModel.selectedExploreIndex
+                : 0
+            return TVRowFocusItem(row: .exploreSubpages, index: idx, id: "\(idx)")
+
+        case .emptyCategoryAction:
+            return TVRowFocusItem(row: .emptyCategoryAction, index: 0, id: "open-cat")
+
+        case .partHeader(let idx):
+            return TVRowFocusItem(row: .partHeader(idx), index: 0, id: "more-\(idx)")
+
+        case .partShelf(let idx):
+            let comics: [Comic]
+            if viewModel.selectedExplorePage?.type == .mixed {
+                guard viewModel.exploreMixedItems.indices.contains(idx),
+                      case .part(let part) = viewModel.exploreMixedItems[idx] else { return nil }
+                comics = part.comics
+            } else {
+                guard viewModel.exploreParts.indices.contains(idx) else { return nil }
+                comics = viewModel.exploreParts[idx].comics
+            }
+            guard let first = comics.first else { return nil }
+            return TVRowFocusItem(row: .partShelf(idx), index: 0, id: first.uniqueID)
+
+        case .mixedGrid(let idx):
+            guard viewModel.exploreMixedItems.indices.contains(idx),
+                  case .comics(let comics) = viewModel.exploreMixedItems[idx],
+                  let first = comics.first else { return nil }
+            return TVRowFocusItem(row: .mixedGrid(idx), index: 0, id: first.uniqueID)
+
+        case .exploreGrid:
+            guard let first = viewModel.exploreComics.first else { return nil }
+            return TVRowFocusItem(row: .exploreGrid, index: 0, id: first.uniqueID)
+
+        case .loadMore:
+            return viewModel.isLoadingMoreExplore ? nil : TVRowFocusItem(row: .loadMore, index: 0, id: "load-more")
         }
     }
 }

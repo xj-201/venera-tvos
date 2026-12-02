@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// ViewModel driving aggregated multi-source search, search history,
-/// source filter chips, and single-source paginated drilldown.
+/// source filter chips, and single-source paginated drilldown (including category-backed tag drilldown).
 @MainActor
 @Observable
 public final class SearchViewModel {
@@ -29,6 +29,7 @@ public final class SearchViewModel {
 
     private var activeSearchTask: Task<Void, Never>?
     private var hasExplicitSourceSelection = false
+    private var lastSearchWasTagMode = false
 
     // MARK: - Single-Source Drilldown
 
@@ -44,8 +45,15 @@ public final class SearchViewModel {
     private var drilldownPageNumber: Int = 1
     private var drilldownMaxPage: Int?
     private var drilldownNextToken: String?
+    private var drilldownCategoryItem: CategoryItem?
 
     public var hasMoreDrilldown: Bool {
+        if drilldownCategoryItem != nil {
+            if let drilldownMaxPage {
+                return drilldownPageNumber < drilldownMaxPage
+            }
+            return false
+        }
         guard let source = drilldownSource, let searchDesc = source.search else { return false }
         if searchDesc.usesNextToken {
             return drilldownNextToken?.isEmpty == false
@@ -125,6 +133,11 @@ public final class SearchViewModel {
 
         activeSearchTask?.cancel()
 
+        let normalizedTagPriority = tagPriority?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let isTagSearch = normalizedTagPriority?.isEmpty == false
+        lastSearchWasTagMode = isTagSearch
+
         let targetSources = searchableSources.filter { selectedSourceKeys.contains($0.key) }
         guard !targetSources.isEmpty else {
             groups = []
@@ -142,10 +155,12 @@ public final class SearchViewModel {
         isSearching = true
 
         let service = searchService
-        let normalizedTagPriority = tagPriority?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
         let task = Task { [weak self] in
-            let _ = await service.searchAll(keyword: query, sources: targetSources) { groupUpdate in
+            let _ = await service.searchAll(
+                keyword: query,
+                sources: targetSources,
+                isTagSearch: isTagSearch
+            ) { groupUpdate in
                 let prioritizedUpdate = Self.prioritizingTagMatches(groupUpdate, tag: normalizedTagPriority)
                 await MainActor.run {
                     guard let self, !Task.isCancelled else { return }
@@ -163,19 +178,10 @@ public final class SearchViewModel {
         await task.value
     }
 
-    /// Checks whether a comic directly carries `tag` in its `tags` list or `subtitle` (author/label).
+    /// Checks whether a comic directly carries `tag` in its `tags` list or `subtitle` (author/label),
+    /// with Simplified/Traditional Chinese variant normalization.
     public nonisolated static func comicMatchesTag(_ comic: Comic, tag: String) -> Bool {
-        let needle = tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !needle.isEmpty else { return false }
-        if comic.tags.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == needle }) {
-            return true
-        }
-        if let subtitle = comic.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           !subtitle.isEmpty,
-           subtitle == needle || subtitle.contains(needle) {
-            return true
-        }
-        return comic.tags.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains(needle) })
+        AggregatedSearchService.comic(comic, matchesTag: tag)
     }
 
     private nonisolated static func prioritizingTagMatches(
@@ -231,14 +237,28 @@ public final class SearchViewModel {
 
         drilldownSource = source
         drilldownKeyword = query
-        drilldownOptionGroups = source.search?.options ?? []
-        drilldownSelectedOptions = drilldownOptionGroups.enumerated().map { idx, group in
-            if let presetOptions, presetOptions.indices.contains(idx), !presetOptions[idx].isEmpty {
-                return presetOptions[idx]
+        drilldownCategoryItem = nil
+
+        if (lastSearchWasTagMode || query == lastSearchedKeyword),
+           let catItem = AggregatedSearchService.matchingCategoryItem(in: source, for: query) {
+            if catItem.target.action == .category && source.hasCategoryComics {
+                await configureCategoryDrilldown(
+                    source: source,
+                    categoryItem: catItem,
+                    presetOptions: presetOptions
+                )
+                await reloadDrilldown()
+                return
             }
-            return group.defaultValue
+            if lastSearchWasTagMode && catItem.target.action == .search {
+                let canonical = catItem.target.keyword?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let canonical, !canonical.isEmpty {
+                    drilldownKeyword = canonical
+                }
+            }
         }
 
+        configureKeywordDrilldown(source: source, presetOptions: presetOptions)
         await reloadDrilldown()
     }
 
@@ -257,6 +277,16 @@ public final class SearchViewModel {
         let query = drilldownKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
 
+        // If the user edited the drilldown query away from the active category tag,
+        // seamlessly switch back to keyword search mode with the source's search options.
+        if let activeCat = drilldownCategoryItem {
+            let matched = AggregatedSearchService.matchingCategoryItem(in: source, for: query)
+            if matched?.id != activeCat.id {
+                drilldownCategoryItem = nil
+                configureKeywordDrilldown(source: source, presetOptions: nil)
+            }
+        }
+
         drilldownComics = []
         drilldownPageNumber = 1
         drilldownMaxPage = nil
@@ -266,13 +296,23 @@ public final class SearchViewModel {
         defer { isLoadingDrilldown = false }
 
         do {
-            let result = try await searchService.searchSource(
-                source: source,
-                keyword: query,
-                options: drilldownSelectedOptions,
-                page: 1,
-                nextToken: nil
-            )
+            let result: ComicPageResult
+            if let catItem = drilldownCategoryItem {
+                result = try await searchService.searchCategory(
+                    source: source,
+                    categoryItem: catItem,
+                    options: drilldownSelectedOptions,
+                    page: 1
+                )
+            } else {
+                result = try await searchService.searchSource(
+                    source: source,
+                    keyword: query,
+                    options: drilldownSelectedOptions,
+                    page: 1,
+                    nextToken: nil
+                )
+            }
             drilldownComics = result.comics
             drilldownMaxPage = result.maxPage
             drilldownNextToken = result.nextToken
@@ -292,13 +332,23 @@ public final class SearchViewModel {
 
         do {
             let nextPage = drilldownPageNumber + 1
-            let result = try await searchService.searchSource(
-                source: source,
-                keyword: drilldownKeyword,
-                options: drilldownSelectedOptions,
-                page: nextPage,
-                nextToken: drilldownNextToken
-            )
+            let result: ComicPageResult
+            if let catItem = drilldownCategoryItem {
+                result = try await searchService.searchCategory(
+                    source: source,
+                    categoryItem: catItem,
+                    options: drilldownSelectedOptions,
+                    page: nextPage
+                )
+            } else {
+                result = try await searchService.searchSource(
+                    source: source,
+                    keyword: drilldownKeyword,
+                    options: drilldownSelectedOptions,
+                    page: nextPage,
+                    nextToken: drilldownNextToken
+                )
+            }
             drilldownComics.append(contentsOf: result.comics)
             drilldownMaxPage = result.maxPage ?? drilldownMaxPage
             drilldownNextToken = result.nextToken
@@ -318,6 +368,7 @@ public final class SearchViewModel {
         drilldownMaxPage = nil
         drilldownNextToken = nil
         drilldownErrorMessage = nil
+        drilldownCategoryItem = nil
     }
 
     // MARK: - Search History Persistence
@@ -343,7 +394,51 @@ public final class SearchViewModel {
         defaults.removeObject(forKey: Self.searchHistoryDefaultsKey)
     }
 
-    // MARK: - Private UserDefaults Helpers
+    // MARK: - Private Drilldown & UserDefaults Helpers
+
+    private func configureKeywordDrilldown(
+        source: ComicSourceDescriptor,
+        presetOptions: [String]?
+    ) {
+        drilldownOptionGroups = source.search?.options ?? []
+        drilldownSelectedOptions = drilldownOptionGroups.enumerated().map { idx, group in
+            if let presetOptions, presetOptions.indices.contains(idx), !presetOptions[idx].isEmpty {
+                return presetOptions[idx]
+            }
+            return group.defaultValue
+        }
+    }
+
+    private func configureCategoryDrilldown(
+        source: ComicSourceDescriptor,
+        categoryItem: CategoryItem,
+        presetOptions: [String]?
+    ) async {
+        drilldownCategoryItem = categoryItem
+        let categoryGroups = (try? await searchService.loadCategoryOptionGroups(
+            for: source,
+            categoryItem: categoryItem
+        )) ?? source.categoryOptions.filter {
+            $0.isVisible(forCategory: categoryItem.target.category ?? categoryItem.label)
+        }
+        drilldownOptionGroups = categoryGroups.map { group in
+            SearchOptionGroup(
+                label: group.label,
+                type: .select,
+                options: group.options,
+                defaultRawValue: group.defaultValue
+            )
+        }
+        drilldownSelectedOptions = categoryGroups.enumerated().map { idx, group in
+            if let presetOptions, presetOptions.indices.contains(idx), !presetOptions[idx].isEmpty {
+                return presetOptions[idx]
+            }
+            if categoryItem.target.options.indices.contains(idx), !categoryItem.target.options[idx].isEmpty {
+                return categoryItem.target.options[idx]
+            }
+            return group.defaultValue
+        }
+    }
 
     private var defaults: UserDefaults {
         if let userDefaultsSuiteName, let suite = UserDefaults(suiteName: userDefaultsSuiteName) {

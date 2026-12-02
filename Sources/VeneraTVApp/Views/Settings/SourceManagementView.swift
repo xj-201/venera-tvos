@@ -1,6 +1,14 @@
 import SwiftUI
 import VeneraCore
 
+private enum SourceManagementFocusRow: Hashable {
+    case importHeader
+    case indexHeader
+    case indexEntry(Int)
+    case emptyFetch
+    case sourceRow(Int)
+}
+
 /// Manages installed `.js` comic sources: URL import, LAN upload entry, enable/disable,
 /// reload, delete, and navigation into per-source settings & account login.
 struct SourceManagementView: View {
@@ -11,6 +19,7 @@ struct SourceManagementView: View {
     @State private var importURLString = ""
     @State private var pendingDeleteSource: ComicSourceDescriptor?
     @State private var isSourceOrderPresented = false
+    @FocusState private var focusedItem: TVRowFocusItem<SourceManagementFocusRow>?
 
     var body: some View {
         ScrollView {
@@ -26,14 +35,27 @@ struct SourceManagementView: View {
                 }
 
                 if viewModel.sources.isEmpty && viewModel.indexEntries.isEmpty {
-                    TVEmptyStateView(
-                        systemImage: "puzzlepiece.extension",
-                        title: "尚未安装漫画源",
-                        message: "点击「拉取官方源库」直接安装，或使用「扫码上传 .js」从手机导入漫画源。",
-                        actionTitle: "拉取官方源库"
-                    ) {
-                        Task { await viewModel.fetchSourceIndex() }
+                    VStack(spacing: 18) {
+                        Image(systemName: "puzzlepiece.extension")
+                            .font(.system(size: 56))
+                            .foregroundStyle(.secondary)
+                        Text("尚未安装漫画源")
+                            .font(.title3.weight(.semibold))
+                        Text("点击「拉取官方源库」直接安装，或使用「扫码上传 .js」从手机导入漫画源。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 680)
+                        Button("拉取官方源库") {
+                            Task { await viewModel.fetchSourceIndex() }
+                        }
+                        .buttonStyle(TVPillButtonStyle(isSelected: true))
+                        .focused($focusedItem, equals: TVRowFocusItem(row: .emptyFetch, index: 0, id: "fetch-empty"))
+                        .padding(.top, 6)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(48)
+                    .tvFullWidthFocusSection()
                 } else if !viewModel.sources.isEmpty {
                     sourcesListSection
                 }
@@ -42,6 +64,11 @@ struct SourceManagementView: View {
             .padding(.horizontal, TVLayout.horizontalPadding)
         }
         .toolbar(.hidden, for: .navigationBar)
+        .tvRowFocusNavigation(
+            focus: $focusedItem,
+            orderedRows: orderedManagementRows,
+            preferredItem: preferredManagementItem(for:)
+        )
         .sheet(isPresented: $isSourceOrderPresented) {
             SourceOrderSheet(
                 appViewModel: appViewModel,
@@ -78,6 +105,7 @@ struct SourceManagementView: View {
 
             HStack(spacing: 18) {
                 TextField("输入 .js 漫画源或 index.json URL", text: $importURLString)
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .importHeader, index: 0, id: "url-input"))
                     .submitLabel(.done)
                     .onSubmit {
                         Task {
@@ -93,6 +121,7 @@ struct SourceManagementView: View {
                     }
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: true))
+                .focused($focusedItem, equals: TVRowFocusItem(row: .importHeader, index: 1, id: "url-import"))
                 .disabled(viewModel.isImportingSource || importURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Button {
@@ -101,6 +130,7 @@ struct SourceManagementView: View {
                     Label(viewModel.isLoadingIndex ? "拉取中…" : "官方源库", systemImage: "tray.and.arrow.down")
                 }
                 .buttonStyle(TVPillButtonStyle())
+                .focused($focusedItem, equals: TVRowFocusItem(row: .importHeader, index: 2, id: "official-index"))
                 .disabled(viewModel.isLoadingIndex)
 
                 Button {
@@ -109,6 +139,7 @@ struct SourceManagementView: View {
                     Label("扫码上传 .js", systemImage: "qrcode")
                 }
                 .buttonStyle(TVPillButtonStyle())
+                .focused($focusedItem, equals: TVRowFocusItem(row: .importHeader, index: 3, id: "lan-upload"))
 
                 Button {
                     Task { await viewModel.reloadSources() }
@@ -116,21 +147,13 @@ struct SourceManagementView: View {
                     Label(viewModel.isReloadingSources ? "重载中…" : "全部重载", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(TVPillButtonStyle())
+                .focused($focusedItem, equals: TVRowFocusItem(row: .importHeader, index: 4, id: "reload-all"))
                 .disabled(viewModel.isReloadingSources)
-
-                if viewModel.sources.count > 1 {
-                    Button {
-                        isSourceOrderPresented = true
-                    } label: {
-                        Label("源排序", systemImage: "arrow.up.arrow.down")
-                    }
-                    .buttonStyle(TVPillButtonStyle())
-                }
             }
         }
         .padding(24)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
-        .focusSection()
+        .tvFullWidthFocusSection()
     }
 
     private var loadErrorsSection: some View {
@@ -161,10 +184,12 @@ struct SourceManagementView: View {
                     viewModel.indexEntries = []
                 }
                 .buttonStyle(TVPillButtonStyle())
+                .focused($focusedItem, equals: TVRowFocusItem(row: .indexHeader, index: 0, id: "collapse-index"))
             }
+            .tvFullWidthFocusSection()
 
             LazyVStack(spacing: 14) {
-                ForEach(viewModel.indexEntries) { entry in
+                ForEach(Array(viewModel.indexEntries.enumerated()), id: \.element.id) { idx, entry in
                     let isInstalled = entry.key.map { installedKeys.contains($0) } ?? false
                     HStack(spacing: 18) {
                         VStack(alignment: .leading, spacing: 4) {
@@ -193,22 +218,23 @@ struct SourceManagementView: View {
                             }
                         }
                         .buttonStyle(TVPillButtonStyle(isSelected: !isInstalled))
+                        .focused($focusedItem, equals: TVRowFocusItem(row: .indexEntry(idx), index: 0, id: entry.id))
                         .disabled(viewModel.isImportingSource)
                     }
                     .padding(.horizontal, 22)
                     .padding(.vertical, 14)
                     .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+                    .tvFullWidthFocusSection()
                 }
             }
         }
         .padding(24)
         .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 20))
-        .focusSection()
     }
 
     private var sourcesListSection: some View {
         LazyVStack(spacing: 18) {
-            ForEach(viewModel.sources) { source in
+            ForEach(Array(viewModel.sources.enumerated()), id: \.element.id) { idx, source in
                 HStack(spacing: 20) {
                     Button {
                         onOpenSourceDetail(source.key)
@@ -246,6 +272,7 @@ struct SourceManagementView: View {
                         .padding(.vertical, 18)
                     }
                     .buttonStyle(TVSurfaceCardButtonStyle())
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .sourceRow(idx), index: 0, id: "detail-\(source.key)"))
                     .contextMenu {
                         Button("置顶漫画源") {
                             Task { await appViewModel.moveSourceToFirst(key: source.key) }
@@ -267,6 +294,7 @@ struct SourceManagementView: View {
                         }
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: source.isEnabled))
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .sourceRow(idx), index: 1, id: "toggle-\(source.key)"))
 
                     Button(role: .destructive) {
                         pendingDeleteSource = source
@@ -274,10 +302,42 @@ struct SourceManagementView: View {
                         Image(systemName: "trash")
                     }
                     .buttonStyle(TVPillButtonStyle(tint: .red))
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .sourceRow(idx), index: 2, id: "delete-\(source.key)"))
                 }
+                .tvFullWidthFocusSection()
             }
         }
-        .focusSection()
+    }
+
+    private var orderedManagementRows: [SourceManagementFocusRow] {
+        var rows: [SourceManagementFocusRow] = [.importHeader]
+        if !viewModel.indexEntries.isEmpty {
+            rows.append(.indexHeader)
+            rows.append(contentsOf: viewModel.indexEntries.indices.map { .indexEntry($0) })
+        }
+        if viewModel.sources.isEmpty && viewModel.indexEntries.isEmpty {
+            rows.append(.emptyFetch)
+        } else {
+            rows.append(contentsOf: viewModel.sources.indices.map { .sourceRow($0) })
+        }
+        return rows
+    }
+
+    private func preferredManagementItem(for row: SourceManagementFocusRow) -> TVRowFocusItem<SourceManagementFocusRow>? {
+        switch row {
+        case .importHeader:
+            return TVRowFocusItem(row: .importHeader, index: 0, id: "url-input")
+        case .indexHeader:
+            return TVRowFocusItem(row: .indexHeader, index: 0, id: "collapse-index")
+        case .indexEntry(let idx):
+            guard viewModel.indexEntries.indices.contains(idx) else { return nil }
+            return TVRowFocusItem(row: .indexEntry(idx), index: 0, id: viewModel.indexEntries[idx].id)
+        case .emptyFetch:
+            return TVRowFocusItem(row: .emptyFetch, index: 0, id: "fetch-empty")
+        case .sourceRow(let idx):
+            guard viewModel.sources.indices.contains(idx) else { return nil }
+            return TVRowFocusItem(row: .sourceRow(idx), index: 0, id: "detail-\(viewModel.sources[idx].key)")
+        }
     }
 
     private func capabilitySummary(for source: ComicSourceDescriptor) -> String {
@@ -308,6 +368,17 @@ struct SourceManagementView: View {
     }
 }
 
+private enum SourceDetailFocusRow: Hashable {
+    case accountLogout
+    case passwordUsername
+    case passwordSecret
+    case passwordSubmit
+    case cookieField(Int)
+    case cookieSubmit
+    case qrLogin
+    case settingItem(Int)
+}
+
 /// Per-source settings and account management screen (`ComicSource.settings` + `ComicSource.account`).
 struct SourceDetailSettingsView: View {
     let appViewModel: AppViewModel
@@ -319,6 +390,7 @@ struct SourceDetailSettingsView: View {
     @State private var cookieInputs: [String: String] = [:]
     @State private var settingValues: [String: SourceSettingValue] = [:]
     @State private var isSubmittingAuth = false
+    @FocusState private var focusedItem: TVRowFocusItem<SourceDetailFocusRow>?
 
     private var items: [SourceSettingItem] {
         viewModel.settingsItems(for: source)
@@ -345,6 +417,11 @@ struct SourceDetailSettingsView: View {
             await viewModel.refreshDynamicSettings(for: source.key)
             await loadAllSettingValues()
         }
+        .tvRowFocusNavigation(
+            focus: $focusedItem,
+            orderedRows: orderedDetailRows,
+            preferredItem: preferredDetailItem(for:)
+        )
     }
 
     private var accountSection: some View {
@@ -364,8 +441,10 @@ struct SourceDetailSettingsView: View {
                             Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
                         }
                         .buttonStyle(TVPillButtonStyle(tint: .red))
+                        .focused($focusedItem, equals: TVRowFocusItem(row: .accountLogout, index: 0, id: "logout"))
                     }
                 }
+                .tvFullWidthFocusSection()
 
                 if !authState.isLoggedIn, let account = source.account {
                     let methods = account.supportedLoginMethods
@@ -374,8 +453,12 @@ struct SourceDetailSettingsView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             TextField("账号 / 邮箱", text: $usernameInput)
                                 .frame(maxWidth: 640)
+                                .focused($focusedItem, equals: TVRowFocusItem(row: .passwordUsername, index: 0, id: "user"))
+                                .tvFullWidthFocusSection()
                             SecureField("密码", text: $passwordInput)
                                 .frame(maxWidth: 640)
+                                .focused($focusedItem, equals: TVRowFocusItem(row: .passwordSecret, index: 0, id: "pass"))
+                                .tvFullWidthFocusSection()
                             Button(isSubmittingAuth ? "登录中…" : "账号密码登录") {
                                 Task {
                                     isSubmittingAuth = true
@@ -389,13 +472,15 @@ struct SourceDetailSettingsView: View {
                                 }
                             }
                             .buttonStyle(TVPillButtonStyle(isSelected: true))
+                            .focused($focusedItem, equals: TVRowFocusItem(row: .passwordSubmit, index: 0, id: "pass-submit"))
                             .disabled(isSubmittingAuth)
+                            .tvFullWidthFocusSection()
                         }
                     }
 
                     if methods.contains(.cookies), let fields = account.cookieFields, !fields.isEmpty {
                         VStack(alignment: .leading, spacing: 14) {
-                            ForEach(fields, id: \.self) { field in
+                            ForEach(Array(fields.enumerated()), id: \.element) { fIdx, field in
                                 TextField(
                                     field,
                                     text: Binding(
@@ -404,6 +489,8 @@ struct SourceDetailSettingsView: View {
                                     )
                                 )
                                 .frame(maxWidth: 680)
+                                .focused($focusedItem, equals: TVRowFocusItem(row: .cookieField(fIdx), index: 0, id: field))
+                                .tvFullWidthFocusSection()
                             }
                             Button(isSubmittingAuth ? "验证中…" : "验证 Cookie 登录") {
                                 Task {
@@ -415,7 +502,9 @@ struct SourceDetailSettingsView: View {
                                 }
                             }
                             .buttonStyle(TVPillButtonStyle(isSelected: true))
+                            .focused($focusedItem, equals: TVRowFocusItem(row: .cookieSubmit, index: 0, id: "cookie-submit"))
                             .disabled(isSubmittingAuth)
+                            .tvFullWidthFocusSection()
                         }
                     }
 
@@ -428,13 +517,14 @@ struct SourceDetailSettingsView: View {
                             Label("打开局域网手机扫码导入 Cookie", systemImage: "qrcode")
                         }
                         .buttonStyle(TVPillButtonStyle(isSelected: true))
+                        .focused($focusedItem, equals: TVRowFocusItem(row: .qrLogin, index: 0, id: "qr-login"))
+                        .tvFullWidthFocusSection()
                     }
                 }
             }
             .padding(28)
             .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
         }
-        .focusSection()
     }
 
     private var authStateDescription: String {
@@ -464,17 +554,16 @@ struct SourceDetailSettingsView: View {
                     .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
             } else {
                 LazyVStack(alignment: .leading, spacing: 18) {
-                    ForEach(items) { item in
-                        settingRow(item)
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        settingRow(item, rowIndex: idx)
                     }
                 }
             }
         }
-        .focusSection()
     }
 
     @ViewBuilder
-    private func settingRow(_ item: SourceSettingItem) -> some View {
+    private func settingRow(_ item: SourceSettingItem, rowIndex: Int) -> some View {
         let title = source.localizedString(item.title, localeIdentifier: Locale.current.identifier)
         let currentValue = settingValues[item.key] ?? item.defaultValue
 
@@ -499,25 +588,38 @@ struct SourceDetailSettingsView: View {
                         }
                     )
                 )
+                .focused($focusedItem, equals: TVRowFocusItem(row: .settingItem(rowIndex), index: 0, id: item.key))
 
             case .select:
                 let selectedVal = currentValue?.stringValue ?? item.options.first?.value ?? ""
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 14) {
-                        ForEach(item.options) { option in
-                            let optText = source.localizedString(option.text, localeIdentifier: Locale.current.identifier)
-                            Button(optText) {
-                                let wrapped = SourceSettingValue.string(option.value)
-                                settingValues[item.key] = wrapped
-                                Task {
-                                    await viewModel.updateSetting(wrapped, forKey: item.key, sourceKey: source.key)
-                                    await loadAllSettingValues()
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 14) {
+                            ForEach(Array(item.options.enumerated()), id: \.element.id) { optIdx, option in
+                                let optText = source.localizedString(option.text, localeIdentifier: Locale.current.identifier)
+                                let focusVal = TVRowFocusItem(row: .settingItem(rowIndex), index: optIdx, id: option.value)
+                                Button(optText) {
+                                    let wrapped = SourceSettingValue.string(option.value)
+                                    settingValues[item.key] = wrapped
+                                    Task {
+                                        await viewModel.updateSetting(wrapped, forKey: item.key, sourceKey: source.key)
+                                        await loadAllSettingValues()
+                                    }
                                 }
+                                .buttonStyle(TVPillButtonStyle(isSelected: selectedVal == option.value))
+                                .focused($focusedItem, equals: focusVal)
+                                .id(focusVal)
                             }
-                            .buttonStyle(TVPillButtonStyle(isSelected: selectedVal == option.value))
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .onChange(of: focusedItem) { _, newValue in
+                        if let newValue, newValue.row == .settingItem(rowIndex) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                            }
                         }
                     }
-                    .padding(.vertical, 4)
                 }
 
             case .input:
@@ -529,6 +631,8 @@ struct SourceDetailSettingsView: View {
                             set: { settingValues[item.key] = .string($0) }
                         )
                     )
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .settingItem(rowIndex), index: 0, id: "input-\(item.key)"))
+
                     Button("保存") {
                         let valueToSave = settingValues[item.key] ?? .string("")
                         Task {
@@ -537,6 +641,7 @@ struct SourceDetailSettingsView: View {
                         }
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: true))
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .settingItem(rowIndex), index: 1, id: "save-\(item.key)"))
                 }
 
             case .callback:
@@ -551,11 +656,74 @@ struct SourceDetailSettingsView: View {
                     }
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: true))
+                .focused($focusedItem, equals: TVRowFocusItem(row: .settingItem(rowIndex), index: 0, id: "cb-\(item.key)"))
             }
         }
         .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
+        .tvFullWidthFocusSection()
+    }
+
+    private var orderedDetailRows: [SourceDetailFocusRow] {
+        var rows: [SourceDetailFocusRow] = []
+        if source.account != nil {
+            if authState.isLoggedIn && source.account?.supportsLogout == true {
+                rows.append(.accountLogout)
+            } else if !authState.isLoggedIn, let account = source.account {
+                let methods = account.supportedLoginMethods
+                if methods.contains(.password) {
+                    rows.append(contentsOf: [.passwordUsername, .passwordSecret, .passwordSubmit])
+                }
+                if methods.contains(.cookies), let fields = account.cookieFields, !fields.isEmpty {
+                    rows.append(contentsOf: fields.indices.map { .cookieField($0) })
+                    rows.append(.cookieSubmit)
+                }
+                if methods.contains(.webviewCompanion) || methods.isEmpty {
+                    rows.append(.qrLogin)
+                }
+            }
+        }
+        rows.append(contentsOf: items.indices.map { .settingItem($0) })
+        return rows
+    }
+
+    private func preferredDetailItem(for row: SourceDetailFocusRow) -> TVRowFocusItem<SourceDetailFocusRow>? {
+        switch row {
+        case .accountLogout:
+            return TVRowFocusItem(row: .accountLogout, index: 0, id: "logout")
+        case .passwordUsername:
+            return TVRowFocusItem(row: .passwordUsername, index: 0, id: "user")
+        case .passwordSecret:
+            return TVRowFocusItem(row: .passwordSecret, index: 0, id: "pass")
+        case .passwordSubmit:
+            return TVRowFocusItem(row: .passwordSubmit, index: 0, id: "pass-submit")
+        case .cookieField(let idx):
+            guard let fields = source.account?.cookieFields, fields.indices.contains(idx) else { return nil }
+            return TVRowFocusItem(row: .cookieField(idx), index: 0, id: fields[idx])
+        case .cookieSubmit:
+            return TVRowFocusItem(row: .cookieSubmit, index: 0, id: "cookie-submit")
+        case .qrLogin:
+            return TVRowFocusItem(row: .qrLogin, index: 0, id: "qr-login")
+        case .settingItem(let idx):
+            guard items.indices.contains(idx) else { return nil }
+            let item = items[idx]
+            switch item.type {
+            case .switch:
+                return TVRowFocusItem(row: .settingItem(idx), index: 0, id: item.key)
+            case .select:
+                guard !item.options.isEmpty else { return nil }
+                let selectedVal = (settingValues[item.key] ?? item.defaultValue)?.stringValue
+                    ?? item.options[0].value
+                if let optIdx = item.options.firstIndex(where: { $0.value == selectedVal }) {
+                    return TVRowFocusItem(row: .settingItem(idx), index: optIdx, id: item.options[optIdx].value)
+                }
+                return TVRowFocusItem(row: .settingItem(idx), index: 0, id: item.options[0].value)
+            case .input:
+                return TVRowFocusItem(row: .settingItem(idx), index: 0, id: "input-\(item.key)")
+            case .callback:
+                return TVRowFocusItem(row: .settingItem(idx), index: 0, id: "cb-\(item.key)")
+            }
+        }
     }
 
     private func loadAllSettingValues() async {

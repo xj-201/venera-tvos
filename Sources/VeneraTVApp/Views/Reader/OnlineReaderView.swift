@@ -23,10 +23,14 @@ struct OnlineReaderView: View {
     @State private var isJogOverlayVisible = false
     @State private var jogHideTask: Task<Void, Never>?
 
-    @FocusState private var focusedOverlayControl: OverlayControlFocus?
+    @FocusState private var focusedOverlayItem: TVRowFocusItem<ReaderHUDFocusRow>?
 
-    private enum OverlayControlFocus: Hashable {
-        case chapterPicker
+    private enum ReaderHUDFocusRow: Hashable {
+        case topHUD
+        case jumpRow
+        case readingModeRow
+        case scrollDirectionRow
+        case webtoonWidthRow
     }
 
     private var isControlsLocked: Bool {
@@ -95,7 +99,7 @@ struct OnlineReaderView: View {
             if visible {
                 isJogOverlayVisible = false
                 DispatchQueue.main.async {
-                    focusedOverlayControl = .chapterPicker
+                    focusedOverlayItem = TVRowFocusItem(row: .jumpRow, index: 1, id: "chapter-picker")
                 }
             }
         }
@@ -422,6 +426,11 @@ struct OnlineReaderView: View {
             )
             .ignoresSafeArea()
         )
+        .tvRowFocusNavigation(
+            focus: $focusedOverlayItem,
+            orderedRows: orderedHUDRows,
+            preferredItem: preferredHUDItem(for:)
+        )
     }
 
     private var topHUD: some View {
@@ -450,8 +459,9 @@ struct OnlineReaderView: View {
                 Label("退出阅读", systemImage: "xmark")
             }
             .buttonStyle(TVPillButtonStyle())
+            .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .topHUD, index: 0, id: "close"))
         }
-        .focusSection()
+        .tvFullWidthFocusSection()
     }
 
     private var bottomHUD: some View {
@@ -469,6 +479,7 @@ struct OnlineReaderView: View {
                     Label("上一话", systemImage: "backward.end.fill")
                 }
                 .buttonStyle(TVPillButtonStyle())
+                .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .jumpRow, index: 0, id: "prev-ch"))
                 .disabled(!viewModel.hasPreviousChapter)
 
                 Button {
@@ -477,7 +488,7 @@ struct OnlineReaderView: View {
                     Label("章节目录", systemImage: "list.bullet")
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: true))
-                .focused($focusedOverlayControl, equals: .chapterPicker)
+                .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .jumpRow, index: 1, id: "chapter-picker"))
 
                 Button {
                     Task { await viewModel.nextChapter() }
@@ -485,6 +496,7 @@ struct OnlineReaderView: View {
                     Label("下一话", systemImage: "forward.end.fill")
                 }
                 .buttonStyle(TVPillButtonStyle())
+                .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .jumpRow, index: 2, id: "next-ch"))
                 .disabled(!viewModel.hasNextChapter)
 
                 if canOpenChapterComments {
@@ -494,10 +506,12 @@ struct OnlineReaderView: View {
                         Label("章评", systemImage: "bubble.right")
                     }
                     .buttonStyle(TVPillButtonStyle())
+                    .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .jumpRow, index: 3, id: "ch-comments"))
                 }
 
                 Spacer()
             }
+            .tvFullWidthFocusSection()
 
             HStack(spacing: 16) {
                 Text("阅读模式：")
@@ -507,7 +521,7 @@ struct OnlineReaderView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        ForEach(ReadingMode.allCases, id: \.self) { mode in
+                        ForEach(Array(ReadingMode.allCases.enumerated()), id: \.element) { idx, mode in
                             Button(mode.displayName) {
                                 viewModel.setReadingMode(mode)
                             }
@@ -515,11 +529,13 @@ struct OnlineReaderView: View {
                                 isSelected: viewModel.readingMode == mode,
                                 tint: .teal
                             ))
+                            .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .readingModeRow, index: idx, id: mode.rawValue))
                         }
                     }
                     .padding(.vertical, 4)
                 }
             }
+            .tvFullWidthFocusSection()
 
             HStack(spacing: 16) {
                 Text("滚动方向：")
@@ -527,7 +543,7 @@ struct OnlineReaderView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: hudLabelWidth, alignment: .leading)
 
-                ForEach(ScrollDirectionMode.allCases, id: \.self) { direction in
+                ForEach(Array(ScrollDirectionMode.allCases.enumerated()), id: \.element) { idx, direction in
                     Button(direction.displayName) {
                         viewModel.setScrollDirection(direction)
                     }
@@ -535,6 +551,7 @@ struct OnlineReaderView: View {
                         isSelected: viewModel.scrollDirection == direction,
                         tint: .indigo
                     ))
+                    .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .scrollDirectionRow, index: idx, id: direction.rawValue))
                 }
 
                 Button {
@@ -546,9 +563,11 @@ struct OnlineReaderView: View {
                     )
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .mint))
+                .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .scrollDirectionRow, index: ScrollDirectionMode.allCases.count, id: "jog-toggle"))
 
                 Spacer()
             }
+            .tvFullWidthFocusSection()
 
             if viewModel.readingMode == .webtoon {
                 HStack(spacing: 16) {
@@ -568,25 +587,29 @@ struct OnlineReaderView: View {
                                 viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio - 0.05)
                             }
                             .buttonStyle(TVPillButtonStyle(tint: .orange))
+                            .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .webtoonWidthRow, index: 0, id: "minus"))
                             .disabled(viewModel.webtoonWidthRatio <= 0.301)
 
-                            ForEach(WebtoonWidthPreset.allCases, id: \.self) { preset in
+                            ForEach(Array(WebtoonWidthPreset.allCases.enumerated()), id: \.element) { pIdx, preset in
                                 let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.025
                                 Button(preset.displayName) {
                                     viewModel.setWebtoonWidthRatio(preset.rawValue)
                                 }
                                 .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
+                                .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .webtoonWidthRow, index: pIdx + 1, id: "\(preset.rawValue)"))
                             }
 
                             Button("+5%") {
                                 viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio + 0.05)
                             }
                             .buttonStyle(TVPillButtonStyle(tint: .orange))
+                            .focused($focusedOverlayItem, equals: TVRowFocusItem(row: .webtoonWidthRow, index: WebtoonWidthPreset.allCases.count + 1, id: "plus"))
                             .disabled(viewModel.webtoonWidthRatio >= 0.999)
                         }
                         .padding(.vertical, 4)
                     }
                 }
+                .tvFullWidthFocusSection()
             }
         }
         .padding(24)
@@ -595,7 +618,44 @@ struct OnlineReaderView: View {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(.white.opacity(0.16), lineWidth: 1)
         )
-        .focusSection()
+    }
+
+    private var orderedHUDRows: [ReaderHUDFocusRow] {
+        var rows: [ReaderHUDFocusRow] = [.topHUD, .jumpRow, .readingModeRow, .scrollDirectionRow]
+        if viewModel.readingMode == .webtoon {
+            rows.append(.webtoonWidthRow)
+        }
+        return rows
+    }
+
+    private func preferredHUDItem(for row: ReaderHUDFocusRow) -> TVRowFocusItem<ReaderHUDFocusRow>? {
+        switch row {
+        case .topHUD:
+            return TVRowFocusItem(row: .topHUD, index: 0, id: "close")
+        case .jumpRow:
+            return TVRowFocusItem(row: .jumpRow, index: 1, id: "chapter-picker")
+        case .readingModeRow:
+            let modes = ReadingMode.allCases
+            if let idx = modes.firstIndex(of: viewModel.readingMode) {
+                return TVRowFocusItem(row: .readingModeRow, index: idx, id: modes[idx].rawValue)
+            }
+            return TVRowFocusItem(row: .readingModeRow, index: 0, id: modes[0].rawValue)
+        case .scrollDirectionRow:
+            let dirs = ScrollDirectionMode.allCases
+            if let idx = dirs.firstIndex(of: viewModel.scrollDirection) {
+                return TVRowFocusItem(row: .scrollDirectionRow, index: idx, id: dirs[idx].rawValue)
+            }
+            return TVRowFocusItem(row: .scrollDirectionRow, index: 0, id: dirs[0].rawValue)
+        case .webtoonWidthRow:
+            let presets = WebtoonWidthPreset.allCases
+            if let idx = presets.firstIndex(where: { abs(viewModel.webtoonWidthRatio - $0.rawValue) < 0.025 }) {
+                return TVRowFocusItem(row: .webtoonWidthRow, index: idx + 1, id: "\(presets[idx].rawValue)")
+            }
+            if viewModel.webtoonWidthRatio > 0.301 {
+                return TVRowFocusItem(row: .webtoonWidthRow, index: 0, id: "minus")
+            }
+            return TVRowFocusItem(row: .webtoonWidthRow, index: 1, id: "\(presets[0].rawValue)")
+        }
     }
 
     private var canOpenChapterComments: Bool {

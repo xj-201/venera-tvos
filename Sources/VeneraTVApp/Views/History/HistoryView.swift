@@ -7,6 +7,11 @@ enum HistoryRoute: Hashable {
     case tagDrilldown(TagDrilldownRoute)
 }
 
+private enum HistoryFocusRow: Hashable {
+    case headerActions
+    case comicsGrid
+}
+
 /// Tab 4: Online reading history with one-click resume reading (`OnlineReaderView`)
 /// and comic detail drill-down.
 struct HistoryView: View {
@@ -16,6 +21,7 @@ struct HistoryView: View {
 
     @State private var navPath: [HistoryRoute] = []
     @State private var isClearConfirmPresented = false
+    @FocusState private var focusedItem: TVRowFocusItem<HistoryFocusRow>?
 
     var body: some View {
         NavigationStack(path: $navPath) {
@@ -65,12 +71,9 @@ struct HistoryView: View {
                         }
                     )
                 case .tagDrilldown(let drilldownRoute):
-                    SourceSearchResultView(
+                    TagDrilldownSearchView(
                         appViewModel: appViewModel,
-                        viewModel: appViewModel.tagSearchSession(
-                            for: drilldownRoute.sessionId,
-                            initialKeyword: drilldownRoute.keyword
-                        ),
+                        route: drilldownRoute,
                         onSelectComic: { comic in
                             navPath.append(.comic(ComicRoute(comic: comic)))
                         }
@@ -110,6 +113,7 @@ struct HistoryView: View {
                         )
                     }
                     .buttonStyle(TVPillButtonStyle())
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 0, id: "refresh"))
                     .disabled(viewModel.isRefreshingMetadata)
 
                     Button(role: .destructive) {
@@ -118,12 +122,13 @@ struct HistoryView: View {
                         Label("清空历史", systemImage: "trash")
                     }
                     .buttonStyle(TVPillButtonStyle(tint: .red))
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 1, id: "clear"))
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
-                .focusSection()
+                .tvFullWidthFocusSection()
 
                 LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                    ForEach(viewModel.items) { item in
+                    ForEach(Array(viewModel.items.enumerated()), id: \.element.id) { idx, item in
                         ComicCardView(
                             comic: item.toComic(),
                             imageCache: appViewModel.imageCache,
@@ -146,12 +151,31 @@ struct HistoryView: View {
                                 Task { await viewModel.deleteItem(item) }
                             }
                         }
+                        .focused($focusedItem, equals: TVRowFocusItem(row: .comicsGrid, index: idx, id: item.id))
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
-                .focusSection()
+                .tvFullWidthFocusSection()
             }
             .padding(.vertical, TVLayout.verticalPadding)
+        }
+        .tvRowFocusNavigation(
+            focus: $focusedItem,
+            orderedRows: viewModel.items.isEmpty ? [.headerActions] : [.headerActions, .comicsGrid],
+            isMultiRowGrid: { $0 == .comicsGrid },
+            preferredItem: preferredFocusItem(for:)
+        )
+    }
+
+    private func preferredFocusItem(for row: HistoryFocusRow) -> TVRowFocusItem<HistoryFocusRow>? {
+        switch row {
+        case .headerActions:
+            return viewModel.isRefreshingMetadata
+                ? TVRowFocusItem(row: .headerActions, index: 1, id: "clear")
+                : TVRowFocusItem(row: .headerActions, index: 0, id: "refresh")
+        case .comicsGrid:
+            guard let first = viewModel.items.first else { return nil }
+            return TVRowFocusItem(row: .comicsGrid, index: 0, id: first.id)
         }
     }
 

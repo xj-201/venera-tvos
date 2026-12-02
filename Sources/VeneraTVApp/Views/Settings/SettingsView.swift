@@ -7,6 +7,17 @@ enum SettingsRoute: Hashable {
     case sourceDetail(sourceKey: String)
 }
 
+private enum SettingsFocusRow: Hashable {
+    case sourcesAndCompanion
+    case readingMode
+    case scrollDirection
+    case webtoonStep
+    case webtoonPresets
+    case jogWheel
+    case cacheActions
+    case cachePresets
+}
+
 /// Tab 5: Settings screen for source management, LAN QR companion, reading defaults,
 /// and online image cache limits/clearing.
 /// Intentionally omits proxy/DNS settings, WebDAV sync, and offline downloads.
@@ -16,6 +27,7 @@ struct SettingsView: View {
 
     @State private var navPath: [SettingsRoute] = []
     @State private var isClearCacheAlertPresented = false
+    @FocusState private var focusedItem: TVRowFocusItem<SettingsFocusRow>?
 
     private let cachePresetsMB = [256, 512, 1024, 2048]
 
@@ -39,6 +51,11 @@ struct SettingsView: View {
                 .padding(.horizontal, TVLayout.horizontalPadding)
             }
             .toolbar(.hidden, for: .navigationBar)
+            .tvRowFocusNavigation(
+                focus: $focusedItem,
+                orderedRows: SettingsFocusRow.allCases,
+                preferredItem: preferredFocusItem(for:)
+            )
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
                 case .sourceManagement:
@@ -105,6 +122,7 @@ struct SettingsView: View {
                     .padding(24)
                 }
                 .buttonStyle(TVSurfaceCardButtonStyle())
+                .focused($focusedItem, equals: TVRowFocusItem(row: .sourcesAndCompanion, index: 0, id: "sources"))
 
                 Button {
                     Task { await appViewModel.presentLANCompanion() }
@@ -125,9 +143,10 @@ struct SettingsView: View {
                     .padding(24)
                 }
                 .buttonStyle(TVSurfaceCardButtonStyle())
+                .focused($focusedItem, equals: TVRowFocusItem(row: .sourcesAndCompanion, index: 1, id: "lan"))
             }
+            .tvFullWidthFocusSection()
         }
-        .focusSection()
     }
 
     private var readingDefaultsSection: some View {
@@ -140,17 +159,30 @@ struct SettingsView: View {
                     .font(.headline)
                     .foregroundStyle(.secondary)
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 16) {
-                        ForEach(ReadingMode.allCases, id: \.self) { mode in
-                            Button(mode.displayName) {
-                                viewModel.setDefaultReadingMode(mode)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 16) {
+                            ForEach(Array(ReadingMode.allCases.enumerated()), id: \.element) { idx, mode in
+                                let item = TVRowFocusItem(row: .readingMode, index: idx, id: mode.rawValue)
+                                Button(mode.displayName) {
+                                    viewModel.setDefaultReadingMode(mode)
+                                }
+                                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.defaultReadingMode == mode))
+                                .focused($focusedItem, equals: item)
+                                .id(item)
                             }
-                            .buttonStyle(TVPillButtonStyle(isSelected: viewModel.defaultReadingMode == mode))
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    .onChange(of: focusedItem) { _, newValue in
+                        if let newValue, newValue.row == .readingMode {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                            }
                         }
                     }
-                    .padding(.vertical, 6)
                 }
+                .tvFullWidthFocusSection()
             }
 
             VStack(alignment: .leading, spacing: 14) {
@@ -159,13 +191,15 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
 
                 HStack(spacing: 16) {
-                    ForEach(ScrollDirectionMode.allCases, id: \.self) { direction in
+                    ForEach(Array(ScrollDirectionMode.allCases.enumerated()), id: \.element) { idx, direction in
                         Button(direction.displayName) {
                             viewModel.setScrollDirection(direction)
                         }
                         .buttonStyle(TVPillButtonStyle(isSelected: viewModel.scrollDirection == direction, tint: .indigo))
+                        .focused($focusedItem, equals: TVRowFocusItem(row: .scrollDirection, index: idx, id: direction.rawValue))
                     }
                 }
+                .tvFullWidthFocusSection()
             }
 
             VStack(alignment: .leading, spacing: 14) {
@@ -178,27 +212,43 @@ struct SettingsView: View {
                         viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio - 0.05)
                     }
                     .buttonStyle(TVPillButtonStyle(tint: .orange))
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .webtoonStep, index: 0, id: "minus"))
                     .disabled(viewModel.webtoonWidthRatio <= 0.301)
 
                     Button("+5%") {
                         viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio + 0.05)
                     }
                     .buttonStyle(TVPillButtonStyle(tint: .orange))
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .webtoonStep, index: 1, id: "plus"))
                     .disabled(viewModel.webtoonWidthRatio >= 0.999)
                 }
+                .tvFullWidthFocusSection()
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 14) {
-                        ForEach(WebtoonWidthPreset.allCases, id: \.self) { preset in
-                            let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.025
-                            Button(preset.displayName) {
-                                viewModel.setWebtoonWidthRatio(preset.rawValue)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 14) {
+                            ForEach(Array(WebtoonWidthPreset.allCases.enumerated()), id: \.element) { idx, preset in
+                                let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.025
+                                let item = TVRowFocusItem(row: .webtoonPresets, index: idx, id: "\(preset.rawValue)")
+                                Button(preset.displayName) {
+                                    viewModel.setWebtoonWidthRatio(preset.rawValue)
+                                }
+                                .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
+                                .focused($focusedItem, equals: item)
+                                .id(item)
                             }
-                            .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    .onChange(of: focusedItem) { _, newValue in
+                        if let newValue, newValue.row == .webtoonPresets {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                            }
                         }
                     }
-                    .padding(.vertical, 6)
                 }
+                .tvFullWidthFocusSection()
             }
 
             VStack(alignment: .leading, spacing: 14) {
@@ -216,10 +266,11 @@ struct SettingsView: View {
                         )
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .mint))
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .jogWheel, index: 0, id: "jog"))
                 }
+                .tvFullWidthFocusSection()
             }
         }
-        .focusSection()
     }
 
     private var cacheManagementSection: some View {
@@ -245,6 +296,7 @@ struct SettingsView: View {
                         Label("刷新统计", systemImage: "arrow.clockwise")
                     }
                     .buttonStyle(TVPillButtonStyle())
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .cacheActions, index: 0, id: "refresh-cache"))
 
                     Button(role: .destructive) {
                         isClearCacheAlertPresented = true
@@ -252,25 +304,28 @@ struct SettingsView: View {
                         Label("清除图片缓存", systemImage: "trash")
                     }
                     .buttonStyle(TVPillButtonStyle(tint: .red))
+                    .focused($focusedItem, equals: TVRowFocusItem(row: .cacheActions, index: 1, id: "clear-cache"))
                 }
+                .tvFullWidthFocusSection()
 
                 HStack(spacing: 16) {
                     Text("磁盘上限：")
                         .font(.callout)
                         .foregroundStyle(.secondary)
 
-                    ForEach(cachePresetsMB, id: \.self) { mb in
+                    ForEach(Array(cachePresetsMB.enumerated()), id: \.element) { idx, mb in
                         Button("\(mb) MB") {
                             Task { await viewModel.setMaxCacheSizeMB(mb) }
                         }
                         .buttonStyle(TVPillButtonStyle(isSelected: viewModel.maxCacheSizeMB == mb))
+                        .focused($focusedItem, equals: TVRowFocusItem(row: .cachePresets, index: idx, id: "\(mb)"))
                     }
                 }
+                .tvFullWidthFocusSection()
             }
             .padding(28)
             .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
         }
-        .focusSection()
     }
 
     private var aboutSection: some View {
@@ -302,4 +357,45 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 14))
     }
+
+    private func preferredFocusItem(for row: SettingsFocusRow) -> TVRowFocusItem<SettingsFocusRow>? {
+        switch row {
+        case .sourcesAndCompanion:
+            return TVRowFocusItem(row: .sourcesAndCompanion, index: 0, id: "sources")
+        case .readingMode:
+            let modes = ReadingMode.allCases
+            if let idx = modes.firstIndex(of: viewModel.defaultReadingMode) {
+                return TVRowFocusItem(row: .readingMode, index: idx, id: modes[idx].rawValue)
+            }
+            return TVRowFocusItem(row: .readingMode, index: 0, id: modes[0].rawValue)
+        case .scrollDirection:
+            let dirs = ScrollDirectionMode.allCases
+            if let idx = dirs.firstIndex(of: viewModel.scrollDirection) {
+                return TVRowFocusItem(row: .scrollDirection, index: idx, id: dirs[idx].rawValue)
+            }
+            return TVRowFocusItem(row: .scrollDirection, index: 0, id: dirs[0].rawValue)
+        case .webtoonStep:
+            if viewModel.webtoonWidthRatio > 0.301 {
+                return TVRowFocusItem(row: .webtoonStep, index: 0, id: "minus")
+            }
+            return TVRowFocusItem(row: .webtoonStep, index: 1, id: "plus")
+        case .webtoonPresets:
+            let presets = WebtoonWidthPreset.allCases
+            if let idx = presets.firstIndex(where: { abs(viewModel.webtoonWidthRatio - $0.rawValue) < 0.025 }) {
+                return TVRowFocusItem(row: .webtoonPresets, index: idx, id: "\(presets[idx].rawValue)")
+            }
+            return TVRowFocusItem(row: .webtoonPresets, index: 0, id: "\(presets[0].rawValue)")
+        case .jogWheel:
+            return TVRowFocusItem(row: .jogWheel, index: 0, id: "jog")
+        case .cacheActions:
+            return TVRowFocusItem(row: .cacheActions, index: 0, id: "refresh-cache")
+        case .cachePresets:
+            if let idx = cachePresetsMB.firstIndex(of: viewModel.maxCacheSizeMB) {
+                return TVRowFocusItem(row: .cachePresets, index: idx, id: "\(cachePresetsMB[idx])")
+            }
+            return TVRowFocusItem(row: .cachePresets, index: 0, id: "\(cachePresetsMB[0])")
+        }
+    }
 }
+
+extension SettingsFocusRow: CaseIterable {}

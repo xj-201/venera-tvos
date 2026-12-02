@@ -18,6 +18,128 @@ enum TVLayout {
     ]
 }
 
+/// Identifies a focusable item inside a multi-row tvOS screen so Up/Down row transitions
+/// consistently land on the row's selected item (or leftmost item when none is selected).
+struct TVRowFocusItem<Row: Hashable & Sendable>: Hashable, Sendable {
+    let row: Row
+    let index: Int
+    let id: String
+
+    init(row: Row, index: Int = 0, id: String = "") {
+        self.row = row
+        self.index = index
+        self.id = id
+    }
+}
+
+/// Coordinates Up/Down focus transitions between distinct horizontal rows on tvOS:
+/// - Moving Left/Right inside a row or moving vertically inside a multi-row `LazyVGrid` is untouched.
+/// - Crossing between rows redirects focus to the target row's currently selected item, or its leftmost item.
+/// - If tvOS skips an intermediate narrow row (e.g. from a right-aligned header button), steps into that row instead.
+struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
+    var focusBinding: FocusState<TVRowFocusItem<Row>?>.Binding
+    let orderedRows: [Row]
+    let isMultiRowGrid: @MainActor (Row) -> Bool
+    let preferredItem: @MainActor (Row) -> TVRowFocusItem<Row>?
+
+    @State private var activeRedirectTask: Task<Void, Never>?
+    @State private var suppressedRedirectTarget: TVRowFocusItem<Row>?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: focusBinding.wrappedValue) { oldValue, newValue in
+                guard let newValue else { return }
+
+                if suppressedRedirectTarget == newValue {
+                    suppressedRedirectTarget = nil
+                    return
+                }
+
+                // Same row (horizontal Left/Right or vertical travel within a single multi-row grid):
+                // leave native tvOS Focus Engine handling intact.
+                if let oldValue, oldValue.row == newValue.row {
+                    return
+                }
+
+                let targetRow: Row
+                if let oldValue,
+                   let oldIdx = orderedRows.firstIndex(of: oldValue.row),
+                   let newIdx = orderedRows.firstIndex(of: newValue.row),
+                   abs(newIdx - oldIdx) > 1 {
+                    let step = newIdx > oldIdx ? 1 : -1
+                    var candidateIdx = oldIdx + step
+                    var resolvedRow = newValue.row
+                    while candidateIdx != newIdx {
+                        let candidate = orderedRows[candidateIdx]
+                        if preferredItem(candidate) != nil {
+                            resolvedRow = candidate
+                            break
+                        }
+                        candidateIdx += step
+                    }
+                    targetRow = resolvedRow
+                } else {
+                    targetRow = newValue.row
+                }
+
+                // Returning Up from below into a multi-row LazyVGrid should stay on the bottom row
+                // rather than scrolling all the way back to the first item.
+                if let oldValue,
+                   let oldIdx = orderedRows.firstIndex(of: oldValue.row),
+                   let targetIdx = orderedRows.firstIndex(of: targetRow),
+                   oldIdx > targetIdx,
+                   isMultiRowGrid(targetRow) {
+                    return
+                }
+
+                // When entering from outside (e.g. pressing Down from the TabView TabBar),
+                // snap the topmost row to its selected/leftmost item.
+                if oldValue == nil {
+                    guard let firstVisibleRow = orderedRows.first(where: { preferredItem($0) != nil }),
+                          targetRow == firstVisibleRow else {
+                        return
+                    }
+                }
+
+                guard let preferred = preferredItem(targetRow), preferred != newValue else {
+                    return
+                }
+
+                activeRedirectTask?.cancel()
+                activeRedirectTask = Task { @MainActor in
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    suppressedRedirectTarget = preferred
+                    focusBinding.wrappedValue = preferred
+                }
+            }
+    }
+}
+
+extension View {
+    func tvFullWidthFocusSection() -> some View {
+        self
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .focusSection()
+    }
+
+    func tvRowFocusNavigation<Row: Hashable & Sendable>(
+        focus: FocusState<TVRowFocusItem<Row>?>.Binding,
+        orderedRows: [Row],
+        isMultiRowGrid: @escaping @MainActor (Row) -> Bool = { _ in false },
+        preferredItem: @escaping @MainActor (Row) -> TVRowFocusItem<Row>?
+    ) -> some View {
+        modifier(
+            TVRowFocusCoordinator(
+                focusBinding: focus,
+                orderedRows: orderedRows,
+                isMultiRowGrid: isMultiRowGrid,
+                preferredItem: preferredItem
+            )
+        )
+    }
+}
+
 /// Focus-reactive button style for poster cards with scale-up and border highlight.
 struct TVPosterCardButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused

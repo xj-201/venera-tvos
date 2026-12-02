@@ -86,7 +86,8 @@ public final class AppViewModel {
     private let userDefaultsSuiteName: String?
     private let jsUIDelegateBridge: AppJSUIDelegateBridge
     private var lanObservationTask: Task<Void, Never>?
-    private var tagSearchSessions: [UUID: SearchViewModel] = [:]
+    @ObservationIgnored private var tagSearchSessions: [UUID: SearchViewModel] = [:]
+    @ObservationIgnored private var tagSearchSessionOrder: [UUID] = []
 
     // MARK: - Initialization
 
@@ -377,9 +378,10 @@ public final class AppViewModel {
 
     /// Returns a dedicated aggregated `SearchViewModel` bound to a pushed tag-search route
     /// so nested tag searches preserve their own results when popping layer by layer back to detail views.
+    ///
+    /// Safe to read during SwiftUI view evaluation: existing lookups perform zero `@Observable` mutations.
     public func tagSearchSession(for sessionId: UUID, initialKeyword: String) -> SearchViewModel {
         if let existing = tagSearchSessions[sessionId] {
-            existing.updateSources(activeSources)
             return existing
         }
 
@@ -397,17 +399,19 @@ public final class AppViewModel {
             }
         }
         session.keyword = initialKeyword
-        searchViewModel.addSearchHistory(initialKeyword)
 
-        if tagSearchSessions.count >= 16, let oldestKey = tagSearchSessions.keys.first {
+        if tagSearchSessionOrder.count >= 16, let oldestKey = tagSearchSessionOrder.first {
+            tagSearchSessionOrder.removeFirst()
             tagSearchSessions.removeValue(forKey: oldestKey)
         }
+        tagSearchSessionOrder.append(sessionId)
         tagSearchSessions[sessionId] = session
         return session
     }
 
     public func releaseTagSearchSession(_ sessionId: UUID) {
         tagSearchSessions.removeValue(forKey: sessionId)
+        tagSearchSessionOrder.removeAll { $0 == sessionId }
     }
 
     /// Returns the active (non-disabled) 禁漫天堂 / JM source if installed and enabled.
