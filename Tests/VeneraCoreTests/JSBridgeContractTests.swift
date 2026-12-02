@@ -375,7 +375,7 @@ final class JSBridgeContractTests: XCTestCase {
         }
         let engine = JSEngine(
             initScriptURL: Self.repoInitJSURL(),
-            httpTransport: httpTransport
+            dependencies: JSBridgeDependencies(httpTransport: httpTransport)
         )
         try await engine.ensureInitialized()
 
