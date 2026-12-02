@@ -399,6 +399,7 @@ struct SourceBookshelfView: View {
                             .font(.headline)
 
                         TextField("账号 / 用户名 / 邮箱", text: $viewModel.usernameInput)
+                            .autocorrectionDisabled(true)
                             .frame(maxWidth: 640)
 
                         SecureField("密码", text: $viewModel.passwordInput)
@@ -450,34 +451,32 @@ struct SourceBookshelfView: View {
                     .focusSection()
                 }
 
-                if methods.contains(.webviewCompanion) || methods.isEmpty {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("手机扫码导入 Cookie / Session")
-                            .font(.headline)
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("手机扫码导入 Cookie / Session")
+                        .font(.headline)
 
-                        Text("tvOS 无内置网页浏览器。点击下方按钮开启局域网扫码页，在手机上完成网页登录并回传 Cookie 与 localStorage。")
-                            .font(.callout)
+                    Text("tvOS 无内置网页浏览器。如遇到网页登录、滑块验证码或账号密码登录受限时，可点击下方按钮开启局域网扫码页，在手机浏览器完成登录后回传 Cookie 与 localStorage。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+
+                    if let website = source.account?.loginWebsite ?? source.account?.registerWebsite, !website.isEmpty {
+                        Text("参考站点：\(website)")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-
-                        if let website = source.account?.loginWebsite, !website.isEmpty {
-                            Text("目标登录页：\(website)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Button {
-                            Task {
-                                await appViewModel.presentLANCompanion(forSourceKey: source.key)
-                            }
-                        } label: {
-                            Label("打开局域网扫码登录", systemImage: "qrcode")
-                        }
-                        .buttonStyle(TVPillButtonStyle(isSelected: true))
                     }
-                    .padding(28)
-                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
-                    .focusSection()
+
+                    Button {
+                        Task {
+                            await appViewModel.presentLANCompanion(forSourceKey: source.key)
+                        }
+                    } label: {
+                        Label("打开局域网扫码登录", systemImage: "qrcode")
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: !methods.contains(.password)))
                 }
+                .padding(28)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+                .focusSection()
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
             .padding(.vertical, TVLayout.verticalPadding)

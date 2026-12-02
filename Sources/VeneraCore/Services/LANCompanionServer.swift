@@ -276,8 +276,11 @@ public actor LANCompanionServer {
         }
 
         // Branch B: WebView Cookie / JSON / localStorage session import
+        let linkDomainURL = descriptor.linkHandler?.domains.first.map { "https://\($0)" }
         let targetURLString = Self.nonEmpty(request.targetURL)
-            ?? descriptor.account?.loginWebsite
+            ?? Self.nonEmpty(descriptor.account?.loginWebsite)
+            ?? Self.nonEmpty(descriptor.account?.registerWebsite)
+            ?? linkDomainURL
             ?? (descriptor.url.hasPrefix("http") ? descriptor.url : nil)
             ?? "https://localhost"
 

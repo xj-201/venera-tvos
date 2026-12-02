@@ -298,13 +298,18 @@ final class SendMessageBridge: @unchecked Sendable {
            let settingsObj = sourceObj.forProperty("settings"),
            !settingsObj.isNull, !settingsObj.isUndefined,
            let itemObj = settingsObj.forProperty(settingKey),
-           !itemObj.isNull, !itemObj.isUndefined,
-           itemObj.hasProperty("default"),
-           let defaultVal = itemObj.forProperty("default") {
-            return defaultVal
+           !itemObj.isNull, !itemObj.isUndefined {
+            if itemObj.isString || itemObj.isNumber || itemObj.isBoolean {
+                return itemObj
+            }
+            if itemObj.hasProperty("default"),
+               let defaultVal = itemObj.forProperty("default"),
+               !defaultVal.isUndefined {
+                return defaultVal
+            }
+            return JSValue(undefinedIn: context)
         }
 
-        setException("Setting not found: \(settingKey)", in: context)
         return JSValue(undefinedIn: context)
     }
 
@@ -751,7 +756,7 @@ final class SendMessageBridge: @unchecked Sendable {
 
                     let headersObj = JSValue(newObjectIn: ctx)
                     for (k, v) in response.headers {
-                        headersObj?.setObject(v, forKeyedSubscript: k as NSString)
+                        headersObj?.setObject(v, forKeyedSubscript: k.lowercased() as NSString)
                     }
                     result?.setObject(headersObj, forKeyedSubscript: "headers" as NSString)
 

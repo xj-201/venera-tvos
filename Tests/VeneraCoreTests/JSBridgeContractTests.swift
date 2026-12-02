@@ -363,4 +363,56 @@ final class JSBridgeContractTests: XCTestCase {
         throw XCTSkip("Requires Apple JavaScriptCore framework")
         #endif
     }
+
+    func testLoadSettingSupportsMutatedPrimitiveAndMissingKeyAndLowercasesResponseHeaders() async throws {
+        #if canImport(JavaScriptCore)
+        let httpTransport = MockHTTPTransport { _ in
+            JSHTTPResponse(
+                statusCode: 200,
+                headers: ["Set-Cookie": "my=cookie123; Path=/; HttpOnly", "Content-Type": "application/json"],
+                bodyText: "{\"ok\":true}"
+            )
+        }
+        let engine = JSEngine(
+            initScriptURL: Self.repoInitJSURL(),
+            httpTransport: httpTransport
+        )
+        try await engine.ensureInitialized()
+
+        let result = try await engine.evaluateJSON("""
+        (async () => {
+            class SampleSource extends ComicSource {
+                key = 'copy_test';
+                name = 'Copy Test';
+                settings = {
+                    base_url: { title: 'API', type: 'input', default: 'api.copy2000.online' }
+                };
+            }
+            const s = new SampleSource();
+            ComicSource.sources.copy_test = s;
+            const initialBase = s.loadSetting('base_url');
+            s.settings.base_url = 'api.2025copy.com';
+            const mutatedBase = s.loadSetting('base_url');
+            const missingType = typeof s.loadSetting('non_existent_key');
+
+            const res = await Network.post('https://example.com/login', { 'content-type': 'application/x-www-form-urlencoded' }, 'a=1');
+            return {
+                initialBase,
+                mutatedBase,
+                missingType,
+                setCookie: res.headers['set-cookie'],
+                contentType: res.headers['content-type']
+            };
+        })();
+        """)
+
+        XCTAssertEqual(result.objectValue?["initialBase"]?.stringValue, "api.copy2000.online")
+        XCTAssertEqual(result.objectValue?["mutatedBase"]?.stringValue, "api.2025copy.com")
+        XCTAssertEqual(result.objectValue?["missingType"]?.stringValue, "undefined")
+        XCTAssertEqual(result.objectValue?["setCookie"]?.stringValue, "my=cookie123; Path=/; HttpOnly")
+        XCTAssertEqual(result.objectValue?["contentType"]?.stringValue, "application/json")
+        #else
+        throw XCTSkip("Requires Apple JavaScriptCore framework")
+        #endif
+    }
 }

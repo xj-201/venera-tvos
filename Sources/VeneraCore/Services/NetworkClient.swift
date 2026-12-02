@@ -229,7 +229,7 @@ public final class NetworkClient: JSHTTPTransport, Sendable {
     private static func extractHeaders(from response: HTTPURLResponse) -> [String: String] {
         var result: [String: String] = [:]
         for (rawKey, rawValue) in response.allHeaderFields {
-            let key = String(describing: rawKey)
+            let key = String(describing: rawKey).lowercased()
             let value = String(describing: rawValue)
             result[key] = value
         }
