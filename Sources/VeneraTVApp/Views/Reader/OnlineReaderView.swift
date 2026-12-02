@@ -26,7 +26,6 @@ struct OnlineReaderView: View {
     @FocusState private var focusedOverlayControl: OverlayControlFocus?
 
     private enum OverlayControlFocus: Hashable {
-        case resume
         case chapterPicker
     }
 
@@ -96,7 +95,7 @@ struct OnlineReaderView: View {
             if visible {
                 isJogOverlayVisible = false
                 DispatchQueue.main.async {
-                    focusedOverlayControl = .resume
+                    focusedOverlayControl = .chapterPicker
                 }
             }
         }
@@ -175,7 +174,7 @@ struct OnlineReaderView: View {
             if indices.count == 2 {
                 let leftIndex = viewModel.readingMode.isRightToLeft ? indices[1] : indices[0]
                 let rightIndex = viewModel.readingMode.isRightToLeft ? indices[0] : indices[1]
-                HStack(spacing: 4) {
+                HStack(spacing: 0) {
                     ReaderPageImageView(
                         viewModel: viewModel,
                         pageIndex: leftIndex,
@@ -456,8 +455,14 @@ struct OnlineReaderView: View {
     }
 
     private var bottomHUD: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let hudLabelWidth: CGFloat = 112
+        return VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 16) {
+                Text("跳转进度：")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(width: hudLabelWidth, alignment: .leading)
+
                 Button {
                     Task { await viewModel.previousChapter() }
                 } label: {
@@ -467,26 +472,12 @@ struct OnlineReaderView: View {
                 .disabled(!viewModel.hasPreviousChapter)
 
                 Button {
-                    Task { await viewModel.goToPreviousPage() }
-                } label: {
-                    Label("上一页", systemImage: "chevron.left")
-                }
-                .buttonStyle(TVPillButtonStyle())
-
-                Button {
                     isChapterPickerPresented = true
                 } label: {
                     Label("章节目录", systemImage: "list.bullet")
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: true))
                 .focused($focusedOverlayControl, equals: .chapterPicker)
-
-                Button {
-                    Task { await viewModel.goToNextPage() }
-                } label: {
-                    Label("下一页", systemImage: "chevron.right")
-                }
-                .buttonStyle(TVPillButtonStyle())
 
                 Button {
                     Task { await viewModel.nextChapter() }
@@ -506,48 +497,44 @@ struct OnlineReaderView: View {
                 }
 
                 Spacer()
-
-                Button("继续阅读") {
-                    viewModel.isOverlayVisible = false
-                }
-                .buttonStyle(TVPillButtonStyle(isSelected: true))
-                .focused($focusedOverlayControl, equals: .resume)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    Text("阅读模式：")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-
-                    ForEach(ReadingMode.allCases, id: \.self) { mode in
-                        Button(mode.displayName) {
-                            viewModel.setReadingMode(mode)
-                        }
-                        .buttonStyle(TVPillButtonStyle(
-                            isSelected: viewModel.readingMode == mode,
-                            tint: .teal
-                        ))
-                    }
-                }
-                .padding(.vertical, 4)
             }
 
             HStack(spacing: 16) {
-                HStack(spacing: 10) {
-                    Text("滚动方向：")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                Text("阅读模式：")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(width: hudLabelWidth, alignment: .leading)
 
-                    ForEach(ScrollDirectionMode.allCases, id: \.self) { direction in
-                        Button(direction.displayName) {
-                            viewModel.setScrollDirection(direction)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(ReadingMode.allCases, id: \.self) { mode in
+                            Button(mode.displayName) {
+                                viewModel.setReadingMode(mode)
+                            }
+                            .buttonStyle(TVPillButtonStyle(
+                                isSelected: viewModel.readingMode == mode,
+                                tint: .teal
+                            ))
                         }
-                        .buttonStyle(TVPillButtonStyle(
-                            isSelected: viewModel.scrollDirection == direction,
-                            tint: .indigo
-                        ))
                     }
+                    .padding(.vertical, 4)
+                }
+            }
+
+            HStack(spacing: 16) {
+                Text("滚动方向：")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(width: hudLabelWidth, alignment: .leading)
+
+                ForEach(ScrollDirectionMode.allCases, id: \.self) { direction in
+                    Button(direction.displayName) {
+                        viewModel.setScrollDirection(direction)
+                    }
+                    .buttonStyle(TVPillButtonStyle(
+                        isSelected: viewModel.scrollDirection == direction,
+                        tint: .indigo
+                    ))
                 }
 
                 Button {
@@ -564,33 +551,41 @@ struct OnlineReaderView: View {
             }
 
             if viewModel.readingMode == .webtoon {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        Text("条漫宽度 \(Int((viewModel.webtoonWidthRatio * 100).rounded()))%：")
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 16) {
+                    Text("条漫宽度：")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(width: hudLabelWidth, alignment: .leading)
 
-                        Button("-5%") {
-                            viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio - 0.05)
-                        }
-                        .buttonStyle(TVPillButtonStyle(tint: .orange))
-                        .disabled(viewModel.webtoonWidthRatio <= 0.301)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            Text("\(Int((viewModel.webtoonWidthRatio * 100).rounded()))%")
+                                .font(.callout.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 56, alignment: .leading)
 
-                        ForEach(WebtoonWidthPreset.allCases, id: \.self) { preset in
-                            let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.025
-                            Button(preset.displayName) {
-                                viewModel.setWebtoonWidthRatio(preset.rawValue)
+                            Button("-5%") {
+                                viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio - 0.05)
                             }
-                            .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
-                        }
+                            .buttonStyle(TVPillButtonStyle(tint: .orange))
+                            .disabled(viewModel.webtoonWidthRatio <= 0.301)
 
-                        Button("+5%") {
-                            viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio + 0.05)
+                            ForEach(WebtoonWidthPreset.allCases, id: \.self) { preset in
+                                let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.025
+                                Button(preset.displayName) {
+                                    viewModel.setWebtoonWidthRatio(preset.rawValue)
+                                }
+                                .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
+                            }
+
+                            Button("+5%") {
+                                viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio + 0.05)
+                            }
+                            .buttonStyle(TVPillButtonStyle(tint: .orange))
+                            .disabled(viewModel.webtoonWidthRatio >= 0.999)
                         }
-                        .buttonStyle(TVPillButtonStyle(tint: .orange))
-                        .disabled(viewModel.webtoonWidthRatio >= 0.999)
+                        .padding(.vertical, 4)
                     }
-                    .padding(.vertical, 4)
                 }
             }
         }

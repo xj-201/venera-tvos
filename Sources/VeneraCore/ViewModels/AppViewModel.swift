@@ -58,6 +58,7 @@ public final class AppViewModel {
     public let historyStore: HistoryStore
     public let searchService: AggregatedSearchService
     public let lanServer: LANCompanionServer
+    public let metadataEnricher: ComicMetadataEnricher
 
     // MARK: - Tab ViewModels
 
@@ -138,6 +139,7 @@ public final class AppViewModel {
         self.historyStore = historyStore
         self.searchService = searchService
         self.lanServer = lanServer
+        self.metadataEnricher = ComicMetadataEnricher(sourceManager: sourceManager)
         self.userDefaultsSuiteName = userDefaultsSuiteName
         self.jsUIDelegateBridge = uiBridge
 
@@ -183,6 +185,7 @@ public final class AppViewModel {
             cookieStore: cookieStore,
             networkClient: networkClient
         )
+        self.metadataEnricher = ComicMetadataEnricher(sourceManager: sourceManager)
         self.userDefaultsSuiteName = userDefaultsSuiteName
         self.jsUIDelegateBridge = AppJSUIDelegateBridge()
 
@@ -282,8 +285,31 @@ public final class AppViewModel {
 
         await discoverViewModel.updateSources(enabled)
         searchViewModel.updateSources(enabled)
+        for session in tagSearchSessions.values {
+            session.updateSources(enabled)
+        }
         await bookshelfViewModel.updateSources(enabled)
         settingsViewModel.updateSources(all, loadErrors: errors)
+    }
+
+    /// Reorders `key` in persistent source order (`step < 0` moves earlier, `step > 0` moves later)
+    /// and synchronizes Discover, Search, Bookshelf, and Settings immediately.
+    public func moveSource(key: String, step: Int, withinSubsetKeys: [String]? = nil) async {
+        do {
+            try await sourceManager.moveSource(key: key, step: step, withinSubsetKeys: withinSubsetKeys)
+            await refreshSources()
+        } catch {
+            presentError(error)
+        }
+    }
+
+    public func moveSourceToFirst(key: String) async {
+        do {
+            try await sourceManager.moveSourceToFront(key: key)
+            await refreshSources()
+        } catch {
+            presentError(error)
+        }
     }
 
     // MARK: - Alerts, Toasts & LAN Companion Presentation

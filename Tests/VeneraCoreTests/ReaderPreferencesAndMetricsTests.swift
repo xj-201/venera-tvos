@@ -440,4 +440,140 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
         await appVM.refreshSources()
         XCTAssertNil(appVM.enabledJMComicSource())
     }
+
+    func testSourceReorderingPersistenceAndJMMetadataEnrichment() async throws {
+        let suiteName = "ReaderPreferencesAndMetricsTests.order.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("venera-order-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let parser = ComicSourceParser()
+        let persistence = SourcePersistenceStore(baseDirectory: tempRoot.appendingPathComponent("data"))
+        let manager = ComicSourceManager(
+            sourcesDirectory: tempRoot.appendingPathComponent("sources"),
+            persistence: persistence,
+            parser: parser
+        )
+
+        let alphaJS = """
+        class AlphaSource extends ComicSource {
+            name = "Alpha"
+            key = "alpha"
+            version = "1.0.0"
+            explore = []
+            search = {
+                load: async (keyword, options, page) => ({ comics: [{ id: "a1", title: "Alpha Comic", cover: "https://example.com/a.jpg" }], maxPage: 1 })
+            }
+        }
+        """
+        let jmJS = """
+        class JMTestSource extends ComicSource {
+            name = "禁漫天堂"
+            key = "jm"
+            version = "1.0.0"
+            explore = []
+            search = {
+                load: async (keyword, options, page) => ({ comics: [{ id: "j1", title: "Body Position", cover: "https://example.com/j.jpg", tags: ["韓漫"] }], maxPage: 1 })
+            }
+            comic = {
+                loadInfo: async (id) => ({
+                    title: "Body Position",
+                    cover: "https://example.com/j.jpg",
+                    subTitle: "Jsol&NEUR",
+                    likesCount: 274,
+                    tags: {
+                        "Author": ["Jsol&NEUR", "Ttodareun"],
+                        "Tag": ["韓漫", "女性向", "連載中", "中文"]
+                    },
+                    chapters: { "1": "第1話" }
+                })
+            }
+        }
+        """
+        let gammaJS = """
+        class GammaSource extends ComicSource {
+            name = "Gamma"
+            key = "gamma"
+            version = "1.0.0"
+            explore = []
+            search = {
+                load: async (keyword, options, page) => ({ comics: [], maxPage: 1 })
+            }
+        }
+        """
+
+        _ = try await manager.importSource(script: alphaJS, fileName: "alpha.js")
+        _ = try await manager.importSource(script: jmJS, fileName: "jm.js")
+        _ = try await manager.importSource(script: gammaJS, fileName: "gamma.js")
+
+        let imageCache = try DiskImageCache(directory: tempRoot.appendingPathComponent("cache"), capacityLimitBytes: 10 * 1024 * 1024)
+        let historyStore = ReadingHistoryStore(fileURL: tempRoot.appendingPathComponent("history.json"))
+        let appVM = AppViewModel(
+            sourceManager: manager,
+            imageCache: imageCache,
+            historyStore: historyStore,
+            userDefaultsSuiteName: suiteName
+        )
+        await appVM.refreshSources()
+
+        let initialKeys = await manager.allSources.map(\.key)
+        XCTAssertEqual(initialKeys.count, 3)
+
+        // Move the last source to front and verify persisted order after reload.
+        let lastKey = initialKeys[2]
+        await appVM.moveSourceToFirst(key: lastKey)
+        let afterFrontKeys = await manager.allSources.map(\.key)
+        XCTAssertEqual(afterFrontKeys.first, lastKey)
+
+        // Move the second source down by one step.
+        let secondKey = afterFrontKeys[1]
+        await appVM.moveSource(key: secondKey, step: 1)
+        let afterStepKeys = await manager.allSources.map(\.key)
+        XCTAssertEqual(afterStepKeys, [afterFrontKeys[0], afterFrontKeys[2], secondKey])
+
+        // Re-create manager pointing to the same directory to verify source_order.json persistence.
+        let reloadedManager = ComicSourceManager(
+            sourcesDirectory: tempRoot.appendingPathComponent("sources"),
+            persistence: persistence,
+            parser: ComicSourceParser()
+        )
+        await reloadedManager.reloadAllSources()
+        let persistedKeys = await reloadedManager.allSources.map(\.key)
+        XCTAssertEqual(persistedKeys, afterStepKeys)
+
+        // Verify SearchViewModel re-sorts existing search groups when source order changes.
+        await appVM.searchViewModel.search(keyword: "Body")
+        let beforeGroupOrder = appVM.searchViewModel.groups.map(\.source.key)
+        XCTAssertEqual(beforeGroupOrder.first, afterStepKeys.first)
+        await appVM.moveSourceToFirst(key: afterStepKeys[2])
+        let afterGroupOrder = appVM.searchViewModel.groups.map(\.source.key)
+        XCTAssertEqual(afterGroupOrder.first, afterStepKeys[2])
+
+        // Verify JM metadata enrichment extracts the explicit "Tag" group and likesCount.
+        let listCard = Comic(
+            id: "j1",
+            sourceKey: "jm",
+            title: "Body Position",
+            cover: "https://example.com/j.jpg",
+            tags: ["韓漫"]
+        )
+        let nonJMCard = Comic(
+            id: "a1",
+            sourceKey: "alpha",
+            title: "Alpha",
+            cover: "https://example.com/a.jpg",
+            tags: ["动作"]
+        )
+        XCTAssertTrue(ComicMetadataEnricher.shouldEnrich(listCard))
+        XCTAssertFalse(ComicMetadataEnricher.shouldEnrich(nonJMCard))
+
+        await appVM.metadataEnricher.enrichIfNeeded(listCard)
+        let enriched = appVM.metadataEnricher.comic(for: listCard)
+        XCTAssertEqual(enriched.tags, ["韓漫", "女性向", "連載中", "中文"])
+        XCTAssertEqual(enriched.likesCount, 274)
+        XCTAssertEqual(enriched.formattedSocialMetric, "♥ 274")
+    }
 }

@@ -13,6 +13,7 @@ public actor ComicSourceManager {
 
     private var sources: [ComicSourceDescriptor] = []
     private var disabledSourceKeys: Set<String> = []
+    private var orderedSourceKeys: [String] = []
     private var lastLoadErrors: [String: String] = [:]
     private var hasLoaded = false
 
@@ -83,6 +84,7 @@ public actor ComicSourceManager {
         try ensureDirectoryExists()
         try await engine.ensureInitialized()
         loadDisabledKeysFromDisk()
+        loadSourceOrderFromDisk()
 
         sources.removeAll()
         lastLoadErrors.removeAll()
@@ -119,6 +121,7 @@ public actor ComicSourceManager {
             }
         }
 
+        applySavedSourceOrder()
         hasLoaded = true
 
         // Run init() hooks after all sources and persisted data are registered.
@@ -158,6 +161,8 @@ public actor ComicSourceManager {
             )
             descriptor.isEnabled = !disabledSourceKeys.contains(descriptor.key)
             sources.append(descriptor)
+            applySavedSourceOrder()
+            try? saveSourceOrderToDisk()
             hasLoaded = true
             return descriptor
         } catch {
@@ -180,7 +185,9 @@ public actor ComicSourceManager {
         }
         let descriptor = sources.remove(at: index)
         disabledSourceKeys.remove(key)
+        orderedSourceKeys.removeAll { $0 == key }
         try? saveDisabledKeysToDisk()
+        try? saveSourceOrderToDisk()
 
         await parser.unregisterSource(sourceKey: key)
 
@@ -204,6 +211,52 @@ public actor ComicSourceManager {
             disabledSourceKeys.insert(key)
         }
         try saveDisabledKeysToDisk()
+    }
+
+    // MARK: - Source Reordering
+
+    /// Moves `key` by `step` (`-1` earlier, `+1` later), optionally aligning relative position
+    /// against `withinSubsetKeys` (for capability-filtered lists such as Discover/Search/Bookshelf).
+    public func moveSource(key: String, step: Int, withinSubsetKeys: [String]? = nil) throws {
+        guard step != 0,
+              let currentIdx = sources.firstIndex(where: { $0.key == key }) else {
+            return
+        }
+
+        let targetIdx: Int
+        if let subset = withinSubsetKeys,
+           let subsetIdx = subset.firstIndex(of: key) {
+            let clampedSubsetIdx = max(0, min(subset.count - 1, subsetIdx + step))
+            guard clampedSubsetIdx != subsetIdx else { return }
+            let anchorKey = subset[clampedSubsetIdx]
+            guard let anchorIdx = sources.firstIndex(where: { $0.key == anchorKey }) else { return }
+            targetIdx = anchorIdx
+        } else {
+            targetIdx = max(0, min(sources.count - 1, currentIdx + step))
+        }
+
+        guard targetIdx != currentIdx else { return }
+        let moved = sources.remove(at: currentIdx)
+        sources.insert(moved, at: targetIdx)
+        orderedSourceKeys = sources.map(\.key)
+        try saveSourceOrderToDisk()
+    }
+
+    public func moveSourceToFront(key: String) throws {
+        guard let currentIdx = sources.firstIndex(where: { $0.key == key }),
+              currentIdx > 0 else {
+            return
+        }
+        let moved = sources.remove(at: currentIdx)
+        sources.insert(moved, at: 0)
+        orderedSourceKeys = sources.map(\.key)
+        try saveSourceOrderToDisk()
+    }
+
+    public func setSourceOrder(_ orderedKeys: [String]) throws {
+        orderedSourceKeys = orderedKeys
+        applySavedSourceOrder()
+        try saveSourceOrderToDisk()
     }
 
     // MARK: - Queries & Capability Filters
@@ -305,6 +358,48 @@ public actor ComicSourceManager {
 
     private var disabledKeysFileURL: URL {
         sourcesDirectory.appendingPathComponent("disabled_sources.json", isDirectory: false)
+    }
+
+    private var sourceOrderFileURL: URL {
+        sourcesDirectory.appendingPathComponent("source_order.json", isDirectory: false)
+    }
+
+    private func loadSourceOrderFromDisk() {
+        let url = sourceOrderFileURL
+        guard fileManager.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              let keys = try? JSONDecoder().decode([String].self, from: data) else {
+            orderedSourceKeys = []
+            return
+        }
+        orderedSourceKeys = keys
+    }
+
+    private func saveSourceOrderToDisk() throws {
+        try ensureDirectoryExists()
+        let encoded = try JSONEncoder().encode(orderedSourceKeys)
+        try encoded.write(to: sourceOrderFileURL, options: .atomic)
+    }
+
+    private func applySavedSourceOrder() {
+        guard !orderedSourceKeys.isEmpty, !sources.isEmpty else { return }
+        let rankMap = Dictionary(uniqueKeysWithValues: orderedSourceKeys.enumerated().map { ($0.element, $0.offset) })
+        let enumerated = Array(sources.enumerated())
+        sources = enumerated.sorted { lhs, rhs in
+            let lRank = rankMap[lhs.element.key]
+            let rRank = rankMap[rhs.element.key]
+            switch (lRank, rRank) {
+            case let (l?, r?):
+                return l < r
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+        orderedSourceKeys = sources.map(\.key)
     }
 
     private func loadDisabledKeysFromDisk() {

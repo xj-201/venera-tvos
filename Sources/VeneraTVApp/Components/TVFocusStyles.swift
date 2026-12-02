@@ -227,3 +227,93 @@ struct TVNoSourcesOnboardingView: View {
         }
     }
 }
+
+/// Shared modal sheet allowing tvOS D-pad reordering of comic sources across Discover, Search, Bookshelf, and Settings.
+struct SourceOrderSheet: View {
+    let appViewModel: AppViewModel
+    let title: String
+    let sources: [ComicSourceDescriptor]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 24) {
+                HStack(spacing: 18) {
+                    Text(title)
+                        .font(.title2.weight(.bold))
+                    Spacer()
+                    Button("完成") {
+                        dismiss()
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: true))
+                }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .padding(.top, 44)
+                .focusSection()
+
+                ScrollView {
+                    LazyVStack(spacing: 14) {
+                        let subsetKeys = sources.map(\.key)
+                        ForEach(Array(sources.enumerated()), id: \.element.key) { index, source in
+                            HStack(spacing: 16) {
+                                Text("\(index + 1).")
+                                    .font(.headline.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 44, alignment: .leading)
+
+                                Text(source.name)
+                                    .font(.headline)
+                                    .lineLimit(1)
+
+                                Spacer()
+
+                                Button {
+                                    Task { await appViewModel.moveSourceToFirst(key: source.key) }
+                                } label: {
+                                    Label("置顶", systemImage: "arrow.up.to.line")
+                                }
+                                .buttonStyle(TVPillButtonStyle())
+                                .disabled(index == 0)
+
+                                Button {
+                                    Task {
+                                        await appViewModel.moveSource(
+                                            key: source.key,
+                                            step: -1,
+                                            withinSubsetKeys: subsetKeys
+                                        )
+                                    }
+                                } label: {
+                                    Label("上移", systemImage: "chevron.up")
+                                }
+                                .buttonStyle(TVPillButtonStyle())
+                                .disabled(index == 0)
+
+                                Button {
+                                    Task {
+                                        await appViewModel.moveSource(
+                                            key: source.key,
+                                            step: 1,
+                                            withinSubsetKeys: subsetKeys
+                                        )
+                                    }
+                                } label: {
+                                    Label("下移", systemImage: "chevron.down")
+                                }
+                                .buttonStyle(TVPillButtonStyle())
+                                .disabled(index == sources.count - 1)
+                            }
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 16)
+                            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .focusSection()
+                        }
+                    }
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .padding(.bottom, 60)
+                }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+        }
+    }
+}

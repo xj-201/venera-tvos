@@ -18,6 +18,7 @@ struct DiscoverView: View {
     @Bindable var viewModel: DiscoverViewModel
 
     @State private var navPath: [DiscoverRoute] = []
+    @State private var isSourceOrderPresented = false
     @FocusState private var focusedSourceKey: String?
 
     var body: some View {
@@ -110,6 +111,13 @@ struct DiscoverView: View {
                     viewModel.clearCategorySelection()
                 }
             }
+            .sheet(isPresented: $isSourceOrderPresented) {
+                SourceOrderSheet(
+                    appViewModel: appViewModel,
+                    title: "发现页漫画源排序",
+                    sources: viewModel.availableSources
+                )
+            }
         }
     }
 
@@ -156,6 +164,13 @@ struct DiscoverView: View {
                 }
 
                 Button {
+                    isSourceOrderPresented = true
+                } label: {
+                    Label("排序", systemImage: "arrow.up.arrow.down")
+                }
+                .buttonStyle(TVPillButtonStyle())
+
+                Button {
                     Task {
                         await viewModel.loadCurrentExplorePage(refresh: true)
                     }
@@ -168,7 +183,8 @@ struct DiscoverView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 18) {
-                    ForEach(viewModel.availableSources) { source in
+                    let subsetKeys = viewModel.availableSources.map(\.key)
+                    ForEach(Array(viewModel.availableSources.enumerated()), id: \.element.key) { index, source in
                         Button(source.name) {
                             Task {
                                 await viewModel.selectSource(source.key)
@@ -176,6 +192,24 @@ struct DiscoverView: View {
                         }
                         .buttonStyle(TVPillButtonStyle(isSelected: viewModel.selectedSourceKey == source.key))
                         .focused($focusedSourceKey, equals: source.key)
+                        .contextMenu {
+                            if index > 0 {
+                                Button("置顶") {
+                                    Task { await appViewModel.moveSourceToFirst(key: source.key) }
+                                }
+                                Button("前移一位") {
+                                    Task { await appViewModel.moveSource(key: source.key, step: -1, withinSubsetKeys: subsetKeys) }
+                                }
+                            }
+                            if index < viewModel.availableSources.count - 1 {
+                                Button("后移一位") {
+                                    Task { await appViewModel.moveSource(key: source.key, step: 1, withinSubsetKeys: subsetKeys) }
+                                }
+                            }
+                            Button("打开源排序管理") {
+                                isSourceOrderPresented = true
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)

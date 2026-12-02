@@ -7,9 +7,9 @@ enum BookshelfDetailRoute: Hashable {
     case tagDrilldown(TagDrilldownRoute)
 }
 
-/// Tab 3: Per-source account bookshelf (`NavigationSplitView`).
+/// Tab 3: Per-source account bookshelf.
 /// Strictly displays each comic source's own account-bound remote favorites (single-folder or multi-folder),
-/// with NO cross-source local bookshelf.
+/// with NO cross-source local bookshelf. Press Play/Pause on the remote to open/close the source drawer.
 struct SourceBookshelfView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: BookshelfViewModel
@@ -17,6 +17,9 @@ struct SourceBookshelfView: View {
     @State private var detailNavPath: [BookshelfDetailRoute] = []
     @State private var isAddFolderSheetPresented = false
     @State private var newFolderName = ""
+    @State private var isSourceSidebarPresented = false
+    @State private var isSourceOrderPresented = false
+    @FocusState private var focusedSidebarSourceKey: String?
 
     var body: some View {
         Group {
@@ -33,10 +36,7 @@ struct SourceBookshelfView: View {
                     .toolbar(.hidden, for: .navigationBar)
                 }
             } else {
-                NavigationSplitView {
-                    sidebarContent
-                        .toolbar(.hidden, for: .navigationBar)
-                } detail: {
+                ZStack(alignment: .leading) {
                     NavigationStack(path: $detailNavPath) {
                         detailPane
                             .navigationDestination(for: BookshelfDetailRoute.self) { route in
@@ -79,67 +79,174 @@ struct SourceBookshelfView: View {
                                 }
                             }
                     }
+                    .disabled(isSourceSidebarPresented)
+
+                    if isSourceSidebarPresented {
+                        sourceDrawerOverlay
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                            .zIndex(10)
+                            .onExitCommand {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    isSourceSidebarPresented = false
+                                }
+                            }
+                    }
+                }
+                .onPlayPauseCommand {
+                    guard detailNavPath.isEmpty, !viewModel.favoriteSources.isEmpty else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isSourceSidebarPresented.toggle()
+                    }
+                }
+                .onChange(of: isSourceSidebarPresented) { _, presented in
+                    if presented {
+                        let target = viewModel.selectedSourceKey ?? viewModel.favoriteSources.first?.key
+                        Task { @MainActor in
+                            await Task.yield()
+                            focusedSidebarSourceKey = target
+                        }
+                    } else {
+                        focusedSidebarSourceKey = nil
+                    }
                 }
             }
         }
         .sheet(isPresented: $isAddFolderSheetPresented) {
             createFolderSheet
         }
+        .sheet(isPresented: $isSourceOrderPresented) {
+            SourceOrderSheet(
+                appViewModel: appViewModel,
+                title: "书架页漫画源排序",
+                sources: viewModel.favoriteSources
+            )
+        }
     }
 
-    // MARK: - Sidebar (Favorite-Capable Sources)
+    // MARK: - Play/Pause Slide-Over Source Drawer
 
-    private var sidebarContent: some View {
-        List {
-            ForEach(viewModel.favoriteSources) { source in
-                let isSelected = viewModel.selectedSourceKey == source.key
-                let isLogged = viewModel.isSourceLoggedIn(source.key)
-                let multiFolder = source.favorites?.multiFolder == true
+    private var sourceDrawerOverlay: some View {
+        ZStack(alignment: .leading) {
+            Color.black.opacity(0.55)
+                .ignoresSafeArea()
 
-                Button {
-                    detailNavPath.removeAll()
-                    Task {
-                        await viewModel.selectSource(source.key)
-                    }
-                } label: {
-                    HStack(spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(source.name)
-                                .font(.headline)
-                            Text(multiFolder ? "多文件夹书架" : "单书架")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 12) {
+                    Text("书架漫画源")
+                        .font(.title3.weight(.bold))
+
+                    Spacer()
+
+                    if viewModel.favoriteSources.count > 1 {
+                        Button {
+                            isSourceOrderPresented = true
+                        } label: {
+                            Label("源排序", systemImage: "arrow.up.arrow.down")
+                                .font(.callout.weight(.medium))
                         }
-
-                        Spacer()
-
-                        loginStatusBadge(source: source, isLogged: isLogged)
+                        .buttonStyle(TVPillButtonStyle())
                     }
-                    .padding(.vertical, 8)
                 }
-                .listRowBackground(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isSelected ? Color.accentColor.opacity(0.28) : Color.clear)
-                )
+                .padding(.horizontal, 8)
+
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(viewModel.favoriteSources) { source in
+                            let isSelected = viewModel.selectedSourceKey == source.key
+                            let isLogged = viewModel.isSourceLoggedIn(source.key)
+
+                            Button {
+                                detailNavPath.removeAll()
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    isSourceSidebarPresented = false
+                                }
+                                Task {
+                                    await viewModel.selectSource(source.key)
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Text(source.name)
+                                        .font(.headline)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+
+                                    Spacer(minLength: 8)
+
+                                    loginStatusBadge(source: source, isLogged: isLogged)
+                                }
+                                .padding(.horizontal, 18)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 68)
+                            }
+                            .buttonStyle(BookshelfDrawerRowButtonStyle(isSelected: isSelected))
+                            .focused($focusedSidebarSourceKey, equals: source.key)
+                            .contextMenu {
+                                Button("置顶漫画源") {
+                                    Task { await appViewModel.moveSourceToFirst(key: source.key) }
+                                }
+                                Button("上移一位") {
+                                    Task {
+                                        await appViewModel.moveSource(
+                                            key: source.key,
+                                            step: -1,
+                                            withinSubsetKeys: viewModel.favoriteSources.map(\.key)
+                                        )
+                                    }
+                                }
+                                Button("下移一位") {
+                                    Task {
+                                        await appViewModel.moveSource(
+                                            key: source.key,
+                                            step: 1,
+                                            withinSubsetKeys: viewModel.favoriteSources.map(\.key)
+                                        )
+                                    }
+                                }
+                                Button("打开源排序管理") {
+                                    isSourceOrderPresented = true
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+
+                Text("按 Play/Pause 键关闭 · 选择漫画源后自动关闭")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
             }
+            .padding(24)
+            .frame(width: 460)
+            .frame(maxHeight: .infinity)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .trailing) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.14))
+                    .frame(width: 1)
+            }
+            .focusSection()
+            .ignoresSafeArea(edges: .vertical)
         }
     }
 
     @ViewBuilder
     private func loginStatusBadge(source: ComicSourceDescriptor, isLogged: Bool) -> some View {
-        if source.account == nil {
-            Label("免登录", systemImage: "checkmark.seal.fill")
-                .font(.caption)
-                .foregroundStyle(.teal)
-        } else if isLogged {
-            Label("已登录", systemImage: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.green)
-        } else {
-            Label("未登录", systemImage: "person.crop.circle")
-                .font(.caption)
-                .foregroundStyle(.orange)
+        Group {
+            if source.account == nil {
+                Label("免登录", systemImage: "checkmark.seal.fill")
+                    .foregroundStyle(.teal)
+            } else if isLogged {
+                Label("已登录", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            } else {
+                Label("未登录", systemImage: "person.crop.circle")
+                    .foregroundStyle(.orange)
+            }
         }
+        .font(.caption.weight(.medium))
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     // MARK: - Detail Pane
@@ -178,7 +285,7 @@ struct SourceBookshelfView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(source.name)
                     .font(.title2.weight(.bold))
-                Text(authSummaryText(for: source))
+                Text("\(authSummaryText(for: source)) · 按 Play/Pause 切换漫画源")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -512,5 +619,34 @@ struct SourceBookshelfView: View {
             }
             .padding(60)
         }
+    }
+}
+
+private struct BookshelfDrawerRowButtonStyle: ButtonStyle {
+    let isSelected: Bool
+    @Environment(\.isFocused) private var isFocused
+
+    func makeBody(configuration: Configuration) -> some View {
+        let scale: CGFloat = configuration.isPressed ? 0.97 : (isFocused ? 1.03 : 1.0)
+        configuration.label
+            .foregroundStyle(isFocused ? Color.black : Color.white)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(
+                        isFocused
+                            ? Color.white
+                            : (isSelected ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.08))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        isSelected && !isFocused ? Color.accentColor.opacity(0.75) : Color.clear,
+                        lineWidth: 2
+                    )
+            )
+            .scaleEffect(scale)
+            .animation(.easeOut(duration: 0.14), value: isFocused)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }

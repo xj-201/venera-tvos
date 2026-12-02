@@ -55,6 +55,7 @@ struct RootTabView: View {
                 .tag(AppTab.settings)
             }
             .environment(readerPresenter)
+            .environment(appViewModel.metadataEnricher)
 
             if let toast = appViewModel.toastMessage {
                 ToastBannerView(message: toast)

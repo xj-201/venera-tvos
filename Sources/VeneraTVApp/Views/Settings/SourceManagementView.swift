@@ -10,6 +10,7 @@ struct SourceManagementView: View {
 
     @State private var importURLString = ""
     @State private var pendingDeleteSource: ComicSourceDescriptor?
+    @State private var isSourceOrderPresented = false
 
     var body: some View {
         ScrollView {
@@ -41,6 +42,13 @@ struct SourceManagementView: View {
             .padding(.horizontal, TVLayout.horizontalPadding)
         }
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $isSourceOrderPresented) {
+            SourceOrderSheet(
+                appViewModel: appViewModel,
+                title: "漫画源排序管理",
+                sources: viewModel.sources
+            )
+        }
         .alert(
             "确认删除漫画源？",
             isPresented: Binding(
@@ -109,6 +117,15 @@ struct SourceManagementView: View {
                 }
                 .buttonStyle(TVPillButtonStyle())
                 .disabled(viewModel.isReloadingSources)
+
+                if viewModel.sources.count > 1 {
+                    Button {
+                        isSourceOrderPresented = true
+                    } label: {
+                        Label("源排序", systemImage: "arrow.up.arrow.down")
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+                }
             }
         }
         .padding(24)
@@ -229,6 +246,20 @@ struct SourceManagementView: View {
                         .padding(.vertical, 18)
                     }
                     .buttonStyle(TVSurfaceCardButtonStyle())
+                    .contextMenu {
+                        Button("置顶漫画源") {
+                            Task { await appViewModel.moveSourceToFirst(key: source.key) }
+                        }
+                        Button("上移一位") {
+                            Task { await appViewModel.moveSource(key: source.key, step: -1) }
+                        }
+                        Button("下移一位") {
+                            Task { await appViewModel.moveSource(key: source.key, step: 1) }
+                        }
+                        Button("打开源排序管理") {
+                            isSourceOrderPresented = true
+                        }
+                    }
 
                     Button(source.isEnabled ? "停用" : "启用") {
                         Task {

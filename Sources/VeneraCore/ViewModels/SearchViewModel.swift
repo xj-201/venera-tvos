@@ -83,6 +83,11 @@ public final class SearchViewModel {
                 selectedSourceKeys = validKeys
             }
         }
+
+        if !groups.isEmpty {
+            let rank = Dictionary(uniqueKeysWithValues: searchableSources.enumerated().map { ($0.element.key, $0.offset) })
+            groups.sort { (rank[$0.sourceKey] ?? .max) < (rank[$1.sourceKey] ?? .max) }
+        }
     }
 
     public func isSourceSelected(_ sourceKey: String) -> Bool {

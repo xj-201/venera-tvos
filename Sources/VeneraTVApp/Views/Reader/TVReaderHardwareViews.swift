@@ -505,6 +505,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     private var slots: [WebtoonSlotView] = []
     private var slotHeightConstraints: [NSLayoutConstraint] = []
     private var knownAspectRatios: [Int: Double] = [:]
+    private var measuredAspectRatioIndices: Set<Int> = []
     private var activeImageTasks: [Int: Task<Void, Never>] = [:]
     private var loadedImageIndices: Set<Int> = []
     private var lastJumpToken: UUID?
@@ -639,6 +640,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         stopMomentum()
         cancelAllImageTasks()
         loadedImageIndices.removeAll()
+        measuredAspectRatioIndices.removeAll()
         knownAspectRatios = initialRatios
         currentChapterId = chapterId
         self.pageCount = pageCount
@@ -655,7 +657,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         for index in 0..<pageCount {
             let slot = WebtoonSlotView(pageNumber: index + 1)
             let aspect = knownAspectRatios[index] ?? 0.72
-            let height = max(240, floor(targetWidth / CGFloat(aspect)))
+            let height = max(1, round(targetWidth / CGFloat(aspect)))
             let heightConstraint = slot.heightAnchor.constraint(equalToConstant: height)
             heightConstraint.isActive = true
 
@@ -678,8 +680,8 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         let targetWidth = currentColumnWidth
         for index in slots.indices {
             let aspect = knownAspectRatios[index] ?? 0.72
-            let expectedHeight = max(240, floor(targetWidth / CGFloat(aspect)))
-            if abs(slotHeightConstraints[index].constant - expectedHeight) > 1.0 {
+            let expectedHeight = max(1, round(targetWidth / CGFloat(aspect)))
+            if abs(slotHeightConstraints[index].constant - expectedHeight) > 0.5 {
                 slotHeightConstraints[index].constant = expectedHeight
             }
         }
@@ -748,9 +750,11 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
             let ratio = result.aspectRatio
             let previousAspect = self.knownAspectRatios[index] ?? 0.72
-            if ratio > 0, abs(previousAspect - ratio) > 0.015 {
+            let needsMeasure = !self.measuredAspectRatioIndices.contains(index)
+            if ratio > 0, (needsMeasure || abs(previousAspect - ratio) > 0.0005) {
+                self.measuredAspectRatioIndices.insert(index)
                 let oldHeight = self.slotHeightConstraints[index].constant
-                let newHeight = max(180, floor(self.currentColumnWidth / CGFloat(ratio)))
+                let newHeight = max(1, round(self.currentColumnWidth / CGFloat(ratio)))
                 self.knownAspectRatios[index] = ratio
                 self.slotHeightConstraints[index].constant = newHeight
                 self.onPageAspectRatio?(index, ratio)
@@ -954,7 +958,7 @@ private final class WebtoonSlotView: UIView {
 
     init(pageNumber: Int) {
         super.init(frame: .zero)
-        backgroundColor = UIColor.white.withAlphaComponent(0.03)
+        backgroundColor = .black
 
         imageView.translatesAutoresizingMaskIntoConstraints = false
         imageView.contentMode = .scaleAspectFit

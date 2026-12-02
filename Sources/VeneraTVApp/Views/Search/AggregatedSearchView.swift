@@ -183,6 +183,7 @@ struct AggregatedSearchContentView: View {
 
     @FocusState private var isSearchFieldFocused: Bool
     @State private var onlyShowExactTagMatches = false
+    @State private var isSourceOrderPresented = false
 
     var body: some View {
         ScrollView {
@@ -220,6 +221,13 @@ struct AggregatedSearchContentView: View {
                 resultsSection
             }
             .padding(.vertical, TVLayout.verticalPadding)
+        }
+        .sheet(isPresented: $isSourceOrderPresented) {
+            SourceOrderSheet(
+                appViewModel: appViewModel,
+                title: "搜索页漫画源排序",
+                sources: viewModel.searchableSources
+            )
         }
     }
 
@@ -291,7 +299,14 @@ struct AggregatedSearchContentView: View {
                 }
                 .buttonStyle(TVPillButtonStyle())
 
-                Text("点击漫画源可勾选 / 取消（至少保留 1 个）")
+                Button {
+                    isSourceOrderPresented = true
+                } label: {
+                    Label("源排序", systemImage: "arrow.up.arrow.down")
+                }
+                .buttonStyle(TVPillButtonStyle())
+
+                Text("点击漫画源可勾选 / 取消（长按可调序）")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -302,7 +317,8 @@ struct AggregatedSearchContentView: View {
 
             // Dedicated `.focusSection()` on the chip grid so tvOS focus always enters the source buttons cleanly.
             SearchFilterChipFlowLayout(horizontalSpacing: 16, verticalSpacing: 14) {
-                ForEach(viewModel.searchableSources) { source in
+                let subsetKeys = viewModel.searchableSources.map(\.key)
+                ForEach(Array(viewModel.searchableSources.enumerated()), id: \.element.key) { index, source in
                     let selected = viewModel.isSourceSelected(source.key)
                     Button {
                         if selected && viewModel.selectedSourceKeys.count <= 1 {
@@ -317,6 +333,24 @@ struct AggregatedSearchContentView: View {
                         }
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .indigo))
+                    .contextMenu {
+                        if index > 0 {
+                            Button("置顶") {
+                                Task { await appViewModel.moveSourceToFirst(key: source.key) }
+                            }
+                            Button("前移一位") {
+                                Task { await appViewModel.moveSource(key: source.key, step: -1, withinSubsetKeys: subsetKeys) }
+                            }
+                        }
+                        if index < viewModel.searchableSources.count - 1 {
+                            Button("后移一位") {
+                                Task { await appViewModel.moveSource(key: source.key, step: 1, withinSubsetKeys: subsetKeys) }
+                            }
+                        }
+                        Button("打开源排序管理") {
+                            isSourceOrderPresented = true
+                        }
+                    }
                 }
             }
             .padding(.horizontal, TVLayout.horizontalPadding)

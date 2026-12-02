@@ -11,6 +11,11 @@ struct ComicCardView<MenuContent: View>: View {
     @ViewBuilder var menuContent: () -> MenuContent
 
     @Environment(\.isFocused) private var isFocused
+    @Environment(ComicMetadataEnricher.self) private var metadataEnricher: ComicMetadataEnricher?
+
+    private var displayComic: Comic {
+        metadataEnricher?.comic(for: comic) ?? comic
+    }
 
     private var posterHeight: CGFloat {
         width * 1.24
@@ -19,7 +24,7 @@ struct ComicCardView<MenuContent: View>: View {
     private var displayedTags: [String] {
         var seen: Set<String> = []
         var result: [String] = []
-        for raw in comic.tags {
+        for raw in displayComic.tags {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let lower = trimmed.lowercased()
@@ -37,16 +42,16 @@ struct ComicCardView<MenuContent: View>: View {
             VStack(alignment: .leading, spacing: 12) {
                 ZStack(alignment: .topTrailing) {
                     AsyncCachedImage(
-                        url: comic.cover,
-                        sourceKey: comic.sourceKey,
-                        comicId: comic.id,
+                        url: displayComic.cover,
+                        sourceKey: displayComic.sourceKey,
+                        comicId: displayComic.id,
                         imageCache: imageCache,
                         maxPixelSize: 640
                     )
                     .frame(width: width, height: posterHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                    if let stars = comic.stars, stars > 0 {
+                    if let stars = displayComic.stars, stars > 0 {
                         HStack(spacing: 4) {
                             Image(systemName: "star.fill")
                                 .font(.caption2)
@@ -61,7 +66,7 @@ struct ComicCardView<MenuContent: View>: View {
                         .padding(10)
                     }
 
-                    if (badgeText?.isEmpty == false) || comic.preferredEngagementMetric != nil {
+                    if (badgeText?.isEmpty == false) || displayComic.preferredEngagementMetric != nil {
                         VStack {
                             Spacer()
                             HStack(spacing: 8) {
@@ -75,7 +80,7 @@ struct ComicCardView<MenuContent: View>: View {
                                         .background(.black.opacity(0.78), in: Capsule())
                                 }
 
-                                if let metric = comic.preferredEngagementMetric {
+                                if let metric = displayComic.preferredEngagementMetric {
                                     HStack(spacing: 4) {
                                         Image(systemName: metric.isLikes ? "heart.fill" : "bookmark.fill")
                                             .font(.caption2.weight(.semibold))
@@ -104,19 +109,19 @@ struct ComicCardView<MenuContent: View>: View {
                 )
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(comic.title)
+                    Text(displayComic.title)
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
 
-                    if let subtitle = comic.subtitle, !subtitle.isEmpty {
+                    if let subtitle = displayComic.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                    } else if !comic.description.isEmpty {
-                        Text(comic.description)
+                    } else if !displayComic.description.isEmpty {
+                        Text(displayComic.description)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -146,6 +151,9 @@ struct ComicCardView<MenuContent: View>: View {
         .buttonStyle(TVPosterCardButtonStyle())
         .contextMenu {
             menuContent()
+        }
+        .task(id: comic.uniqueID) {
+            await metadataEnricher?.enrichIfNeeded(comic)
         }
     }
 }

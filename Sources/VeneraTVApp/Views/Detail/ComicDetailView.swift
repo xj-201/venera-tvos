@@ -16,6 +16,7 @@ struct ComicDetailView: View {
     @State private var isFolderPickerPresented = false
     @State private var isRatingSheetPresented = false
     @State private var isDescriptionSheetPresented = false
+    @FocusState private var isPrimaryReadButtonFocused: Bool
 
     init(
         appViewModel: AppViewModel,
@@ -56,6 +57,20 @@ struct ComicDetailView: View {
                 await viewModel.load()
             } else {
                 await viewModel.refreshHistory()
+            }
+            if let details = viewModel.details {
+                appViewModel.metadataEnricher.recordLoadedDetails(details)
+                focusPrimaryReadButton()
+            }
+        }
+        .onAppear {
+            if viewModel.details != nil {
+                focusPrimaryReadButton()
+            }
+        }
+        .onChange(of: viewModel.details != nil) { _, hasDetails in
+            if hasDetails {
+                focusPrimaryReadButton()
             }
         }
         .sheet(isPresented: $isCommentsPresented) {
@@ -217,6 +232,7 @@ struct ComicDetailView: View {
                 Label(primaryReadButtonTitle, systemImage: "book.fill")
             }
             .buttonStyle(TVPillButtonStyle(isSelected: true))
+            .focused($isPrimaryReadButtonFocused)
             .disabled(viewModel.details == nil)
 
             if viewModel.supportsFavorites {
@@ -274,6 +290,12 @@ struct ComicDetailView: View {
             return "继续阅读 · \(history.progressDescription)"
         }
         return "开始阅读"
+    }
+
+    private func focusPrimaryReadButton() {
+        DispatchQueue.main.async {
+            isPrimaryReadButtonFocused = true
+        }
     }
 
     // MARK: - Description & Tags
