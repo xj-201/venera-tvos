@@ -10,6 +10,7 @@ import Observation
 @Observable
 public final class BookshelfViewModel {
     private let sourceManager: ComicSourceManager
+    private let favoriteStatusStore: FavoriteStatusStore?
 
     // MARK: - Sources & Selection
 
@@ -73,8 +74,12 @@ public final class BookshelfViewModel {
 
     // MARK: - Initialization
 
-    public init(sourceManager: ComicSourceManager) {
+    public init(
+        sourceManager: ComicSourceManager,
+        favoriteStatusStore: FavoriteStatusStore? = nil
+    ) {
         self.sourceManager = sourceManager
+        self.favoriteStatusStore = favoriteStatusStore
     }
 
     // MARK: - Source Management
@@ -218,6 +223,7 @@ public final class BookshelfViewModel {
         } catch {
             authErrorMessage = error.localizedDescription
         }
+        favoriteStatusStore?.clearSource(source.key)
         refreshAuthStates()
         clearContentState()
     }
@@ -340,10 +346,18 @@ public final class BookshelfViewModel {
                     folderId: folderID
                 )
             }
-            comics = result.comics
+            let deduped = Self.deduplicateComics(result.comics)
+            comics = deduped
             maxPage = result.maxPage
             nextToken = result.nextToken
             currentPage = 1
+            if let favoriteStatusStore {
+                if !favConfig.multiFolder && result.nextToken == nil && (result.maxPage ?? 1) <= 1 {
+                    favoriteStatusStore.replaceSourceFavorites(deduped, sourceKey: source.key)
+                } else {
+                    favoriteStatusStore.recordFavoritedComics(deduped)
+                }
+            }
             refreshAuthStates()
         } catch {
             contentErrorMessage = error.localizedDescription
@@ -376,7 +390,8 @@ public final class BookshelfViewModel {
                     folderId: folderID
                 )
             }
-            comics.append(contentsOf: result.comics)
+            comics = Self.deduplicateComics(result.comics, existing: comics)
+            favoriteStatusStore?.recordFavoritedComics(result.comics)
             maxPage = result.maxPage ?? maxPage
             nextToken = result.nextToken
             currentPage = nextPage
@@ -415,6 +430,7 @@ public final class BookshelfViewModel {
                 favoriteId: comic.favoriteId
             )
             comics.removeAll { $0.id == comic.id && $0.sourceKey == comic.sourceKey }
+            favoriteStatusStore?.setFavorited(false, comic: comic)
             return true
         } catch {
             contentErrorMessage = error.localizedDescription
@@ -441,6 +457,7 @@ public final class BookshelfViewModel {
                 isAdding: true,
                 favoriteId: nil
             )
+            favoriteStatusStore?.setFavorited(true, comicId: comicId, sourceKey: source.key)
             await loadComicsForCurrentSelection(refresh: true)
             return true
         } catch {
@@ -512,5 +529,14 @@ public final class BookshelfViewModel {
         maxPage = nil
         nextToken = nil
         contentErrorMessage = nil
+    }
+
+    private static func deduplicateComics(_ incoming: [Comic], existing: [Comic] = []) -> [Comic] {
+        var seenIDs = Set(existing.map(\.uniqueID))
+        var result = existing
+        for comic in incoming where seenIDs.insert(comic.uniqueID).inserted {
+            result.append(comic)
+        }
+        return result
     }
 }

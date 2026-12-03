@@ -10,6 +10,7 @@ import Observation
 public final class ComicDetailViewModel {
     private let sourceManager: ComicSourceManager
     private let historyStore: HistoryStore
+    private let favoriteStatusStore: FavoriteStatusStore?
 
     public let comicId: String
     public let sourceKey: String
@@ -86,13 +87,15 @@ public final class ComicDetailViewModel {
         sourceKey: String,
         initialComic: Comic? = nil,
         sourceManager: ComicSourceManager,
-        historyStore: HistoryStore
+        historyStore: HistoryStore,
+        favoriteStatusStore: FavoriteStatusStore? = nil
     ) {
         self.comicId = comicId
         self.sourceKey = sourceKey
         self.initialComic = initialComic
         self.sourceManager = sourceManager
         self.historyStore = historyStore
+        self.favoriteStatusStore = favoriteStatusStore
     }
 
     // MARK: - Loading
@@ -126,7 +129,12 @@ public final class ComicDetailViewModel {
             }
 
             if isMultiFolderFavorites && isLoggedInToSource {
+                if loadedDetails.isFavorite == true {
+                    favoriteStatusStore?.setFavorited(true, comicId: comicId, sourceKey: sourceKey)
+                }
                 await refreshFavoriteFoldersQuietly()
+            } else if let knownFavorite = loadedDetails.isFavorite {
+                favoriteStatusStore?.setFavorited(knownFavorite, comicId: comicId, sourceKey: sourceKey)
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -157,6 +165,7 @@ public final class ComicDetailViewModel {
             availableFolders = result.folders
             favoritedFolderIDs = Set(result.favoritedFolderIDs)
             isFavorite = !favoritedFolderIDs.isEmpty
+            favoriteStatusStore?.setFavorited(isFavorite, comicId: comicId, sourceKey: sourceKey)
         } catch {
             actionMessage = error.localizedDescription
         }
@@ -195,6 +204,7 @@ public final class ComicDetailViewModel {
                     favoritedFolderIDs.remove(folderId)
                 }
                 isFavorite = !favoritedFolderIDs.isEmpty
+                favoriteStatusStore?.setFavorited(isFavorite, comicId: comicId, sourceKey: sourceKey)
                 actionMessage = isAdding ? "已添加到收藏夹" : "已从收藏夹移除"
             } catch {
                 actionMessage = error.localizedDescription
@@ -210,6 +220,7 @@ public final class ComicDetailViewModel {
                     favoriteId: nil
                 )
                 isFavorite = isAdding
+                favoriteStatusStore?.setFavorited(isAdding, comicId: comicId, sourceKey: sourceKey)
                 actionMessage = isAdding ? "已收藏" : "已取消收藏"
             } catch {
                 actionMessage = error.localizedDescription
@@ -318,6 +329,9 @@ public final class ComicDetailViewModel {
         favoritedFolderIDs = Set(result.favoritedFolderIDs)
         if !result.favoritedFolderIDs.isEmpty {
             isFavorite = true
+            favoriteStatusStore?.setFavorited(true, comicId: comicId, sourceKey: sourceKey)
+        } else if details?.isFavorite != true {
+            favoriteStatusStore?.setFavorited(false, comicId: comicId, sourceKey: sourceKey)
         }
     }
 }

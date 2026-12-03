@@ -9,6 +9,9 @@ enum SettingsRoute: Hashable {
 
 private enum SettingsFocusRow: Hashable {
     case sourcesAndCompanion
+    case listColumns
+    case listFieldsGrid
+    case listReset
     case readingMode
     case scrollDirection
     case webtoonStep
@@ -44,6 +47,7 @@ struct SettingsView: View {
                     }
 
                     sourcesAndCompanionSection
+                    listDisplaySection
                     readingDefaultsSection
                     cacheManagementSection
                     aboutSection
@@ -55,6 +59,7 @@ struct SettingsView: View {
             .tvRowFocusNavigation(
                 focus: $focusedItem,
                 orderedRows: SettingsFocusRow.allCases,
+                isMultiRowGrid: { $0 == .listFieldsGrid },
                 preferredItem: preferredFocusItem(for:)
             )
             .navigationDestination(for: SettingsRoute.self) { route in
@@ -148,6 +153,103 @@ struct SettingsView: View {
             }
             .tvFullWidthFocusSection()
         }
+    }
+
+    private var listDisplaySection: some View {
+        let columnOptions = Array(ComicListDisplayPreferences.allowedColumnsRange)
+        let fieldColumns = Array(repeating: GridItem(.flexible(), spacing: 18, alignment: .top), count: 3)
+
+        return VStack(alignment: .leading, spacing: 18) {
+            Text("列表与卡片展示")
+                .font(.title3.weight(.bold))
+
+            VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("每行显示漫画数量（当前：\(viewModel.listColumnsPerRow) 本）")
+                        .font(.headline)
+
+                    HStack(spacing: 14) {
+                        ForEach(Array(columnOptions.enumerated()), id: \.element) { idx, cols in
+                            let item = SettingsFocusID(row: .listColumns, index: idx, id: "\(cols)")
+                            Button("\(cols) 本 / 行") {
+                                viewModel.setListColumnsPerRow(cols)
+                            }
+                            .buttonStyle(TVPillButtonStyle(isSelected: viewModel.listColumnsPerRow == cols))
+                            .focused($focusedItem, equals: item)
+                        }
+                    }
+                }
+                .tvFullWidthFocusSection()
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("卡片标题下方展示字段（最多选择 \(ComicListDisplayPreferences.maxSelectedFields) 项，已选 \(viewModel.listDisplayFields.count)/\(ComicListDisplayPreferences.maxSelectedFields)）")
+                            .font(.headline)
+                        Spacer()
+                    }
+
+                    LazyVGrid(columns: fieldColumns, spacing: 18) {
+                        let fields = Array(ComicListDisplayField.allCases.enumerated())
+                        ForEach(fields, id: \.element.id) { idx, field in
+                            listDisplayFieldCard(idx: idx, field: field)
+                        }
+                    }
+                }
+                .tvFullWidthFocusSection()
+
+                HStack {
+                    Button {
+                        viewModel.resetListDisplayDefaults()
+                    } label: {
+                        Label("恢复默认列表展示（5 本 / 行 · 副标题 + 标签）", systemImage: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+                    .focused($focusedItem, equals: SettingsFocusID(row: .listReset, index: 0, id: "list-reset"))
+
+                    Spacer()
+                }
+                .tvFullWidthFocusSection()
+            }
+            .padding(28)
+            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+        }
+    }
+
+    private func listDisplayFieldCard(idx: Int, field: ComicListDisplayField) -> some View {
+        let selectedIndex = viewModel.listDisplayFields.firstIndex(of: field)
+        let isSelected = selectedIndex != nil
+        let focusItem = SettingsFocusID(row: .listFieldsGrid, index: idx, id: field.rawValue)
+
+        return Button {
+            let changed = viewModel.toggleListDisplayField(field)
+            if !changed {
+                appViewModel.showToast("最多只能选择 \(ComicListDisplayPreferences.maxSelectedFields) 个卡片展示字段")
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(field.displayName)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    if let order = selectedIndex {
+                        Label("#\(order + 1)", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+
+                Text(field.summaryDescription)
+                    .font(.caption2)
+                    .opacity(0.8)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(TVSurfaceCardButtonStyle(isSelected: isSelected))
+        .focused($focusedItem, equals: focusItem)
     }
 
     private var readingDefaultsSection: some View {
@@ -363,6 +465,21 @@ struct SettingsView: View {
         switch row {
         case .sourcesAndCompanion:
             return SettingsFocusID(row: .sourcesAndCompanion, index: 0, id: "sources")
+        case .listColumns:
+            let columnOptions = Array(ComicListDisplayPreferences.allowedColumnsRange)
+            if let idx = columnOptions.firstIndex(of: viewModel.listColumnsPerRow) {
+                return SettingsFocusID(row: .listColumns, index: idx, id: "\(columnOptions[idx])")
+            }
+            return SettingsFocusID(row: .listColumns, index: 0, id: "\(columnOptions[0])")
+        case .listFieldsGrid:
+            let fields = ComicListDisplayField.allCases
+            if let selected = viewModel.listDisplayFields.first,
+               let idx = fields.firstIndex(of: selected) {
+                return SettingsFocusID(row: .listFieldsGrid, index: idx, id: selected.rawValue)
+            }
+            return SettingsFocusID(row: .listFieldsGrid, index: 0, id: fields[0].rawValue)
+        case .listReset:
+            return SettingsFocusID(row: .listReset, index: 0, id: "list-reset")
         case .readingMode:
             let modes = ReadingMode.allCases
             if let idx = modes.firstIndex(of: viewModel.defaultReadingMode) {

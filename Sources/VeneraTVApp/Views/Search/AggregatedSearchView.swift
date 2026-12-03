@@ -283,9 +283,29 @@ struct AggregatedSearchContentView: View {
         }
     }
 
+    private var isJMSourceSelected: Bool {
+        guard tagFilterKeyword == nil,
+              let jmSource = appViewModel.enabledJMComicSource() else {
+            return false
+        }
+        return viewModel.isSourceSelected(jmSource.key)
+    }
+
+    private var searchInputPrompt: String {
+        isJMSourceSelected
+            ? "输入漫画名、作者、标签或禁漫数字 ID（如 80507）"
+            : "输入漫画名、作者或标签"
+    }
+
+    private var searchEmptyMessage: String {
+        isJMSourceSelected
+            ? "输入关键词后将并发检索已勾选的漫画源；输入纯数字（如 80507）且已启用禁漫天堂时将直接打开对应漫画详情页。"
+            : "输入关键词后将并发检索已勾选的漫画源。"
+    }
+
     private var searchInputSection: some View {
         HStack(spacing: 20) {
-            TextField("输入漫画名、作者、标签或禁漫数字 ID（如 97186）", text: $viewModel.keyword)
+            TextField(searchInputPrompt, text: $viewModel.keyword)
                 .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 0, id: "input"))
                 .autocorrectionDisabled(true)
                 .submitLabel(.search)
@@ -318,7 +338,7 @@ struct AggregatedSearchContentView: View {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // If the user enters a pure numeric ID (e.g. 97186) and an enabled JM source exists,
+        // If the user enters a pure numeric ID (e.g. 80507) and an enabled JM source exists,
         // open the matching JM comic detail page directly instead of doing a keyword search.
         if tagFilterKeyword == nil,
            AppViewModel.isPureNumericComicID(trimmed),
@@ -467,7 +487,7 @@ struct AggregatedSearchContentView: View {
             TVEmptyStateView(
                 systemImage: "magnifyingglass",
                 title: "跨源聚合搜索",
-                message: "输入关键词后将并发检索已勾选的漫画源；输入纯数字（如 97186）且已启用禁漫天堂时将直接打开对应漫画详情页。"
+                message: searchEmptyMessage
             )
             .padding(.top, 24)
         } else {
@@ -546,18 +566,19 @@ struct AggregatedSearchContentView: View {
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 36) {
-                                ForEach(Array(visibleComics.enumerated()), id: \.element.id) { cIdx, comic in
-                                    let cardItem = SearchContentFocusID(row: .groupShelf(groupIndex), index: cIdx, id: comic.uniqueID)
+                            LazyHStack(alignment: .top, spacing: TVLayout.gridSpacing(forColumns: appViewModel.listColumnsPerRow)) {
+                                ForEach(TVLayout.indexedComics(visibleComics)) { entry in
+                                    let cardItem = SearchContentFocusID(row: .groupShelf(groupIndex), index: entry.index, id: entry.id)
                                     ComicCardView(
-                                        comic: comic,
+                                        comic: entry.comic,
                                         imageCache: appViewModel.imageCache,
+                                        showFavoriteBadge: true,
                                         onSelect: {
-                                            onSelectComic(comic)
+                                            onSelectComic(entry.comic)
                                         }
                                     ) {
                                         Button("查看详情") {
-                                            onSelectComic(comic)
+                                            onSelectComic(entry.comic)
                                         }
                                         Button("在「\(group.sourceName)」中查看更多") {
                                             onOpenDrilldown(group.sourceKey)

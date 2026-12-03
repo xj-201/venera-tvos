@@ -444,8 +444,14 @@ struct SourceBookshelfView: View {
             )
             .padding(.vertical, 40)
         } else {
-            LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                ForEach(Array(viewModel.comics.enumerated()), id: \.element.id) { idx, comic in
+            let cols = appViewModel.listColumnsPerRow
+            let indexed = TVLayout.indexedComics(viewModel.comics)
+            LazyVGrid(
+                columns: TVLayout.posterGridColumns(forColumns: cols),
+                spacing: TVLayout.gridSpacing(forColumns: cols)
+            ) {
+                ForEach(indexed) { entry in
+                    let comic = entry.comic
                     ComicCardView(
                         comic: comic,
                         imageCache: appViewModel.imageCache,
@@ -462,9 +468,9 @@ struct SourceBookshelfView: View {
                             }
                         }
                     }
-                    .focused($focusedItem, equals: BookshelfFocusID(row: .comicsGrid, index: idx, id: comic.uniqueID))
+                    .focused($focusedItem, equals: BookshelfFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
                     .onAppear {
-                        if comic.id == viewModel.comics.last?.id, viewModel.hasMoreComics {
+                        if entry.index == indexed.count - 1, viewModel.hasMoreComics {
                             Task { await viewModel.loadMoreComics() }
                         }
                     }

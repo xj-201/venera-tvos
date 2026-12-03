@@ -465,14 +465,19 @@ struct OnlineReaderView: View {
         .tvFullWidthFocusSection()
     }
 
+    private func hudRowLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: 168, alignment: .leading)
+    }
+
     private var bottomHUD: some View {
-        let hudLabelWidth: CGFloat = 112
         return VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 16) {
-                Text("跳转进度：")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(width: hudLabelWidth, alignment: .leading)
+                hudRowLabel("跳转进度：")
 
                 Button {
                     Task { await viewModel.previousChapter() }
@@ -515,10 +520,7 @@ struct OnlineReaderView: View {
             .tvFullWidthFocusSection()
 
             HStack(spacing: 16) {
-                Text("阅读模式：")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(width: hudLabelWidth, alignment: .leading)
+                hudRowLabel("阅读模式：")
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
@@ -539,10 +541,7 @@ struct OnlineReaderView: View {
             .tvFullWidthFocusSection()
 
             HStack(spacing: 16) {
-                Text("滚动方向：")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(width: hudLabelWidth, alignment: .leading)
+                hudRowLabel("滚动方向：")
 
                 ForEach(Array(ScrollDirectionMode.allCases.enumerated()), id: \.element) { idx, direction in
                     Button(direction.displayName) {
@@ -572,10 +571,7 @@ struct OnlineReaderView: View {
 
             if viewModel.readingMode == .webtoon {
                 HStack(spacing: 16) {
-                    Text("条漫宽度：")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(width: hudLabelWidth, alignment: .leading)
+                    hudRowLabel("条漫宽度：")
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {

@@ -394,7 +394,7 @@ public final class AggregatedSearchService: Sendable {
 
         if let searchPage {
             for comic in searchPage.comics {
-                if Self.comic(comic, matchesKeywordOrTag: keyword) && seenIDs.insert(comic.id).inserted {
+                if seenIDs.insert(comic.id).inserted {
                     merged.append(comic)
                 }
             }

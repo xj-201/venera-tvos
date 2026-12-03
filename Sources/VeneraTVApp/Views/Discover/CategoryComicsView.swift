@@ -54,17 +54,23 @@ struct CategoryComicsView: View {
     }
 
     private var comicsGridSection: some View {
-        Group {
-            LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                ForEach(Array(viewModel.categoryComics.enumerated()), id: \.element.id) { idx, comic in
+        let cols = appViewModel.listColumnsPerRow
+        let indexed = TVLayout.indexedComics(viewModel.categoryComics)
+        return Group {
+            LazyVGrid(
+                columns: TVLayout.posterGridColumns(forColumns: cols),
+                spacing: TVLayout.gridSpacing(forColumns: cols)
+            ) {
+                ForEach(indexed) { entry in
                     ComicCardView(
-                        comic: comic,
+                        comic: entry.comic,
                         imageCache: appViewModel.imageCache,
-                        onSelect: { onSelectComic(comic) }
+                        showFavoriteBadge: true,
+                        onSelect: { onSelectComic(entry.comic) }
                     )
-                    .focused($focusedItem, equals: CategoryComicsFocusID(row: .comicsGrid, index: idx, id: comic.uniqueID))
+                    .focused($focusedItem, equals: CategoryComicsFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
                     .onAppear {
-                        if comic.id == viewModel.categoryComics.last?.id,
+                        if entry.index == indexed.count - 1,
                            viewModel.hasMoreCategoryPages {
                             Task { await viewModel.loadMoreCategoryComics() }
                         }
@@ -270,18 +276,24 @@ struct RankingComicsView: View {
     }
 
     private var rankingGridSection: some View {
-        Group {
-            LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                ForEach(Array(viewModel.rankingComics.enumerated()), id: \.element.uniqueID) { idx, comic in
+        let cols = appViewModel.listColumnsPerRow
+        let indexed = TVLayout.indexedComics(viewModel.rankingComics)
+        return Group {
+            LazyVGrid(
+                columns: TVLayout.posterGridColumns(forColumns: cols),
+                spacing: TVLayout.gridSpacing(forColumns: cols)
+            ) {
+                ForEach(indexed) { entry in
                     ComicCardView(
-                        comic: comic,
+                        comic: entry.comic,
                         imageCache: appViewModel.imageCache,
-                        badgeText: "#\(idx + 1)",
-                        onSelect: { onSelectComic(comic) }
+                        badgeText: "#\(entry.index + 1)",
+                        showFavoriteBadge: true,
+                        onSelect: { onSelectComic(entry.comic) }
                     )
-                    .focused($focusedItem, equals: RankingComicsFocusID(row: .comicsGrid, index: idx, id: comic.uniqueID))
+                    .focused($focusedItem, equals: RankingComicsFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
                     .onAppear {
-                        if idx == viewModel.rankingComics.count - 1, viewModel.hasMoreRankingPages {
+                        if entry.index == indexed.count - 1, viewModel.hasMoreRankingPages {
                             Task { await viewModel.loadMoreRankings() }
                         }
                     }

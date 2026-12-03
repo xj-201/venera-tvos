@@ -59,6 +59,7 @@ public final class AppViewModel {
     public let searchService: AggregatedSearchService
     public let lanServer: LANCompanionServer
     public let metadataEnricher: ComicMetadataEnricher
+    public let favoriteStatusStore: FavoriteStatusStore
 
     // MARK: - Tab ViewModels
 
@@ -99,7 +100,8 @@ public final class AppViewModel {
         historyStorageURL: URL? = nil,
         imageCacheDirectory: URL? = nil,
         httpCookieStorage: HTTPCookieStorage? = .shared,
-        userDefaultsSuiteName: String? = nil
+        userDefaultsSuiteName: String? = nil,
+        favoriteStatusStorageURL: URL? = nil
     ) {
         let cookieStore = CookieStore(
             storageURL: cookieStorageURL,
@@ -133,6 +135,10 @@ public final class AppViewModel {
             networkClient: networkClient
         )
 
+        let resolvedFavoriteStatusURL = favoriteStatusStorageURL
+            ?? historyStorageURL?.deletingLastPathComponent().appendingPathComponent("favorite_status.json", isDirectory: false)
+        let favoriteStatusStore = FavoriteStatusStore(storageURL: resolvedFavoriteStatusURL)
+
         self.cookieStore = cookieStore
         self.networkClient = networkClient
         self.sourceManager = sourceManager
@@ -141,6 +147,7 @@ public final class AppViewModel {
         self.searchService = searchService
         self.lanServer = lanServer
         self.metadataEnricher = ComicMetadataEnricher(sourceManager: sourceManager)
+        self.favoriteStatusStore = favoriteStatusStore
         self.userDefaultsSuiteName = userDefaultsSuiteName
         self.jsUIDelegateBridge = uiBridge
 
@@ -150,7 +157,10 @@ public final class AppViewModel {
             sourceManager: sourceManager,
             userDefaultsSuiteName: userDefaultsSuiteName
         )
-        self.bookshelfViewModel = BookshelfViewModel(sourceManager: sourceManager)
+        self.bookshelfViewModel = BookshelfViewModel(
+            sourceManager: sourceManager,
+            favoriteStatusStore: favoriteStatusStore
+        )
         self.historyViewModel = HistoryViewModel(
             historyStore: historyStore,
             sourceManager: sourceManager
@@ -173,7 +183,8 @@ public final class AppViewModel {
         sourceManager: ComicSourceManager,
         imageCache: ImageCacheService,
         historyStore: HistoryStore,
-        userDefaultsSuiteName: String? = nil
+        userDefaultsSuiteName: String? = nil,
+        favoriteStatusStore: FavoriteStatusStore? = nil
     ) {
         self.cookieStore = cookieStore
         self.networkClient = networkClient
@@ -186,7 +197,9 @@ public final class AppViewModel {
             cookieStore: cookieStore,
             networkClient: networkClient
         )
+        let resolvedFavoriteStatusStore = favoriteStatusStore ?? FavoriteStatusStore(persistToDisk: false)
         self.metadataEnricher = ComicMetadataEnricher(sourceManager: sourceManager)
+        self.favoriteStatusStore = resolvedFavoriteStatusStore
         self.userDefaultsSuiteName = userDefaultsSuiteName
         self.jsUIDelegateBridge = AppJSUIDelegateBridge()
 
@@ -196,7 +209,10 @@ public final class AppViewModel {
             sourceManager: sourceManager,
             userDefaultsSuiteName: userDefaultsSuiteName
         )
-        self.bookshelfViewModel = BookshelfViewModel(sourceManager: sourceManager)
+        self.bookshelfViewModel = BookshelfViewModel(
+            sourceManager: sourceManager,
+            favoriteStatusStore: resolvedFavoriteStatusStore
+        )
         self.historyViewModel = HistoryViewModel(
             historyStore: historyStore,
             sourceManager: sourceManager
@@ -432,6 +448,26 @@ public final class AppViewModel {
         return trimmed.allSatisfy { $0.isASCII && $0.isNumber }
     }
 
+    public func isComicFavorited(_ comic: Comic) -> Bool {
+        favoriteStatusStore.isFavorited(comic)
+    }
+
+    public func isComicFavorited(comicId: String, sourceKey: String) -> Bool {
+        favoriteStatusStore.isFavorited(comicId: comicId, sourceKey: sourceKey)
+    }
+
+    public var listColumnsPerRow: Int {
+        settingsViewModel.listColumnsPerRow
+    }
+
+    public var listDisplayFields: [ComicListDisplayField] {
+        settingsViewModel.listDisplayFields
+    }
+
+    public func sourceDisplayName(for sourceKey: String) -> String? {
+        allSources.first(where: { $0.key == sourceKey })?.name
+    }
+
     public func makeComicDetailViewModel(
         comicId: String,
         sourceKey: String,
@@ -442,7 +478,8 @@ public final class AppViewModel {
             sourceKey: sourceKey,
             initialComic: initialComic,
             sourceManager: sourceManager,
-            historyStore: historyStore
+            historyStore: historyStore,
+            favoriteStatusStore: favoriteStatusStore
         )
     }
 

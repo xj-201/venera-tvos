@@ -43,6 +43,11 @@ public final class SettingsViewModel {
     public var webtoonWidthRatio: Double
     public var isJogWheelEnabled: Bool
 
+    // MARK: - List Display Preferences
+
+    public var listColumnsPerRow: Int
+    public var listDisplayFields: [ComicListDisplayField]
+
     public var formattedCacheUsage: String {
         ByteCountFormatter.string(fromByteCount: cacheUsageBytes, countStyle: .file)
     }
@@ -94,6 +99,18 @@ public final class SettingsViewModel {
             self.isJogWheelEnabled = defaults.bool(forKey: ReaderPreferenceKeys.jogWheelEnabled)
         } else {
             self.isJogWheelEnabled = true
+        }
+
+        let storedColumns = defaults.integer(forKey: ComicListDisplayPreferences.columnsPerRowKey)
+        self.listColumnsPerRow = storedColumns > 0
+            ? ComicListDisplayPreferences.clampedColumnsPerRow(storedColumns)
+            : ComicListDisplayPreferences.defaultColumnsPerRow
+
+        if let fieldsData = defaults.data(forKey: ComicListDisplayPreferences.displayFieldsKey),
+           let decodedFields = try? JSONDecoder().decode([ComicListDisplayField].self, from: fieldsData) {
+            self.listDisplayFields = ComicListDisplayPreferences.sanitizedDisplayFields(decodedFields)
+        } else {
+            self.listDisplayFields = ComicListDisplayPreferences.defaultDisplayFields
         }
     }
 
@@ -371,6 +388,48 @@ public final class SettingsViewModel {
     public func setJogWheelEnabled(_ enabled: Bool) {
         isJogWheelEnabled = enabled
         defaults.set(enabled, forKey: ReaderPreferenceKeys.jogWheelEnabled)
+    }
+
+    // MARK: - List Display Preferences
+
+    public var canSelectMoreListDisplayFields: Bool {
+        listDisplayFields.count < ComicListDisplayPreferences.maxSelectedFields
+    }
+
+    public func setListColumnsPerRow(_ columns: Int) {
+        let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
+        listColumnsPerRow = clamped
+        defaults.set(clamped, forKey: ComicListDisplayPreferences.columnsPerRowKey)
+    }
+
+    public func setListDisplayFields(_ fields: [ComicListDisplayField]) {
+        let sanitized = ComicListDisplayPreferences.sanitizedDisplayFields(fields)
+        listDisplayFields = sanitized
+        if let data = try? JSONEncoder().encode(sanitized) {
+            defaults.set(data, forKey: ComicListDisplayPreferences.displayFieldsKey)
+        }
+    }
+
+    @discardableResult
+    public func toggleListDisplayField(_ field: ComicListDisplayField) -> Bool {
+        if let index = listDisplayFields.firstIndex(of: field) {
+            var updated = listDisplayFields
+            updated.remove(at: index)
+            setListDisplayFields(updated)
+            return true
+        }
+        guard listDisplayFields.count < ComicListDisplayPreferences.maxSelectedFields else {
+            return false
+        }
+        var updated = listDisplayFields
+        updated.append(field)
+        setListDisplayFields(updated)
+        return true
+    }
+
+    public func resetListDisplayDefaults() {
+        setListColumnsPerRow(ComicListDisplayPreferences.defaultColumnsPerRow)
+        setListDisplayFields(ComicListDisplayPreferences.defaultDisplayFields)
     }
 
     // MARK: - LAN QR Companion Server

@@ -12,8 +12,8 @@ enum DiscoverRoute: Hashable {
 }
 
 private enum DiscoverFocusRow: Hashable {
-    case headerActions
     case sources
+    case headerActions
     case exploreSubpages
     case emptyCategoryAction
     case partHeader(Int)
@@ -135,10 +135,10 @@ struct DiscoverView: View {
     private var discoverContent: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 36) {
-                headerActionsRow
                 sourcesChipsRow
+                headerActionsRow
 
-                if !viewModel.explorePages.isEmpty {
+                if viewModel.explorePages.count > 1 {
                     exploreSubpageBar
                 }
 
@@ -163,12 +163,6 @@ struct DiscoverView: View {
 
     private var headerActionsRow: some View {
         HStack(spacing: 16) {
-            Text("漫画源")
-                .font(.headline)
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
             if viewModel.selectedSource?.supportsCategory == true {
                 Button {
                     navPath.append(.categories)
@@ -198,6 +192,8 @@ struct DiscoverView: View {
             }
             .buttonStyle(TVPillButtonStyle())
             .focused($focusedItem, equals: DiscoverFocusID(row: .headerActions, index: 2, id: "refresh"))
+
+            Spacer()
         }
         .padding(.horizontal, TVLayout.horizontalPadding)
         .tvFullWidthFocusSection()
@@ -376,10 +372,14 @@ struct DiscoverView: View {
                 case .part(let part):
                     explorePartShelf(part, partIndex: idx)
                 case .comics(let comics):
-                    LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                        ForEach(Array(comics.enumerated()), id: \.element.id) { cIdx, comic in
-                            discoverComicCard(comic)
-                                .focused($focusedItem, equals: DiscoverFocusID(row: .mixedGrid(idx), index: cIdx, id: comic.uniqueID))
+                    let cols = appViewModel.listColumnsPerRow
+                    LazyVGrid(
+                        columns: TVLayout.posterGridColumns(forColumns: cols),
+                        spacing: TVLayout.gridSpacing(forColumns: cols)
+                    ) {
+                        ForEach(TVLayout.indexedComics(comics)) { entry in
+                            discoverComicCard(entry.comic)
+                                .focused($focusedItem, equals: DiscoverFocusID(row: .mixedGrid(idx), index: entry.index, id: entry.id))
                         }
                     }
                     .padding(.horizontal, TVLayout.horizontalPadding)
@@ -418,10 +418,10 @@ struct DiscoverView: View {
 
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 36) {
-                        ForEach(Array(part.comics.enumerated()), id: \.element.id) { cIdx, comic in
-                            let cardItem = DiscoverFocusID(row: .partShelf(partIndex), index: cIdx, id: comic.uniqueID)
-                            discoverComicCard(comic)
+                    LazyHStack(alignment: .top, spacing: TVLayout.gridSpacing(forColumns: appViewModel.listColumnsPerRow)) {
+                        ForEach(TVLayout.indexedComics(part.comics)) { entry in
+                            let cardItem = DiscoverFocusID(row: .partShelf(partIndex), index: entry.index, id: entry.id)
+                            discoverComicCard(entry.comic)
                                 .focused($focusedItem, equals: cardItem)
                                 .id(cardItem)
                         }
@@ -450,12 +450,17 @@ struct DiscoverView: View {
                     message: "当前页面没有返回可展示的漫画条目。"
                 )
             } else {
-                LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                    ForEach(Array(comics.enumerated()), id: \.element.id) { cIdx, comic in
-                        discoverComicCard(comic)
-                            .focused($focusedItem, equals: DiscoverFocusID(row: .exploreGrid, index: cIdx, id: comic.uniqueID))
+                let cols = appViewModel.listColumnsPerRow
+                let indexed = TVLayout.indexedComics(comics)
+                LazyVGrid(
+                    columns: TVLayout.posterGridColumns(forColumns: cols),
+                    spacing: TVLayout.gridSpacing(forColumns: cols)
+                ) {
+                    ForEach(indexed) { entry in
+                        discoverComicCard(entry.comic)
+                            .focused($focusedItem, equals: DiscoverFocusID(row: .exploreGrid, index: entry.index, id: entry.id))
                             .onAppear {
-                                if comic.id == comics.last?.id, viewModel.hasMoreExplorePages {
+                                if entry.index == indexed.count - 1, viewModel.hasMoreExplorePages {
                                     Task { await viewModel.loadMoreExplore() }
                                 }
                             }
@@ -496,6 +501,7 @@ struct DiscoverView: View {
         ComicCardView(
             comic: comic,
             imageCache: appViewModel.imageCache,
+            showFavoriteBadge: true,
             onSelect: {
                 navPath.append(.comic(ComicRoute(comic: comic)))
             }
@@ -516,8 +522,8 @@ struct DiscoverView: View {
     // MARK: - Row Focus Order
 
     private var orderedFocusRows: [DiscoverFocusRow] {
-        var rows: [DiscoverFocusRow] = [.headerActions, .sources]
-        if !viewModel.explorePages.isEmpty {
+        var rows: [DiscoverFocusRow] = [.sources, .headerActions]
+        if viewModel.explorePages.count > 1 {
             rows.append(.exploreSubpages)
         }
 
@@ -589,7 +595,7 @@ struct DiscoverView: View {
             return DiscoverFocusID(row: .sources, index: 0, id: viewModel.availableSources[0].key)
 
         case .exploreSubpages:
-            guard !viewModel.explorePages.isEmpty else { return nil }
+            guard viewModel.explorePages.count > 1 else { return nil }
             let idx = viewModel.explorePages.indices.contains(viewModel.selectedExploreIndex)
                 ? viewModel.selectedExploreIndex
                 : 0

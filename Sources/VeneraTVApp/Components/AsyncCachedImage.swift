@@ -24,29 +24,30 @@ struct AsyncCachedImage: View {
     }
 
     var body: some View {
-        ZStack {
-            Color.white.opacity(0.08)
-
-            #if canImport(CoreGraphics)
-            if let cgImage {
-                Image(decorative: cgImage, scale: 1.0)
-                    .resizable()
-                    .aspectRatio(contentMode: contentMode)
-            } else if didFail {
+        Rectangle()
+            .fill(Color.white.opacity(0.08))
+            .overlay {
+                #if canImport(CoreGraphics)
+                if let cgImage {
+                    Image(decorative: cgImage, scale: 1.0)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                } else if didFail {
+                    fallbackView
+                } else if isLoading {
+                    ProgressView()
+                        .scaleEffect(0.85)
+                } else {
+                    fallbackView
+                }
+                #else
                 fallbackView
-            } else if isLoading {
-                ProgressView()
-                    .scaleEffect(0.85)
-            } else {
-                fallbackView
+                #endif
             }
-            #else
-            fallbackView
-            #endif
-        }
-        .task(id: taskIdentity) {
-            await loadImage()
-        }
+            .clipped()
+            .task(id: taskIdentity) {
+                await loadImage()
+            }
     }
 
     private var fallbackView: some View {

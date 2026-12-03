@@ -57,17 +57,23 @@ struct SourceSearchResultView: View {
     }
 
     private var comicsGridSection: some View {
-        Group {
-            LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                ForEach(Array(viewModel.drilldownComics.enumerated()), id: \.element.id) { idx, comic in
+        let cols = appViewModel.listColumnsPerRow
+        let indexed = TVLayout.indexedComics(viewModel.drilldownComics)
+        return Group {
+            LazyVGrid(
+                columns: TVLayout.posterGridColumns(forColumns: cols),
+                spacing: TVLayout.gridSpacing(forColumns: cols)
+            ) {
+                ForEach(indexed) { entry in
                     ComicCardView(
-                        comic: comic,
+                        comic: entry.comic,
                         imageCache: appViewModel.imageCache,
-                        onSelect: { onSelectComic(comic) }
+                        showFavoriteBadge: true,
+                        onSelect: { onSelectComic(entry.comic) }
                     )
-                    .focused($focusedItem, equals: SourceSearchFocusID(row: .comicsGrid, index: idx, id: comic.uniqueID))
+                    .focused($focusedItem, equals: SourceSearchFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
                     .onAppear {
-                        if comic.id == viewModel.drilldownComics.last?.id,
+                        if entry.index == indexed.count - 1,
                            viewModel.hasMoreDrilldown {
                             Task { await viewModel.loadMoreDrilldown() }
                         }

@@ -6,25 +6,66 @@ struct ComicCardView<MenuContent: View>: View {
     let comic: Comic
     let imageCache: ImageCacheService
     var badgeText: String? = nil
-    var width: CGFloat = TVLayout.defaultCardWidth
+    var showFavoriteBadge: Bool = false
+    var isFavorited: Bool? = nil
+    var width: CGFloat? = nil
     var onSelect: () -> Void
     @ViewBuilder var menuContent: () -> MenuContent
 
     @Environment(\.isFocused) private var isFocused
     @Environment(ComicMetadataEnricher.self) private var metadataEnricher: ComicMetadataEnricher?
+    @Environment(SettingsViewModel.self) private var settingsViewModel: SettingsViewModel?
+    @Environment(FavoriteStatusStore.self) private var favoriteStatusStore: FavoriteStatusStore?
+    @Environment(AppViewModel.self) private var appViewModel: AppViewModel?
 
     private var displayComic: Comic {
         metadataEnricher?.comic(for: comic) ?? comic
     }
 
+    private var resolvedWidth: CGFloat {
+        if let width {
+            return width
+        }
+        let columns = settingsViewModel?.listColumnsPerRow ?? ComicListDisplayPreferences.defaultColumnsPerRow
+        return TVLayout.cardWidth(forColumns: columns)
+    }
+
     private var posterHeight: CGFloat {
-        width * 1.24
+        (resolvedWidth / 0.72).rounded()
+    }
+
+    private var requestedDisplayFields: [ComicListDisplayField] {
+        let fields = settingsViewModel?.listDisplayFields ?? ComicListDisplayPreferences.defaultDisplayFields
+        return Array(fields.prefix(ComicListDisplayPreferences.maxSelectedFields))
+    }
+
+    private var resolvedIsFavorited: Bool {
+        guard showFavoriteBadge else { return false }
+        if let isFavorited {
+            return isFavorited
+        }
+        if let favoriteStatusStore {
+            return favoriteStatusStore.isFavorited(comic)
+        }
+        return appViewModel?.isComicFavorited(comic) ?? false
+    }
+
+    private var enrichTaskIdentity: String {
+        let fieldKeys = requestedDisplayFields.map(\.rawValue).joined(separator: ",")
+        return "\(comic.uniqueID)|\(fieldKeys)"
     }
 
     private var displayedTags: [String] {
+        let rawTags: [String]
+        if !displayComic.tags.isEmpty {
+            rawTags = displayComic.tags
+        } else {
+            rawTags = metadataEnricher?.detailMetadata(for: comic)?.extraTags ?? []
+        }
+
         var seen: Set<String> = []
         var result: [String] = []
-        for raw in displayComic.tags {
+        for raw in rawTags {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let lower = trimmed.lowercased()
@@ -40,66 +81,74 @@ struct ComicCardView<MenuContent: View>: View {
     var body: some View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 12) {
-                ZStack(alignment: .topTrailing) {
-                    AsyncCachedImage(
-                        url: displayComic.cover,
-                        sourceKey: displayComic.sourceKey,
-                        comicId: displayComic.id,
-                        imageCache: imageCache,
-                        maxPixelSize: 640
-                    )
-                    .frame(width: width, height: posterHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                    if let stars = displayComic.stars, stars > 0 {
-                        HStack(spacing: 4) {
-                            Image(systemName: "star.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.yellow)
-                            Text(String(format: "%.1f", stars))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.black.opacity(0.75), in: Capsule())
-                        .padding(10)
-                    }
-
-                    if (badgeText?.isEmpty == false) || displayComic.preferredEngagementMetric != nil {
-                        VStack {
-                            Spacer()
-                            HStack(spacing: 8) {
-                                if let badgeText, !badgeText.isEmpty {
-                                    Text(badgeText)
+                AsyncCachedImage(
+                    url: displayComic.cover,
+                    sourceKey: displayComic.sourceKey,
+                    comicId: displayComic.id,
+                    imageCache: imageCache,
+                    maxPixelSize: 640
+                )
+                .frame(width: resolvedWidth, height: posterHeight)
+                .clipped()
+                .overlay(alignment: .topTrailing) {
+                    if (displayComic.stars ?? 0) > 0 || resolvedIsFavorited {
+                        HStack(spacing: 6) {
+                            if let stars = displayComic.stars, stars > 0 {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "star.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.yellow)
+                                    Text(String(format: "%.1f", stars))
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(.white)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(.black.opacity(0.78), in: Capsule())
                                 }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(.black.opacity(0.75), in: Capsule())
+                            }
 
-                                if let metric = displayComic.preferredEngagementMetric {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: metric.isLikes ? "heart.fill" : "bookmark.fill")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(metric.isLikes ? .pink : .orange)
-                                        Text(Comic.formatCompactCount(metric.count))
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.white)
-                                    }
+                            if resolvedIsFavorited {
+                                Image(systemName: "bell.fill")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.yellow)
+                                    .padding(7)
+                                    .background(.black.opacity(0.78), in: Circle())
+                            }
+                        }
+                        .padding(10)
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if (badgeText?.isEmpty == false) || displayComic.preferredEngagementMetric != nil {
+                        HStack(spacing: 8) {
+                            if let badgeText, !badgeText.isEmpty {
+                                Text(badgeText)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(.black.opacity(0.78), in: Capsule())
-                                }
-
-                                Spacer(minLength: 0)
                             }
-                            .padding(10)
+
+                            if let metric = displayComic.preferredEngagementMetric {
+                                HStack(spacing: 4) {
+                                    Image(systemName: metric.isLikes ? "heart.fill" : "bookmark.fill")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(metric.isLikes ? .pink : .orange)
+                                    Text(Comic.formatCompactCount(metric.count))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(.black.opacity(0.78), in: Capsule())
+                            }
                         }
+                        .padding(10)
                     }
                 }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(
@@ -115,45 +164,90 @@ struct ComicCardView<MenuContent: View>: View {
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
 
-                    if let subtitle = displayComic.subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else if !displayComic.description.isEmpty {
-                        Text(displayComic.description)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    ForEach(requestedDisplayFields, id: \.self) { field in
+                        displayFieldView(for: field)
                     }
 
-                    if !displayedTags.isEmpty {
-                        ComicCardTagFlowLayout(horizontalSpacing: 6, verticalSpacing: 6, maxRows: 3) {
-                            ForEach(displayedTags, id: \.self) { tag in
-                                Text(tag)
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.88))
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        .white.opacity(0.12),
-                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    )
-                            }
-                        }
-                        .padding(.top, 2)
-                    }
+                    Spacer(minLength: 0)
                 }
-                .frame(width: width, alignment: .leading)
+                .frame(width: resolvedWidth, alignment: .leading)
             }
+            .frame(width: resolvedWidth, maxHeight: .infinity, alignment: .topLeading)
         }
         .buttonStyle(TVPosterCardButtonStyle())
         .contextMenu {
             menuContent()
         }
-        .task(id: comic.uniqueID) {
-            await metadataEnricher?.enrichIfNeeded(comic)
+        .task(id: enrichTaskIdentity) {
+            await metadataEnricher?.enrichIfNeeded(comic, requestedFields: requestedDisplayFields)
+        }
+    }
+
+    @ViewBuilder
+    private func displayFieldView(for field: ComicListDisplayField) -> some View {
+        switch field {
+        case .tags:
+            if !displayedTags.isEmpty {
+                ComicCardTagFlowLayout(horizontalSpacing: 6, verticalSpacing: 6, maxRows: 2) {
+                    ForEach(displayedTags, id: \.self) { tag in
+                        Text(tag)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.88))
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                .white.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                    }
+                }
+                .padding(.top, 2)
+            }
+        default:
+            if let line = resolvedMetadataLine(for: field), !line.isEmpty {
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(fieldColor(for: field))
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func resolvedMetadataLine(for field: ComicListDisplayField) -> String? {
+        let sourceName = appViewModel?.sourceDisplayName(for: comic.sourceKey)
+        if let line = metadataEnricher?.displayLine(for: field, comic: comic, sourceName: sourceName),
+           !line.isEmpty {
+            return line
+        }
+
+        switch field {
+        case .subtitle:
+            if let subtitle = displayComic.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !subtitle.isEmpty {
+                return subtitle
+            }
+            let desc = displayComic.description.trimmingCharacters(in: .whitespacesAndNewlines)
+            return desc.isEmpty ? nil : desc
+        case .sourceName:
+            return sourceName ?? displayComic.sourceKey
+        case .engagementCount:
+            guard let metric = displayComic.preferredEngagementMetric else { return nil }
+            let label = metric.isLikes ? "点赞" : "收藏"
+            return "\(label) \(Comic.formatCompactCount(metric.count))"
+        default:
+            return nil
+        }
+    }
+
+    private func fieldColor(for field: ComicListDisplayField) -> Color {
+        switch field {
+        case .sourceName:
+            return .teal
+        case .engagementCount:
+            return .pink.opacity(0.9)
+        default:
+            return .secondary
         }
     }
 }
@@ -240,12 +334,16 @@ extension ComicCardView where MenuContent == EmptyView {
         comic: Comic,
         imageCache: ImageCacheService,
         badgeText: String? = nil,
-        width: CGFloat = TVLayout.defaultCardWidth,
+        showFavoriteBadge: Bool = false,
+        isFavorited: Bool? = nil,
+        width: CGFloat? = nil,
         onSelect: @escaping () -> Void
     ) {
         self.comic = comic
         self.imageCache = imageCache
         self.badgeText = badgeText
+        self.showFavoriteBadge = showFavoriteBadge
+        self.isFavorited = isFavorited
         self.width = width
         self.onSelect = onSelect
         self.menuContent = { EmptyView() }

@@ -55,6 +55,9 @@ struct RootTabView: View {
                 .tag(AppTab.settings)
             }
             .environment(readerPresenter)
+            .environment(appViewModel)
+            .environment(appViewModel.settingsViewModel)
+            .environment(appViewModel.favoriteStatusStore)
             .environment(appViewModel.metadataEnricher)
 
             if let toast = appViewModel.toastMessage {

@@ -128,7 +128,11 @@ struct HistoryView: View {
                 .padding(.horizontal, TVLayout.horizontalPadding)
                 .tvFullWidthFocusSection()
 
-                LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
+                let cols = appViewModel.listColumnsPerRow
+                LazyVGrid(
+                    columns: TVLayout.posterGridColumns(forColumns: cols),
+                    spacing: TVLayout.gridSpacing(forColumns: cols)
+                ) {
                     ForEach(Array(viewModel.items.enumerated()), id: \.element.id) { idx, item in
                         ComicCardView(
                             comic: item.toComic(),

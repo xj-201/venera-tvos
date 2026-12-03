@@ -197,11 +197,11 @@ struct ComicDetailView: View {
 
                 actionButtonsBar
                     .padding(.top, 8)
-                    .tvFullWidthFocusSection()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, TVLayout.horizontalPadding)
+        .tvFullWidthFocusSection()
     }
 
     private var metadataGrid: some View {
@@ -588,13 +588,14 @@ struct ComicDetailView: View {
 
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 36) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { rIdx, rec in
-                            let cardItem = ComicDetailFocusID(row: .recommendShelf, index: rIdx, id: rec.uniqueID)
+                    LazyHStack(alignment: .top, spacing: TVLayout.gridSpacing(forColumns: appViewModel.listColumnsPerRow)) {
+                        ForEach(TVLayout.indexedComics(items)) { entry in
+                            let cardItem = ComicDetailFocusID(row: .recommendShelf, index: entry.index, id: entry.id)
                             ComicCardView(
-                                comic: rec,
+                                comic: entry.comic,
                                 imageCache: appViewModel.imageCache,
-                                onSelect: { onSelectComic(rec) }
+                                showFavoriteBadge: true,
+                                onSelect: { onSelectComic(entry.comic) }
                             )
                             .focused($focusedItem, equals: cardItem)
                             .id(cardItem)

@@ -7,15 +7,67 @@ enum TVLayout {
     static let verticalPadding: CGFloat = 36
     static let cardSpacing: CGFloat = 36
     static let shelfSpacing: CGFloat = 36
-    static let defaultCardWidth: CGFloat = 340
+    static let defaultCardWidth: CGFloat = 332
+    static let usableContentWidth: CGFloat = 1920 - (horizontalPadding * 2)
 
-    static let posterGridColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 340, maximum: 410), spacing: 36, alignment: .top)
-    ]
+    static func gridSpacing(forColumns columns: Int) -> CGFloat {
+        let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
+        switch clamped {
+        case ...3:
+            return 40
+        case 4:
+            return 36
+        case 5:
+            return 32
+        case 6:
+            return 28
+        default:
+            return 24
+        }
+    }
+
+    static func cardWidth(forColumns columns: Int) -> CGFloat {
+        let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
+        let spacing = gridSpacing(forColumns: clamped)
+        let totalSpacing = CGFloat(clamped - 1) * spacing
+        return floor((usableContentWidth - totalSpacing) / CGFloat(clamped))
+    }
+
+    static func posterGridColumns(forColumns columns: Int) -> [GridItem] {
+        let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
+        let spacing = gridSpacing(forColumns: clamped)
+        let width = cardWidth(forColumns: clamped)
+        return Array(
+            repeating: GridItem(.fixed(width), spacing: spacing, alignment: .top),
+            count: clamped
+        )
+    }
+
+    static let posterGridColumns: [GridItem] = posterGridColumns(
+        forColumns: ComicListDisplayPreferences.defaultColumnsPerRow
+    )
 
     static let chapterGridColumns: [GridItem] = [
         GridItem(.adaptive(minimum: 240, maximum: 320), spacing: 24, alignment: .top)
     ]
+
+    static func indexedComics(_ comics: [Comic]) -> [TVIndexedComic] {
+        var counts: [String: Int] = [:]
+        return comics.enumerated().map { idx, comic in
+            let seen = counts[comic.uniqueID, default: 0]
+            counts[comic.uniqueID] = seen + 1
+            let rowID = seen == 0 ? comic.uniqueID : "\(comic.uniqueID)#dup\(seen)"
+            return TVIndexedComic(index: idx, comic: comic, id: rowID)
+        }
+    }
+}
+
+/// Collision-safe identifiable wrapper for comic grids and horizontal shelves so duplicate
+/// source entries cannot trigger SwiftUI `LazyVGrid` slot skipping or cell recycling glitches.
+struct TVIndexedComic: Identifiable, Hashable, Sendable {
+    let index: Int
+    let comic: Comic
+    let id: String
 }
 
 /// Identifies a focusable item inside a multi-row tvOS screen so Up/Down row transitions

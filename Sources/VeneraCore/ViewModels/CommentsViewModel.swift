@@ -81,7 +81,7 @@ public final class CommentsViewModel {
 
         do {
             let result = try await fetchCommentsPage(1)
-            comments = result.comments
+            comments = Self.deduplicateComments(result.comments)
             maxPage = result.maxPage
             if maxPage == nil && result.comments.isEmpty {
                 maxPage = 1
@@ -100,7 +100,7 @@ public final class CommentsViewModel {
         let nextPage = currentPage + 1
         do {
             let result = try await fetchCommentsPage(nextPage)
-            comments.append(contentsOf: result.comments)
+            comments = Self.deduplicateComments(result.comments, existing: comments)
             currentPage = nextPage
             if let fetchedMax = result.maxPage {
                 maxPage = fetchedMax
@@ -224,5 +224,14 @@ public final class CommentsViewModel {
             page: page,
             replyTo: replyToComment?.commentID
         )
+    }
+
+    private static func deduplicateComments(_ incoming: [Comment], existing: [Comment] = []) -> [Comment] {
+        var seenIDs = Set(existing.map(\.id))
+        var result = existing
+        for comment in incoming where seenIDs.insert(comment.id).inserted {
+            result.append(comment)
+        }
+        return result
     }
 }
