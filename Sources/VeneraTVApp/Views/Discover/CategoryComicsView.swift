@@ -78,7 +78,7 @@ struct CategoryComicsView: View {
                 }
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
-            .tvFullWidthFocusSection()
+            .tvFullWidthFocusSection(alignment: .center)
 
             if viewModel.hasMoreCategoryPages {
                 HStack {
@@ -300,7 +300,7 @@ struct RankingComicsView: View {
                 }
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
-            .tvFullWidthFocusSection()
+            .tvFullWidthFocusSection(alignment: .center)
 
             if viewModel.hasMoreRankingPages {
                 HStack {

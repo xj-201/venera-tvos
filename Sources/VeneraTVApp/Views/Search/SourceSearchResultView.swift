@@ -81,7 +81,7 @@ struct SourceSearchResultView: View {
                 }
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
-            .tvFullWidthFocusSection()
+            .tvFullWidthFocusSection(alignment: .center)
 
             if viewModel.hasMoreDrilldown {
                 HStack {

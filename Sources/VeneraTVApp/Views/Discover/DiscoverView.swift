@@ -133,18 +133,47 @@ struct DiscoverView: View {
     }
 
     private var discoverContent: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 36) {
-                sourcesChipsRow
-                headerActionsRow
+        ScrollViewReader { verticalProxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 36) {
+                    Color.clear
+                        .frame(height: 1)
+                        .id("discover-scroll-top")
 
-                if viewModel.explorePages.count > 1 {
-                    exploreSubpageBar
+                    sourcesChipsRow
+                    headerActionsRow
+
+                    if viewModel.explorePages.count > 1 {
+                        exploreSubpageBar
+                    }
+
+                    exploreBody
                 }
-
-                exploreBody
+                .padding(.vertical, TVLayout.verticalPadding)
             }
-            .padding(.vertical, TVLayout.verticalPadding)
+            .onChange(of: focusedItem) { oldValue, newValue in
+                let cols = appViewModel.listColumnsPerRow
+                if let newValue {
+                    let shouldResetToTop: Bool
+                    switch newValue.row {
+                    case .sources, .headerActions, .exploreSubpages, .emptyCategoryAction, .partHeader(0), .partShelf(0):
+                        shouldResetToTop = true
+                    case .mixedGrid(0), .exploreGrid:
+                        shouldResetToTop = newValue.index < cols
+                    default:
+                        shouldResetToTop = false
+                    }
+                    if shouldResetToTop {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            verticalProxy.scrollTo("discover-scroll-top", anchor: .top)
+                        }
+                    }
+                } else if oldValue != nil, navPath.isEmpty, !isSourceOrderPresented {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        verticalProxy.scrollTo("discover-scroll-top", anchor: .top)
+                    }
+                }
+            }
         }
         .tvRowFocusNavigation(
             focus: $focusedItem,
@@ -383,7 +412,7 @@ struct DiscoverView: View {
                         }
                     }
                     .padding(.horizontal, TVLayout.horizontalPadding)
-                    .tvFullWidthFocusSection()
+                    .tvFullWidthFocusSection(alignment: .center)
                 }
             }
 
@@ -467,7 +496,7 @@ struct DiscoverView: View {
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
-                .tvFullWidthFocusSection()
+                .tvFullWidthFocusSection(alignment: .center)
 
                 if viewModel.hasMoreExplorePages {
                     loadMoreExploreButton

@@ -96,73 +96,93 @@ struct HistoryView: View {
     }
 
     private var historyContent: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 28) {
-                HStack(spacing: 18) {
-                    Text("最近阅读（\(viewModel.items.count) 部）")
-                        .font(.headline)
-                        .foregroundStyle(.secondary)
+        ScrollViewReader { verticalProxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 28) {
+                    Color.clear
+                        .frame(height: 1)
+                        .id("history-scroll-top")
 
-                    Spacer()
+                    HStack(spacing: 18) {
+                        Text("最近阅读（\(viewModel.items.count) 部）")
+                            .font(.headline)
+                            .foregroundStyle(.secondary)
 
-                    Button {
-                        Task { await viewModel.refreshAllMetadata() }
-                    } label: {
-                        Label(
-                            viewModel.isRefreshingMetadata ? "同步元数据中…" : "刷新信息",
-                            systemImage: "arrow.triangle.2.circlepath"
-                        )
-                    }
-                    .buttonStyle(TVPillButtonStyle())
-                    .focused($focusedItem, equals: HistoryFocusID(row: .headerActions, index: 0, id: "refresh"))
-                    .disabled(viewModel.isRefreshingMetadata)
+                        Spacer()
 
-                    Button(role: .destructive) {
-                        isClearConfirmPresented = true
-                    } label: {
-                        Label("清空历史", systemImage: "trash")
-                    }
-                    .buttonStyle(TVPillButtonStyle(tint: .red))
-                    .focused($focusedItem, equals: HistoryFocusID(row: .headerActions, index: 1, id: "clear"))
-                }
-                .padding(.horizontal, TVLayout.horizontalPadding)
-                .tvFullWidthFocusSection()
-
-                let cols = appViewModel.listColumnsPerRow
-                LazyVGrid(
-                    columns: TVLayout.posterGridColumns(forColumns: cols),
-                    spacing: TVLayout.gridSpacing(forColumns: cols)
-                ) {
-                    ForEach(Array(viewModel.items.enumerated()), id: \.element.id) { idx, item in
-                        ComicCardView(
-                            comic: item.toComic(),
-                            imageCache: appViewModel.imageCache,
-                            badgeText: sourceName(for: item.sourceKey),
-                            onSelect: {
-                                resumeReading(item)
-                            }
-                        ) {
-                            Button("继续阅读") {
-                                resumeReading(item)
-                            }
-                            Button("查看漫画详情") {
-                                navPath.append(.comic(ComicRoute(
-                                    comicId: item.comicId,
-                                    sourceKey: item.sourceKey,
-                                    initialComic: item.toComic()
-                                )))
-                            }
-                            Button("删除此记录", role: .destructive) {
-                                Task { await viewModel.deleteItem(item) }
-                            }
+                        Button {
+                            Task { await viewModel.refreshAllMetadata() }
+                        } label: {
+                            Label(
+                                viewModel.isRefreshingMetadata ? "同步元数据中…" : "刷新信息",
+                                systemImage: "arrow.triangle.2.circlepath"
+                            )
                         }
-                        .focused($focusedItem, equals: HistoryFocusID(row: .comicsGrid, index: idx, id: item.id))
+                        .buttonStyle(TVPillButtonStyle())
+                        .focused($focusedItem, equals: HistoryFocusID(row: .headerActions, index: 0, id: "refresh"))
+                        .disabled(viewModel.isRefreshingMetadata)
+
+                        Button(role: .destructive) {
+                            isClearConfirmPresented = true
+                        } label: {
+                            Label("清空历史", systemImage: "trash")
+                        }
+                        .buttonStyle(TVPillButtonStyle(tint: .red))
+                        .focused($focusedItem, equals: HistoryFocusID(row: .headerActions, index: 1, id: "clear"))
+                    }
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .tvFullWidthFocusSection()
+
+                    let cols = appViewModel.listColumnsPerRow
+                    LazyVGrid(
+                        columns: TVLayout.posterGridColumns(forColumns: cols),
+                        spacing: TVLayout.gridSpacing(forColumns: cols)
+                    ) {
+                        ForEach(Array(viewModel.items.enumerated()), id: \.element.id) { idx, item in
+                            ComicCardView(
+                                comic: item.toComic(),
+                                imageCache: appViewModel.imageCache,
+                                badgeText: sourceName(for: item.sourceKey),
+                                onSelect: {
+                                    resumeReading(item)
+                                }
+                            ) {
+                                Button("继续阅读") {
+                                    resumeReading(item)
+                                }
+                                Button("查看漫画详情") {
+                                    navPath.append(.comic(ComicRoute(
+                                        comicId: item.comicId,
+                                        sourceKey: item.sourceKey,
+                                        initialComic: item.toComic()
+                                    )))
+                                }
+                                Button("删除此记录", role: .destructive) {
+                                    Task { await viewModel.deleteItem(item) }
+                                }
+                            }
+                            .focused($focusedItem, equals: HistoryFocusID(row: .comicsGrid, index: idx, id: item.id))
+                        }
+                    }
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .tvFullWidthFocusSection(alignment: .center)
+                }
+                .padding(.vertical, TVLayout.verticalPadding)
+            }
+            .onChange(of: focusedItem) { oldValue, newValue in
+                let cols = appViewModel.listColumnsPerRow
+                if let newValue {
+                    if newValue.row == .headerActions || (newValue.row == .comicsGrid && newValue.index < cols) {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            verticalProxy.scrollTo("history-scroll-top", anchor: .top)
+                        }
+                    }
+                } else if oldValue != nil, navPath.isEmpty, !isClearConfirmPresented {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        verticalProxy.scrollTo("history-scroll-top", anchor: .top)
                     }
                 }
-                .padding(.horizontal, TVLayout.horizontalPadding)
-                .tvFullWidthFocusSection()
             }
-            .padding(.vertical, TVLayout.verticalPadding)
         }
         .tvRowFocusNavigation(
             focus: $focusedItem,

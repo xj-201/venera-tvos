@@ -3,12 +3,15 @@ import VeneraCore
 
 /// Shared tvOS Focus Engine grid constants and reusable focus button styles.
 enum TVLayout {
-    static let horizontalPadding: CGFloat = 64
+    static let tvOverscanHorizontalInset: CGFloat = 90
+    static let horizontalPadding: CGFloat = 48
     static let verticalPadding: CGFloat = 36
     static let cardSpacing: CGFloat = 36
     static let shelfSpacing: CGFloat = 36
-    static let defaultCardWidth: CGFloat = 332
-    static let usableContentWidth: CGFloat = 1920 - (horizontalPadding * 2)
+    static let defaultCardWidth: CGFloat = 303
+    /// Reserve both Apple TV overscan safe-area insets and view padding so fixed-column `LazyVGrid`s
+    /// never overflow the right bezel or appear shifted to the right.
+    static let usableContentWidth: CGFloat = 1920 - (tvOverscanHorizontalInset * 2) - (horizontalPadding * 2)
 
     static func gridSpacing(forColumns columns: Int) -> CGFloat {
         let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
@@ -169,9 +172,9 @@ struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
 }
 
 extension View {
-    func tvFullWidthFocusSection() -> some View {
+    func tvFullWidthFocusSection(alignment: Alignment = .leading) -> some View {
         self
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: alignment)
             .focusSection()
     }
 

@@ -255,17 +255,50 @@ struct SourceBookshelfView: View {
             if !viewModel.isSelectedSourceLoggedIn {
                 loginPromptView(for: source)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 28) {
-                        bookshelfHeader(for: source)
+                ScrollViewReader { verticalProxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 28) {
+                            Color.clear
+                                .frame(height: 1)
+                                .id("bookshelf-scroll-top")
 
-                        if source.favorites?.multiFolder == true {
-                            folderSelectorSection(for: source)
+                            bookshelfHeader(for: source)
+
+                            if source.favorites?.multiFolder == true {
+                                folderSelectorSection(for: source)
+                            }
+
+                            comicsContentSection(for: source)
                         }
-
-                        comicsContentSection(for: source)
+                        .padding(.vertical, TVLayout.verticalPadding)
                     }
-                    .padding(.vertical, TVLayout.verticalPadding)
+                    .onChange(of: focusedItem) { oldValue, newValue in
+                        let cols = appViewModel.listColumnsPerRow
+                        if let newValue {
+                            let shouldResetToTop: Bool
+                            switch newValue.row {
+                            case .headerActions, .folderHeader, .folders:
+                                shouldResetToTop = true
+                            case .comicsGrid:
+                                shouldResetToTop = newValue.index < cols
+                            case .loadMore:
+                                shouldResetToTop = false
+                            }
+                            if shouldResetToTop {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    verticalProxy.scrollTo("bookshelf-scroll-top", anchor: .top)
+                                }
+                            }
+                        } else if oldValue != nil,
+                                  detailNavPath.isEmpty,
+                                  !isSourceSidebarPresented,
+                                  !isSourceOrderPresented,
+                                  !isAddFolderSheetPresented {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                verticalProxy.scrollTo("bookshelf-scroll-top", anchor: .top)
+                            }
+                        }
+                    }
                 }
                 .toolbar(.hidden, for: .navigationBar)
                 .tvRowFocusNavigation(
@@ -477,7 +510,7 @@ struct SourceBookshelfView: View {
                 }
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
-            .tvFullWidthFocusSection()
+            .tvFullWidthFocusSection(alignment: .center)
 
             if viewModel.hasMoreComics {
                 HStack {

@@ -90,31 +90,29 @@ struct ComicCardView<MenuContent: View>: View {
                 )
                 .frame(width: resolvedWidth, height: posterHeight)
                 .clipped()
+                .overlay(alignment: .topLeading) {
+                    if resolvedIsFavorited {
+                        Image(systemName: "bell.fill")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.yellow)
+                            .padding(7)
+                            .background(.black.opacity(0.78), in: Circle())
+                            .padding(10)
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
-                    if (displayComic.stars ?? 0) > 0 || resolvedIsFavorited {
-                        HStack(spacing: 6) {
-                            if let stars = displayComic.stars, stars > 0 {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "star.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(.yellow)
-                                    Text(String(format: "%.1f", stars))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(.black.opacity(0.75), in: Capsule())
-                            }
-
-                            if resolvedIsFavorited {
-                                Image(systemName: "bell.fill")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.yellow)
-                                    .padding(7)
-                                    .background(.black.opacity(0.78), in: Circle())
-                            }
+                    if let stars = displayComic.stars, stars > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "star.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.yellow)
+                            Text(String(format: "%.1f", stars))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.black.opacity(0.75), in: Capsule())
                         .padding(10)
                     }
                 }
