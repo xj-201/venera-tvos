@@ -27,7 +27,8 @@ struct ComicDetailView: View {
     @State private var isFolderPickerPresented = false
     @State private var isRatingSheetPresented = false
     @State private var isDescriptionSheetPresented = false
-    @FocusState private var focusedItem: TVRowFocusItem<ComicDetailFocusRow>?
+    private typealias ComicDetailFocusID = TVRowFocusItem<ComicDetailFocusRow>
+    @FocusState private var focusedItem: ComicDetailFocusID?
 
     init(
         appViewModel: AppViewModel,
@@ -249,7 +250,7 @@ struct ComicDetailView: View {
                 Label(primaryReadButtonTitle, systemImage: "book.fill")
             }
             .buttonStyle(TVPillButtonStyle(isSelected: true))
-            .focused($focusedItem, equals: TVRowFocusItem(row: .actions, index: 0, id: "read"))
+            .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 0, id: "read"))
             .disabled(viewModel.details == nil)
 
             if viewModel.supportsFavorites {
@@ -266,7 +267,7 @@ struct ComicDetailView: View {
                     )
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isFavorite, tint: .teal))
-                .focused($focusedItem, equals: TVRowFocusItem(row: .actions, index: 1, id: "favorite"))
+                .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 1, id: "favorite"))
                 .disabled(viewModel.isUpdatingFavorite)
             }
 
@@ -280,7 +281,7 @@ struct ComicDetailView: View {
                     )
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isLiked, tint: .pink))
-                .focused($focusedItem, equals: TVRowFocusItem(row: .actions, index: 2, id: "like"))
+                .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 2, id: "like"))
                 .disabled(viewModel.isUpdatingLike)
             }
 
@@ -291,7 +292,7 @@ struct ComicDetailView: View {
                     Label("评分", systemImage: "star")
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: TVRowFocusItem(row: .actions, index: 3, id: "rating"))
+                .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 3, id: "rating"))
             }
 
             if viewModel.source?.supportsComments == true || !(viewModel.details?.comments?.isEmpty ?? true) {
@@ -301,7 +302,7 @@ struct ComicDetailView: View {
                     Label("评论", systemImage: "bubble.left.and.bubble.right")
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: TVRowFocusItem(row: .actions, index: 4, id: "comments"))
+                .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 4, id: "comments"))
             }
         }
     }
@@ -315,7 +316,7 @@ struct ComicDetailView: View {
 
     private func focusPrimaryReadButton() {
         DispatchQueue.main.async {
-            focusedItem = TVRowFocusItem(row: .actions, index: 0, id: "read")
+            focusedItem = ComicDetailFocusID(row: .actions, index: 0, id: "read")
         }
     }
 
@@ -332,7 +333,7 @@ struct ComicDetailView: View {
                         isDescriptionSheetPresented = true
                     }
                     .buttonStyle(TVPillButtonStyle())
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .descriptionMore, index: 0, id: "desc-more"))
+                    .focused($focusedItem, equals: ComicDetailFocusID(row: .descriptionMore, index: 0, id: "desc-more"))
                 }
             }
             .tvFullWidthFocusSection()
@@ -346,60 +347,70 @@ struct ComicDetailView: View {
     }
 
     private func tagsSection(_ groups: [ComicTagGroup]) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let indexedGroups = Array(groups.enumerated())
+        return VStack(alignment: .leading, spacing: 16) {
             Text("标签")
                 .font(.title3.weight(.bold))
                 .padding(.horizontal, TVLayout.horizontalPadding)
 
-            ForEach(Array(groups.enumerated()), id: \.element.id) { gIdx, group in
-                VStack(alignment: .leading, spacing: 10) {
-                    if !group.namespace.isEmpty {
-                        Text(group.namespace)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, TVLayout.horizontalPadding)
-                    }
+            ForEach(indexedGroups, id: \.element.id) { gIdx, group in
+                tagGroupRow(gIdx: gIdx, group: group)
+            }
+        }
+    }
 
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 12) {
-                                ForEach(Array(group.tags.enumerated()), id: \.element) { tIdx, tag in
-                                    let item = TVRowFocusItem(row: .tagGroup(gIdx), index: tIdx, id: tag)
-                                    Button(tag) {
-                                        let cleanTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        guard !cleanTag.isEmpty else { return }
-                                        if let onSearchTag {
-                                            onSearchTag(cleanTag)
-                                        } else {
-                                            Task {
-                                                await appViewModel.handlePageJump(
-                                                    PageJumpTarget(
-                                                        sourceKey: viewModel.sourceKey,
-                                                        action: .search,
-                                                        keyword: cleanTag
-                                                    )
-                                                )
-                                            }
-                                        }
-                                    }
-                                    .buttonStyle(TVPillButtonStyle())
-                                    .focused($focusedItem, equals: item)
-                                    .id(item)
-                                }
+    private func tagGroupRow(gIdx: Int, group: ComicTagGroup) -> some View {
+        let indexedTags = Array(group.tags.enumerated())
+        return VStack(alignment: .leading, spacing: 10) {
+            if !group.namespace.isEmpty {
+                Text(group.namespace)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(indexedTags, id: \.element) { tIdx, tag in
+                            let item = ComicDetailFocusID(row: .tagGroup(gIdx), index: tIdx, id: tag)
+                            Button(tag) {
+                                triggerTagSearch(tag)
                             }
-                            .padding(.horizontal, TVLayout.horizontalPadding)
-                            .padding(.vertical, 4)
-                        }
-                        .onChange(of: focusedItem) { _, newValue in
-                            if let newValue, newValue.row == .tagGroup(gIdx) {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
-                                }
-                            }
+                            .buttonStyle(TVPillButtonStyle())
+                            .focused($focusedItem, equals: item)
+                            .id(item)
                         }
                     }
-                    .tvFullWidthFocusSection()
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .padding(.vertical, 4)
                 }
+                .onChange(of: focusedItem) { _, newValue in
+                    if let newValue, newValue.row == .tagGroup(gIdx) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                        }
+                    }
+                }
+            }
+            .tvFullWidthFocusSection()
+        }
+    }
+
+    private func triggerTagSearch(_ tag: String) {
+        let cleanTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTag.isEmpty else { return }
+        if let onSearchTag {
+            onSearchTag(cleanTag)
+        } else {
+            Task {
+                await appViewModel.handlePageJump(
+                    PageJumpTarget(
+                        sourceKey: viewModel.sourceKey,
+                        action: .search,
+                        keyword: cleanTag
+                    )
+                )
             }
         }
     }
@@ -428,40 +439,13 @@ struct ComicDetailView: View {
                     )
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: TVRowFocusItem(row: .chaptersHeader, index: 0, id: "reverse-order"))
+                .focused($focusedItem, equals: ComicDetailFocusID(row: .chaptersHeader, index: 0, id: "reverse-order"))
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
             .tvFullWidthFocusSection()
 
             if hasGrouped && !groupNames.isEmpty {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 14) {
-                            ForEach(Array(groupNames.enumerated()), id: \.offset) { idx, name in
-                                let item = TVRowFocusItem(row: .chapterGroups, index: idx, id: "\(idx)")
-                                Button(name) {
-                                    viewModel.selectedChapterGroupIndex = idx
-                                }
-                                .buttonStyle(TVPillButtonStyle(
-                                    isSelected: viewModel.selectedChapterGroupIndex == idx,
-                                    tint: .teal
-                                ))
-                                .focused($focusedItem, equals: item)
-                                .id(item)
-                            }
-                        }
-                        .padding(.horizontal, TVLayout.horizontalPadding)
-                        .padding(.vertical, 4)
-                    }
-                    .onChange(of: focusedItem) { _, newValue in
-                        if let newValue, newValue.row == .chapterGroups {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
-                            }
-                        }
-                    }
-                }
-                .tvFullWidthFocusSection()
+                chapterGroupsBar(groupNames: groupNames)
             }
 
             if displayed.isEmpty {
@@ -470,41 +454,81 @@ struct ComicDetailView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, TVLayout.horizontalPadding)
             } else {
-                LazyVGrid(columns: TVLayout.chapterGridColumns, spacing: 20) {
-                    ForEach(Array(displayed.enumerated()), id: \.element.number) { dIdx, entry in
-                        let isRead = viewModel.isChapterRead(
-                            chapterNumber: entry.number,
-                            groupNumber: activeGroupNumber
-                        )
-                        Button {
-                            openReader(
-                                chapterNumber: entry.number,
-                                pageNumber: 1,
-                                groupNumber: activeGroupNumber
-                            )
-                        } label: {
-                            HStack(spacing: 10) {
-                                Text(entry.chapter.title)
-                                    .font(.callout.weight(.medium))
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                Spacer()
-                                if isRead {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.caption)
-                                }
-                            }
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 16)
+                chaptersGridView(displayed: displayed, activeGroupNumber: activeGroupNumber)
+            }
+        }
+    }
+
+    private func chapterGroupsBar(groupNames: [String]) -> some View {
+        let indexedNames = Array(groupNames.enumerated())
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    ForEach(indexedNames, id: \.offset) { idx, name in
+                        let item = ComicDetailFocusID(row: .chapterGroups, index: idx, id: "\(idx)")
+                        Button(name) {
+                            viewModel.selectedChapterGroupIndex = idx
                         }
-                        .buttonStyle(TVSurfaceCardButtonStyle(isMuted: isRead))
-                        .focused($focusedItem, equals: TVRowFocusItem(row: .chaptersGrid, index: dIdx, id: "\(entry.number)"))
+                        .buttonStyle(TVPillButtonStyle(
+                            isSelected: viewModel.selectedChapterGroupIndex == idx,
+                            tint: .teal
+                        ))
+                        .focused($focusedItem, equals: item)
+                        .id(item)
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
-                .tvFullWidthFocusSection()
+                .padding(.vertical, 4)
+            }
+            .onChange(of: focusedItem) { _, newValue in
+                if let newValue, newValue.row == .chapterGroups {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                    }
+                }
             }
         }
+        .tvFullWidthFocusSection()
+    }
+
+    private func chaptersGridView(
+        displayed: [(number: Int, chapter: ComicChapter)],
+        activeGroupNumber: Int?
+    ) -> some View {
+        let indexedEntries = Array(displayed.enumerated())
+        return LazyVGrid(columns: TVLayout.chapterGridColumns, spacing: 20) {
+            ForEach(indexedEntries, id: \.element.number) { dIdx, entry in
+                let isRead = viewModel.isChapterRead(
+                    chapterNumber: entry.number,
+                    groupNumber: activeGroupNumber
+                )
+                Button {
+                    openReader(
+                        chapterNumber: entry.number,
+                        pageNumber: 1,
+                        groupNumber: activeGroupNumber
+                    )
+                } label: {
+                    HStack(spacing: 10) {
+                        Text(entry.chapter.title)
+                            .font(.callout.weight(.medium))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Spacer()
+                        if isRead {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                }
+                .buttonStyle(TVSurfaceCardButtonStyle(isMuted: isRead))
+                .focused($focusedItem, equals: ComicDetailFocusID(row: .chaptersGrid, index: dIdx, id: "\(entry.number)"))
+            }
+        }
+        .padding(.horizontal, TVLayout.horizontalPadding)
+        .tvFullWidthFocusSection()
     }
 
     // MARK: - Thumbnails & Recommendations
@@ -526,7 +550,7 @@ struct ComicDetailView: View {
                         }
                     }
                     .buttonStyle(TVPillButtonStyle())
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .thumbnailsMore, index: 0, id: "thumbs-more"))
+                    .focused($focusedItem, equals: ComicDetailFocusID(row: .thumbnailsMore, index: 0, id: "thumbs-more"))
                 }
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
@@ -566,7 +590,7 @@ struct ComicDetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 36) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { rIdx, rec in
-                            let cardItem = TVRowFocusItem(row: .recommendShelf, index: rIdx, id: rec.uniqueID)
+                            let cardItem = ComicDetailFocusID(row: .recommendShelf, index: rIdx, id: rec.uniqueID)
                             ComicCardView(
                                 comic: rec,
                                 imageCache: appViewModel.imageCache,
@@ -619,18 +643,18 @@ struct ComicDetailView: View {
         return rows
     }
 
-    private func preferredFocusItem(for row: ComicDetailFocusRow) -> TVRowFocusItem<ComicDetailFocusRow>? {
+    private func preferredFocusItem(for row: ComicDetailFocusRow) -> ComicDetailFocusID? {
         switch row {
         case .actions:
             guard viewModel.details != nil else {
                 return viewModel.supportsFavorites
-                    ? TVRowFocusItem(row: .actions, index: 1, id: "favorite")
+                    ? ComicDetailFocusID(row: .actions, index: 1, id: "favorite")
                     : nil
             }
-            return TVRowFocusItem(row: .actions, index: 0, id: "read")
+            return ComicDetailFocusID(row: .actions, index: 0, id: "read")
 
         case .descriptionMore:
-            return TVRowFocusItem(row: .descriptionMore, index: 0, id: "desc-more")
+            return ComicDetailFocusID(row: .descriptionMore, index: 0, id: "desc-more")
 
         case .tagGroup(let gIdx):
             guard let groups = viewModel.details?.tagGroups,
@@ -638,26 +662,26 @@ struct ComicDetailView: View {
                   let first = groups[gIdx].tags.first else {
                 return nil
             }
-            return TVRowFocusItem(row: .tagGroup(gIdx), index: 0, id: first)
+            return ComicDetailFocusID(row: .tagGroup(gIdx), index: 0, id: first)
 
         case .chaptersHeader:
-            return TVRowFocusItem(row: .chaptersHeader, index: 0, id: "reverse-order")
+            return ComicDetailFocusID(row: .chaptersHeader, index: 0, id: "reverse-order")
 
         case .chapterGroups:
             guard let names = viewModel.details?.chapters?.groupNames, !names.isEmpty else { return nil }
             let idx = names.indices.contains(viewModel.selectedChapterGroupIndex) ? viewModel.selectedChapterGroupIndex : 0
-            return TVRowFocusItem(row: .chapterGroups, index: idx, id: "\(idx)")
+            return ComicDetailFocusID(row: .chapterGroups, index: idx, id: "\(idx)")
 
         case .chaptersGrid:
             guard let first = viewModel.displayedChapters().first else { return nil }
-            return TVRowFocusItem(row: .chaptersGrid, index: 0, id: "\(first.number)")
+            return ComicDetailFocusID(row: .chaptersGrid, index: 0, id: "\(first.number)")
 
         case .thumbnailsMore:
-            return viewModel.hasMoreThumbnails ? TVRowFocusItem(row: .thumbnailsMore, index: 0, id: "thumbs-more") : nil
+            return viewModel.hasMoreThumbnails ? ComicDetailFocusID(row: .thumbnailsMore, index: 0, id: "thumbs-more") : nil
 
         case .recommendShelf:
             guard let first = viewModel.details?.recommend?.first else { return nil }
-            return TVRowFocusItem(row: .recommendShelf, index: 0, id: first.uniqueID)
+            return ComicDetailFocusID(row: .recommendShelf, index: 0, id: first.uniqueID)
         }
     }
 

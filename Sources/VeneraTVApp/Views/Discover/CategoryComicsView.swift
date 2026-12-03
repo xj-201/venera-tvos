@@ -7,13 +7,15 @@ private enum CategoryComicsFocusRow: Hashable {
     case loadMore
 }
 
+private typealias CategoryComicsFocusID = TVRowFocusItem<CategoryComicsFocusRow>
+
 /// Filtered & paginated comic grid for a selected category (`categoryComics`).
 struct CategoryComicsView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: DiscoverViewModel
     let onSelectComic: (Comic) -> Void
 
-    @FocusState private var focusedItem: TVRowFocusItem<CategoryComicsFocusRow>?
+    @FocusState private var focusedItem: CategoryComicsFocusID?
 
     var body: some View {
         ScrollView {
@@ -37,45 +39,7 @@ struct CategoryComicsView: View {
                         message: "尝试调整筛选条件或返回上一级重新选择。"
                     )
                 } else {
-                    LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                        ForEach(Array(viewModel.categoryComics.enumerated()), id: \.element.id) { idx, comic in
-                            ComicCardView(
-                                comic: comic,
-                                imageCache: appViewModel.imageCache,
-                                onSelect: { onSelectComic(comic) }
-                            )
-                            .focused($focusedItem, equals: TVRowFocusItem(row: .comicsGrid, index: idx, id: comic.uniqueID))
-                            .onAppear {
-                                if comic.id == viewModel.categoryComics.last?.id,
-                                   viewModel.hasMoreCategoryPages {
-                                    Task { await viewModel.loadMoreCategoryComics() }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, TVLayout.horizontalPadding)
-                    .tvFullWidthFocusSection()
-
-                    if viewModel.hasMoreCategoryPages {
-                        HStack {
-                            Spacer()
-                            Button {
-                                Task { await viewModel.loadMoreCategoryComics() }
-                            } label: {
-                                if viewModel.isLoadingMoreCategory {
-                                    ProgressView()
-                                } else {
-                                    Text("加载下一页")
-                                }
-                            }
-                            .buttonStyle(TVPillButtonStyle(isSelected: true))
-                            .focused($focusedItem, equals: TVRowFocusItem(row: .loadMore, index: 0, id: "load-more"))
-                            .disabled(viewModel.isLoadingMoreCategory)
-                            Spacer()
-                        }
-                        .padding(.vertical, 20)
-                        .tvFullWidthFocusSection()
-                    }
+                    comicsGridSection
                 }
             }
             .padding(.vertical, TVLayout.verticalPadding)
@@ -89,49 +53,97 @@ struct CategoryComicsView: View {
         )
     }
 
+    private var comicsGridSection: some View {
+        Group {
+            LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
+                ForEach(Array(viewModel.categoryComics.enumerated()), id: \.element.id) { idx, comic in
+                    ComicCardView(
+                        comic: comic,
+                        imageCache: appViewModel.imageCache,
+                        onSelect: { onSelectComic(comic) }
+                    )
+                    .focused($focusedItem, equals: CategoryComicsFocusID(row: .comicsGrid, index: idx, id: comic.uniqueID))
+                    .onAppear {
+                        if comic.id == viewModel.categoryComics.last?.id,
+                           viewModel.hasMoreCategoryPages {
+                            Task { await viewModel.loadMoreCategoryComics() }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, TVLayout.horizontalPadding)
+            .tvFullWidthFocusSection()
+
+            if viewModel.hasMoreCategoryPages {
+                HStack {
+                    Spacer()
+                    Button {
+                        Task { await viewModel.loadMoreCategoryComics() }
+                    } label: {
+                        if viewModel.isLoadingMoreCategory {
+                            ProgressView()
+                        } else {
+                            Text("加载下一页")
+                        }
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: true))
+                    .focused($focusedItem, equals: CategoryComicsFocusID(row: .loadMore, index: 0, id: "load-more"))
+                    .disabled(viewModel.isLoadingMoreCategory)
+                    Spacer()
+                }
+                .padding(.vertical, 20)
+                .tvFullWidthFocusSection()
+            }
+        }
+    }
+
     private var filterGroupsBar: some View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(Array(viewModel.categoryOptionGroups.enumerated()), id: \.element.id) { groupIndex, group in
-                VStack(alignment: .leading, spacing: 12) {
-                    if !group.label.isEmpty {
-                        Text(group.label)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, TVLayout.horizontalPadding)
-                    }
+                optionGroupRow(groupIndex: groupIndex, group: group)
+            }
+        }
+    }
 
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 14) {
-                                let selectedValue = viewModel.selectedCategoryOptions.indices.contains(groupIndex)
-                                    ? viewModel.selectedCategoryOptions[groupIndex]
-                                    : group.defaultValue
-                                ForEach(Array(group.options.enumerated()), id: \.element.id) { optIdx, option in
-                                    let item = TVRowFocusItem(row: .optionGroup(groupIndex), index: optIdx, id: option.value)
-                                    Button(option.label) {
-                                        Task {
-                                            await viewModel.selectCategoryOption(groupIndex: groupIndex, value: option.value)
-                                        }
-                                    }
-                                    .buttonStyle(TVPillButtonStyle(isSelected: selectedValue == option.value))
-                                    .focused($focusedItem, equals: item)
-                                    .id(item)
+    private func optionGroupRow(groupIndex: Int, group: CategoryOptionGroup) -> some View {
+        let selectedValue: String = viewModel.selectedCategoryOptions.indices.contains(groupIndex)
+            ? viewModel.selectedCategoryOptions[groupIndex]
+            : group.defaultValue
+        return VStack(alignment: .leading, spacing: 12) {
+            if !group.label.isEmpty {
+                Text(group.label)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(Array(group.options.enumerated()), id: \.element.id) { optIdx, option in
+                            let item = CategoryComicsFocusID(row: .optionGroup(groupIndex), index: optIdx, id: option.value)
+                            Button(option.label) {
+                                Task {
+                                    await viewModel.selectCategoryOption(groupIndex: groupIndex, value: option.value)
                                 }
                             }
-                            .padding(.horizontal, TVLayout.horizontalPadding)
-                            .padding(.vertical, 4)
-                        }
-                        .onChange(of: focusedItem) { _, newValue in
-                            if let newValue, newValue.row == .optionGroup(groupIndex) {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
-                                }
-                            }
+                            .buttonStyle(TVPillButtonStyle(isSelected: selectedValue == option.value))
+                            .focused($focusedItem, equals: item)
+                            .id(item)
                         }
                     }
-                    .tvFullWidthFocusSection()
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .padding(.vertical, 4)
+                }
+                .onChange(of: focusedItem) { _, newValue in
+                    if let newValue, newValue.row == .optionGroup(groupIndex) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                        }
+                    }
                 }
             }
+            .tvFullWidthFocusSection()
         }
     }
 
@@ -146,7 +158,7 @@ struct CategoryComicsView: View {
         return rows
     }
 
-    private func preferredItem(for row: CategoryComicsFocusRow) -> TVRowFocusItem<CategoryComicsFocusRow>? {
+    private func preferredItem(for row: CategoryComicsFocusRow) -> CategoryComicsFocusID? {
         switch row {
         case .optionGroup(let groupIndex):
             guard viewModel.categoryOptionGroups.indices.contains(groupIndex) else { return nil }
@@ -156,16 +168,16 @@ struct CategoryComicsView: View {
                 ? viewModel.selectedCategoryOptions[groupIndex]
                 : viewModel.categoryOptionGroups[groupIndex].defaultValue
             if let idx = options.firstIndex(where: { $0.value == selectedValue }) {
-                return TVRowFocusItem(row: .optionGroup(groupIndex), index: idx, id: options[idx].value)
+                return CategoryComicsFocusID(row: .optionGroup(groupIndex), index: idx, id: options[idx].value)
             }
-            return TVRowFocusItem(row: .optionGroup(groupIndex), index: 0, id: options[0].value)
+            return CategoryComicsFocusID(row: .optionGroup(groupIndex), index: 0, id: options[0].value)
 
         case .comicsGrid:
             guard let first = viewModel.categoryComics.first else { return nil }
-            return TVRowFocusItem(row: .comicsGrid, index: 0, id: first.uniqueID)
+            return CategoryComicsFocusID(row: .comicsGrid, index: 0, id: first.uniqueID)
 
         case .loadMore:
-            return viewModel.isLoadingMoreCategory ? nil : TVRowFocusItem(row: .loadMore, index: 0, id: "load-more")
+            return viewModel.isLoadingMoreCategory ? nil : CategoryComicsFocusID(row: .loadMore, index: 0, id: "load-more")
         }
     }
 }
@@ -176,47 +188,21 @@ private enum RankingComicsFocusRow: Hashable {
     case loadMore
 }
 
+private typealias RankingComicsFocusID = TVRowFocusItem<RankingComicsFocusRow>
+
 /// Paginated ranking comic grid (`categoryComics.ranking`).
 struct RankingComicsView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: DiscoverViewModel
     let onSelectComic: (Comic) -> Void
 
-    @FocusState private var focusedItem: TVRowFocusItem<RankingComicsFocusRow>?
+    @FocusState private var focusedItem: RankingComicsFocusID?
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 32) {
                 if let options = viewModel.rankingDescriptor?.options, !options.isEmpty {
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 16) {
-                                ForEach(Array(options.enumerated()), id: \.element.id) { idx, option in
-                                    let item = TVRowFocusItem(row: .options, index: idx, id: option.value)
-                                    Button(option.label) {
-                                        Task {
-                                            await viewModel.loadRankings(option: option.value, refresh: true)
-                                        }
-                                    }
-                                    .buttonStyle(TVPillButtonStyle(
-                                        isSelected: viewModel.selectedRankingOption == option.value
-                                    ))
-                                    .focused($focusedItem, equals: item)
-                                    .id(item)
-                                }
-                            }
-                            .padding(.horizontal, TVLayout.horizontalPadding)
-                            .padding(.vertical, 6)
-                        }
-                        .onChange(of: focusedItem) { _, newValue in
-                            if let newValue, newValue.row == .options {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
-                                }
-                            }
-                        }
-                    }
-                    .tvFullWidthFocusSection()
+                    rankingOptionsBar(options: options)
                 }
 
                 if viewModel.isLoadingRanking && viewModel.rankingComics.isEmpty {
@@ -234,45 +220,7 @@ struct RankingComicsView: View {
                         message: "点击上方选项重试加载排行榜。"
                     )
                 } else {
-                    LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                        ForEach(Array(viewModel.rankingComics.enumerated()), id: \.element.uniqueID) { idx, comic in
-                            ComicCardView(
-                                comic: comic,
-                                imageCache: appViewModel.imageCache,
-                                badgeText: "#\(idx + 1)",
-                                onSelect: { onSelectComic(comic) }
-                            )
-                            .focused($focusedItem, equals: TVRowFocusItem(row: .comicsGrid, index: idx, id: comic.uniqueID))
-                            .onAppear {
-                                if idx == viewModel.rankingComics.count - 1, viewModel.hasMoreRankingPages {
-                                    Task { await viewModel.loadMoreRankings() }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, TVLayout.horizontalPadding)
-                    .tvFullWidthFocusSection()
-
-                    if viewModel.hasMoreRankingPages {
-                        HStack {
-                            Spacer()
-                            Button {
-                                Task { await viewModel.loadMoreRankings() }
-                            } label: {
-                                if viewModel.isLoadingMoreRanking {
-                                    ProgressView()
-                                } else {
-                                    Text("加载更多")
-                                }
-                            }
-                            .buttonStyle(TVPillButtonStyle(isSelected: true))
-                            .focused($focusedItem, equals: TVRowFocusItem(row: .loadMore, index: 0, id: "load-more"))
-                            .disabled(viewModel.isLoadingMoreRanking)
-                            Spacer()
-                        }
-                        .padding(.vertical, 20)
-                        .tvFullWidthFocusSection()
-                    }
+                    rankingGridSection
                 }
             }
             .padding(.vertical, TVLayout.verticalPadding)
@@ -289,6 +237,82 @@ struct RankingComicsView: View {
         )
     }
 
+    private func rankingOptionsBar(options: [FilterOptionItem]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    ForEach(Array(options.enumerated()), id: \.element.id) { idx, option in
+                        let item = RankingComicsFocusID(row: .options, index: idx, id: option.value)
+                        Button(option.label) {
+                            Task {
+                                await viewModel.loadRankings(option: option.value, refresh: true)
+                            }
+                        }
+                        .buttonStyle(TVPillButtonStyle(
+                            isSelected: viewModel.selectedRankingOption == option.value
+                        ))
+                        .focused($focusedItem, equals: item)
+                        .id(item)
+                    }
+                }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .padding(.vertical, 6)
+            }
+            .onChange(of: focusedItem) { _, newValue in
+                if let newValue, newValue.row == .options {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                    }
+                }
+            }
+        }
+        .tvFullWidthFocusSection()
+    }
+
+    private var rankingGridSection: some View {
+        Group {
+            LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
+                ForEach(Array(viewModel.rankingComics.enumerated()), id: \.element.uniqueID) { idx, comic in
+                    ComicCardView(
+                        comic: comic,
+                        imageCache: appViewModel.imageCache,
+                        badgeText: "#\(idx + 1)",
+                        onSelect: { onSelectComic(comic) }
+                    )
+                    .focused($focusedItem, equals: RankingComicsFocusID(row: .comicsGrid, index: idx, id: comic.uniqueID))
+                    .onAppear {
+                        if idx == viewModel.rankingComics.count - 1, viewModel.hasMoreRankingPages {
+                            Task { await viewModel.loadMoreRankings() }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, TVLayout.horizontalPadding)
+            .tvFullWidthFocusSection()
+
+            if viewModel.hasMoreRankingPages {
+                HStack {
+                    Spacer()
+                    Button {
+                        Task { await viewModel.loadMoreRankings() }
+                    } label: {
+                        if viewModel.isLoadingMoreRanking {
+                            ProgressView()
+                        } else {
+                            Text("加载更多")
+                        }
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: true))
+                    .focused($focusedItem, equals: RankingComicsFocusID(row: .loadMore, index: 0, id: "load-more"))
+                    .disabled(viewModel.isLoadingMoreRanking)
+                    Spacer()
+                }
+                .padding(.vertical, 20)
+                .tvFullWidthFocusSection()
+            }
+        }
+    }
+
     private var orderedRows: [RankingComicsFocusRow] {
         var rows: [RankingComicsFocusRow] = []
         if let options = viewModel.rankingDescriptor?.options, !options.isEmpty {
@@ -303,22 +327,22 @@ struct RankingComicsView: View {
         return rows
     }
 
-    private func preferredItem(for row: RankingComicsFocusRow) -> TVRowFocusItem<RankingComicsFocusRow>? {
+    private func preferredItem(for row: RankingComicsFocusRow) -> RankingComicsFocusID? {
         switch row {
         case .options:
             guard let options = viewModel.rankingDescriptor?.options, !options.isEmpty else { return nil }
             if let selected = viewModel.selectedRankingOption,
                let idx = options.firstIndex(where: { $0.value == selected }) {
-                return TVRowFocusItem(row: .options, index: idx, id: selected)
+                return RankingComicsFocusID(row: .options, index: idx, id: selected)
             }
-            return TVRowFocusItem(row: .options, index: 0, id: options[0].value)
+            return RankingComicsFocusID(row: .options, index: 0, id: options[0].value)
 
         case .comicsGrid:
             guard let first = viewModel.rankingComics.first else { return nil }
-            return TVRowFocusItem(row: .comicsGrid, index: 0, id: first.uniqueID)
+            return RankingComicsFocusID(row: .comicsGrid, index: 0, id: first.uniqueID)
 
         case .loadMore:
-            return viewModel.isLoadingMoreRanking ? nil : TVRowFocusItem(row: .loadMore, index: 0, id: "load-more")
+            return viewModel.isLoadingMoreRanking ? nil : RankingComicsFocusID(row: .loadMore, index: 0, id: "load-more")
         }
     }
 }

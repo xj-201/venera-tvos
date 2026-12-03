@@ -7,6 +7,8 @@ private enum CategoryBrowseFocusRow: Hashable {
     case partGrid(Int)
 }
 
+private typealias CategoryBrowseFocusID = TVRowFocusItem<CategoryBrowseFocusRow>
+
 /// Category directory view listing `.fixed`, `.random`, and `.dynamic` tag buckets plus Rankings entry.
 struct CategoryBrowseView: View {
     let appViewModel: AppViewModel
@@ -14,7 +16,7 @@ struct CategoryBrowseView: View {
     let onOpenRankings: () -> Void
 
     @State private var randomRefreshCounts: [Int: Int] = [:]
-    @FocusState private var focusedItem: TVRowFocusItem<CategoryBrowseFocusRow>?
+    @FocusState private var focusedItem: CategoryBrowseFocusID?
 
     var body: some View {
         Group {
@@ -32,7 +34,7 @@ struct CategoryBrowseView: View {
                                     Label("进入排行榜", systemImage: "chart.bar.fill")
                                 }
                                 .buttonStyle(TVPillButtonStyle(isSelected: true))
-                                .focused($focusedItem, equals: TVRowFocusItem(row: .rankingHeader, index: 0, id: "rankings"))
+                                .focused($focusedItem, equals: CategoryBrowseFocusID(row: .rankingHeader, index: 0, id: "rankings"))
                             }
                             .padding(.horizontal, TVLayout.horizontalPadding)
                             .tvFullWidthFocusSection()
@@ -88,7 +90,7 @@ struct CategoryBrowseView: View {
                         Label("换一批", systemImage: "shuffle")
                     }
                     .buttonStyle(TVPillButtonStyle())
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .partRefresh(index), index: 0, id: "refresh-\(index)"))
+                    .focused($focusedItem, equals: CategoryBrowseFocusID(row: .partRefresh(index), index: 0, id: "refresh-\(index)"))
                 }
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
@@ -118,7 +120,7 @@ struct CategoryBrowseView: View {
                                 .padding(.vertical, 14)
                         }
                         .buttonStyle(TVSurfaceCardButtonStyle())
-                        .focused($focusedItem, equals: TVRowFocusItem(row: .partGrid(index), index: itemIdx, id: item.id))
+                        .focused($focusedItem, equals: CategoryBrowseFocusID(row: .partGrid(index), index: itemIdx, id: item.id))
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
@@ -146,15 +148,15 @@ struct CategoryBrowseView: View {
     private func preferredItem(
         for row: CategoryBrowseFocusRow,
         categoryData: CategoryPageData
-    ) -> TVRowFocusItem<CategoryBrowseFocusRow>? {
+    ) -> CategoryBrowseFocusID? {
         switch row {
         case .rankingHeader:
-            return TVRowFocusItem(row: .rankingHeader, index: 0, id: "rankings")
+            return CategoryBrowseFocusID(row: .rankingHeader, index: 0, id: "rankings")
         case .partRefresh(let idx):
-            return TVRowFocusItem(row: .partRefresh(idx), index: 0, id: "refresh-\(idx)")
+            return CategoryBrowseFocusID(row: .partRefresh(idx), index: 0, id: "refresh-\(idx)")
         case .partGrid(let idx):
             guard let first = viewModel.items(forPartAt: idx).first else { return nil }
-            return TVRowFocusItem(row: .partGrid(idx), index: 0, id: first.id)
+            return CategoryBrowseFocusID(row: .partGrid(idx), index: 0, id: first.id)
         }
     }
 }

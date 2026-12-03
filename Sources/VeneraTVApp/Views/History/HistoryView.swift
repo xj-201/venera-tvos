@@ -21,7 +21,8 @@ struct HistoryView: View {
 
     @State private var navPath: [HistoryRoute] = []
     @State private var isClearConfirmPresented = false
-    @FocusState private var focusedItem: TVRowFocusItem<HistoryFocusRow>?
+    private typealias HistoryFocusID = TVRowFocusItem<HistoryFocusRow>
+    @FocusState private var focusedItem: HistoryFocusID?
 
     var body: some View {
         NavigationStack(path: $navPath) {
@@ -113,7 +114,7 @@ struct HistoryView: View {
                         )
                     }
                     .buttonStyle(TVPillButtonStyle())
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 0, id: "refresh"))
+                    .focused($focusedItem, equals: HistoryFocusID(row: .headerActions, index: 0, id: "refresh"))
                     .disabled(viewModel.isRefreshingMetadata)
 
                     Button(role: .destructive) {
@@ -122,7 +123,7 @@ struct HistoryView: View {
                         Label("清空历史", systemImage: "trash")
                     }
                     .buttonStyle(TVPillButtonStyle(tint: .red))
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 1, id: "clear"))
+                    .focused($focusedItem, equals: HistoryFocusID(row: .headerActions, index: 1, id: "clear"))
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
                 .tvFullWidthFocusSection()
@@ -151,7 +152,7 @@ struct HistoryView: View {
                                 Task { await viewModel.deleteItem(item) }
                             }
                         }
-                        .focused($focusedItem, equals: TVRowFocusItem(row: .comicsGrid, index: idx, id: item.id))
+                        .focused($focusedItem, equals: HistoryFocusID(row: .comicsGrid, index: idx, id: item.id))
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
@@ -167,15 +168,15 @@ struct HistoryView: View {
         )
     }
 
-    private func preferredFocusItem(for row: HistoryFocusRow) -> TVRowFocusItem<HistoryFocusRow>? {
+    private func preferredFocusItem(for row: HistoryFocusRow) -> HistoryFocusID? {
         switch row {
         case .headerActions:
             return viewModel.isRefreshingMetadata
-                ? TVRowFocusItem(row: .headerActions, index: 1, id: "clear")
-                : TVRowFocusItem(row: .headerActions, index: 0, id: "refresh")
+                ? HistoryFocusID(row: .headerActions, index: 1, id: "clear")
+                : HistoryFocusID(row: .headerActions, index: 0, id: "refresh")
         case .comicsGrid:
             guard let first = viewModel.items.first else { return nil }
-            return TVRowFocusItem(row: .comicsGrid, index: 0, id: first.id)
+            return HistoryFocusID(row: .comicsGrid, index: 0, id: first.id)
         }
     }
 

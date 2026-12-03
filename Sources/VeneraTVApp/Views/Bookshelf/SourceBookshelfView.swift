@@ -15,6 +15,8 @@ private enum BookshelfFocusRow: Hashable {
     case loadMore
 }
 
+private typealias BookshelfFocusID = TVRowFocusItem<BookshelfFocusRow>
+
 /// Tab 3: Per-source account bookshelf.
 /// Strictly displays each comic source's own account-bound remote favorites (single-folder or multi-folder),
 /// with NO cross-source local bookshelf. Press Play/Pause on the remote to open/close the source drawer.
@@ -28,7 +30,7 @@ struct SourceBookshelfView: View {
     @State private var isSourceSidebarPresented = false
     @State private var isSourceOrderPresented = false
     @FocusState private var focusedSidebarSourceKey: String?
-    @FocusState private var focusedItem: TVRowFocusItem<BookshelfFocusRow>?
+    @FocusState private var focusedItem: BookshelfFocusID?
 
     var body: some View {
         Group {
@@ -302,7 +304,7 @@ struct SourceBookshelfView: View {
                 Label("刷新", systemImage: "arrow.clockwise")
             }
             .buttonStyle(TVPillButtonStyle())
-            .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 0, id: "refresh"))
+            .focused($focusedItem, equals: BookshelfFocusID(row: .headerActions, index: 0, id: "refresh"))
 
             if source.account != nil && source.account?.supportsLogout == true {
                 Button(role: .destructive) {
@@ -313,7 +315,7 @@ struct SourceBookshelfView: View {
                     Label("退出账号", systemImage: "rectangle.portrait.and.arrow.right")
                 }
                 .buttonStyle(TVPillButtonStyle(tint: .red))
-                .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 1, id: "logout"))
+                .focused($focusedItem, equals: BookshelfFocusID(row: .headerActions, index: 1, id: "logout"))
             }
         }
         .padding(.horizontal, TVLayout.horizontalPadding)
@@ -356,7 +358,7 @@ struct SourceBookshelfView: View {
                         Label("新建收藏夹", systemImage: "folder.badge.plus")
                     }
                     .buttonStyle(TVPillButtonStyle())
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .folderHeader, index: 0, id: "new-folder"))
+                    .focused($focusedItem, equals: BookshelfFocusID(row: .folderHeader, index: 0, id: "new-folder"))
                 }
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
@@ -375,7 +377,7 @@ struct SourceBookshelfView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 16) {
                             ForEach(Array(viewModel.folders.enumerated()), id: \.element.id) { fIdx, folder in
-                                let item = TVRowFocusItem(row: .folders, index: fIdx, id: folder.id)
+                                let item = BookshelfFocusID(row: .folders, index: fIdx, id: folder.id)
                                 Button(folder.name) {
                                     Task {
                                         await viewModel.selectFolder(folder)
@@ -460,7 +462,7 @@ struct SourceBookshelfView: View {
                             }
                         }
                     }
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .comicsGrid, index: idx, id: comic.uniqueID))
+                    .focused($focusedItem, equals: BookshelfFocusID(row: .comicsGrid, index: idx, id: comic.uniqueID))
                     .onAppear {
                         if comic.id == viewModel.comics.last?.id, viewModel.hasMoreComics {
                             Task { await viewModel.loadMoreComics() }
@@ -484,7 +486,7 @@ struct SourceBookshelfView: View {
                         }
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: true))
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .loadMore, index: 0, id: "load-more"))
+                    .focused($focusedItem, equals: BookshelfFocusID(row: .loadMore, index: 0, id: "load-more"))
                     .disabled(viewModel.isLoadingMoreComics)
                     Spacer()
                 }
@@ -516,26 +518,26 @@ struct SourceBookshelfView: View {
     private func preferredFocusItem(
         for row: BookshelfFocusRow,
         source: ComicSourceDescriptor
-    ) -> TVRowFocusItem<BookshelfFocusRow>? {
+    ) -> BookshelfFocusID? {
         switch row {
         case .headerActions:
-            return TVRowFocusItem(row: .headerActions, index: 0, id: "refresh")
+            return BookshelfFocusID(row: .headerActions, index: 0, id: "refresh")
         case .folderHeader:
             return source.favorites?.supportsAddFolder == true
-                ? TVRowFocusItem(row: .folderHeader, index: 0, id: "new-folder")
+                ? BookshelfFocusID(row: .folderHeader, index: 0, id: "new-folder")
                 : nil
         case .folders:
             guard !viewModel.folders.isEmpty else { return nil }
             if let selected = viewModel.selectedFolder,
                let idx = viewModel.folders.firstIndex(where: { $0.id == selected.id }) {
-                return TVRowFocusItem(row: .folders, index: idx, id: selected.id)
+                return BookshelfFocusID(row: .folders, index: idx, id: selected.id)
             }
-            return TVRowFocusItem(row: .folders, index: 0, id: viewModel.folders[0].id)
+            return BookshelfFocusID(row: .folders, index: 0, id: viewModel.folders[0].id)
         case .comicsGrid:
             guard let first = viewModel.comics.first else { return nil }
-            return TVRowFocusItem(row: .comicsGrid, index: 0, id: first.uniqueID)
+            return BookshelfFocusID(row: .comicsGrid, index: 0, id: first.uniqueID)
         case .loadMore:
-            return viewModel.isLoadingMoreComics ? nil : TVRowFocusItem(row: .loadMore, index: 0, id: "load-more")
+            return viewModel.isLoadingMoreComics ? nil : BookshelfFocusID(row: .loadMore, index: 0, id: "load-more")
         }
     }
 

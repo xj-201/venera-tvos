@@ -8,13 +8,15 @@ private enum SourceSearchFocusRow: Hashable {
     case loadMore
 }
 
+private typealias SourceSearchFocusID = TVRowFocusItem<SourceSearchFocusRow>
+
 /// Single-source paginated search grid with per-source `SearchOptionGroup` filters.
 struct SourceSearchResultView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: SearchViewModel
     let onSelectComic: (Comic) -> Void
 
-    @FocusState private var focusedItem: TVRowFocusItem<SourceSearchFocusRow>?
+    @FocusState private var focusedItem: SourceSearchFocusID?
 
     var body: some View {
         ScrollView {
@@ -40,45 +42,7 @@ struct SourceSearchResultView: View {
                         message: "尝试调整关键词或筛选选项后再试。"
                     )
                 } else {
-                    LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
-                        ForEach(Array(viewModel.drilldownComics.enumerated()), id: \.element.id) { idx, comic in
-                            ComicCardView(
-                                comic: comic,
-                                imageCache: appViewModel.imageCache,
-                                onSelect: { onSelectComic(comic) }
-                            )
-                            .focused($focusedItem, equals: TVRowFocusItem(row: .comicsGrid, index: idx, id: comic.uniqueID))
-                            .onAppear {
-                                if comic.id == viewModel.drilldownComics.last?.id,
-                                   viewModel.hasMoreDrilldown {
-                                    Task { await viewModel.loadMoreDrilldown() }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, TVLayout.horizontalPadding)
-                    .tvFullWidthFocusSection()
-
-                    if viewModel.hasMoreDrilldown {
-                        HStack {
-                            Spacer()
-                            Button {
-                                Task { await viewModel.loadMoreDrilldown() }
-                            } label: {
-                                if viewModel.isLoadingMoreDrilldown {
-                                    ProgressView()
-                                } else {
-                                    Text("加载下一页")
-                                }
-                            }
-                            .buttonStyle(TVPillButtonStyle(isSelected: true))
-                            .focused($focusedItem, equals: TVRowFocusItem(row: .loadMore, index: 0, id: "load-more"))
-                            .disabled(viewModel.isLoadingMoreDrilldown)
-                            Spacer()
-                        }
-                        .padding(.vertical, 20)
-                        .tvFullWidthFocusSection()
-                    }
+                    comicsGridSection
                 }
             }
             .padding(.vertical, TVLayout.verticalPadding)
@@ -92,10 +56,54 @@ struct SourceSearchResultView: View {
         )
     }
 
+    private var comicsGridSection: some View {
+        Group {
+            LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
+                ForEach(Array(viewModel.drilldownComics.enumerated()), id: \.element.id) { idx, comic in
+                    ComicCardView(
+                        comic: comic,
+                        imageCache: appViewModel.imageCache,
+                        onSelect: { onSelectComic(comic) }
+                    )
+                    .focused($focusedItem, equals: SourceSearchFocusID(row: .comicsGrid, index: idx, id: comic.uniqueID))
+                    .onAppear {
+                        if comic.id == viewModel.drilldownComics.last?.id,
+                           viewModel.hasMoreDrilldown {
+                            Task { await viewModel.loadMoreDrilldown() }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, TVLayout.horizontalPadding)
+            .tvFullWidthFocusSection()
+
+            if viewModel.hasMoreDrilldown {
+                HStack {
+                    Spacer()
+                    Button {
+                        Task { await viewModel.loadMoreDrilldown() }
+                    } label: {
+                        if viewModel.isLoadingMoreDrilldown {
+                            ProgressView()
+                        } else {
+                            Text("加载下一页")
+                        }
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: true))
+                    .focused($focusedItem, equals: SourceSearchFocusID(row: .loadMore, index: 0, id: "load-more"))
+                    .disabled(viewModel.isLoadingMoreDrilldown)
+                    Spacer()
+                }
+                .padding(.vertical, 20)
+                .tvFullWidthFocusSection()
+            }
+        }
+    }
+
     private var keywordHeaderBar: some View {
         HStack(spacing: 20) {
             TextField("源内搜索关键词", text: $viewModel.drilldownKeyword)
-                .focused($focusedItem, equals: TVRowFocusItem(row: .keywordHeader, index: 0, id: "input"))
+                .focused($focusedItem, equals: SourceSearchFocusID(row: .keywordHeader, index: 0, id: "input"))
                 .submitLabel(.search)
                 .onSubmit {
                     Task { await viewModel.reloadDrilldown() }
@@ -107,7 +115,7 @@ struct SourceSearchResultView: View {
                 Label("重新搜索", systemImage: "magnifyingglass")
             }
             .buttonStyle(TVPillButtonStyle(isSelected: true))
-            .focused($focusedItem, equals: TVRowFocusItem(row: .keywordHeader, index: 1, id: "search"))
+            .focused($focusedItem, equals: SourceSearchFocusID(row: .keywordHeader, index: 1, id: "search"))
         }
         .padding(.horizontal, TVLayout.horizontalPadding)
         .tvFullWidthFocusSection()
@@ -116,50 +124,53 @@ struct SourceSearchResultView: View {
     private var searchOptionsSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             ForEach(Array(viewModel.drilldownOptionGroups.enumerated()), id: \.element.id) { groupIndex, group in
-                VStack(alignment: .leading, spacing: 10) {
-                    if !group.label.isEmpty {
-                        Text(group.label)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, TVLayout.horizontalPadding)
-                    }
+                optionGroupRow(groupIndex: groupIndex, group: group)
+            }
+        }
+    }
 
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 14) {
-                                let selectedVal = viewModel.drilldownSelectedOptions.indices.contains(groupIndex)
-                                    ? viewModel.drilldownSelectedOptions[groupIndex]
-                                    : group.defaultValue
+    private func optionGroupRow(groupIndex: Int, group: SearchOptionGroup) -> some View {
+        let selectedVal: String = viewModel.drilldownSelectedOptions.indices.contains(groupIndex)
+            ? viewModel.drilldownSelectedOptions[groupIndex]
+            : group.defaultValue
+        return VStack(alignment: .leading, spacing: 10) {
+            if !group.label.isEmpty {
+                Text(group.label)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+            }
 
-                                ForEach(Array(group.options.enumerated()), id: \.element.id) { optIdx, option in
-                                    let item = TVRowFocusItem(row: .optionGroup(groupIndex), index: optIdx, id: option.value)
-                                    Button(option.label) {
-                                        Task {
-                                            await viewModel.selectDrilldownOption(
-                                                groupIndex: groupIndex,
-                                                value: option.value
-                                            )
-                                        }
-                                    }
-                                    .buttonStyle(TVPillButtonStyle(isSelected: selectedVal == option.value))
-                                    .focused($focusedItem, equals: item)
-                                    .id(item)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(Array(group.options.enumerated()), id: \.element.id) { optIdx, option in
+                            let item = SourceSearchFocusID(row: .optionGroup(groupIndex), index: optIdx, id: option.value)
+                            Button(option.label) {
+                                Task {
+                                    await viewModel.selectDrilldownOption(
+                                        groupIndex: groupIndex,
+                                        value: option.value
+                                    )
                                 }
                             }
-                            .padding(.horizontal, TVLayout.horizontalPadding)
-                            .padding(.vertical, 4)
-                        }
-                        .onChange(of: focusedItem) { _, newValue in
-                            if let newValue, newValue.row == .optionGroup(groupIndex) {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
-                                }
-                            }
+                            .buttonStyle(TVPillButtonStyle(isSelected: selectedVal == option.value))
+                            .focused($focusedItem, equals: item)
+                            .id(item)
                         }
                     }
-                    .tvFullWidthFocusSection()
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .padding(.vertical, 4)
+                }
+                .onChange(of: focusedItem) { _, newValue in
+                    if let newValue, newValue.row == .optionGroup(groupIndex) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                        }
+                    }
                 }
             }
+            .tvFullWidthFocusSection()
         }
     }
 
@@ -175,10 +186,10 @@ struct SourceSearchResultView: View {
         return rows
     }
 
-    private func preferredItem(for row: SourceSearchFocusRow) -> TVRowFocusItem<SourceSearchFocusRow>? {
+    private func preferredItem(for row: SourceSearchFocusRow) -> SourceSearchFocusID? {
         switch row {
         case .keywordHeader:
-            return TVRowFocusItem(row: .keywordHeader, index: 0, id: "input")
+            return SourceSearchFocusID(row: .keywordHeader, index: 0, id: "input")
 
         case .optionGroup(let groupIndex):
             guard viewModel.drilldownOptionGroups.indices.contains(groupIndex) else { return nil }
@@ -188,16 +199,16 @@ struct SourceSearchResultView: View {
                 ? viewModel.drilldownSelectedOptions[groupIndex]
                 : viewModel.drilldownOptionGroups[groupIndex].defaultValue
             if let idx = options.firstIndex(where: { $0.value == selectedVal }) {
-                return TVRowFocusItem(row: .optionGroup(groupIndex), index: idx, id: options[idx].value)
+                return SourceSearchFocusID(row: .optionGroup(groupIndex), index: idx, id: options[idx].value)
             }
-            return TVRowFocusItem(row: .optionGroup(groupIndex), index: 0, id: options[0].value)
+            return SourceSearchFocusID(row: .optionGroup(groupIndex), index: 0, id: options[0].value)
 
         case .comicsGrid:
             guard let first = viewModel.drilldownComics.first else { return nil }
-            return TVRowFocusItem(row: .comicsGrid, index: 0, id: first.uniqueID)
+            return SourceSearchFocusID(row: .comicsGrid, index: 0, id: first.uniqueID)
 
         case .loadMore:
-            return viewModel.isLoadingMoreDrilldown ? nil : TVRowFocusItem(row: .loadMore, index: 0, id: "load-more")
+            return viewModel.isLoadingMoreDrilldown ? nil : SourceSearchFocusID(row: .loadMore, index: 0, id: "load-more")
         }
     }
 }

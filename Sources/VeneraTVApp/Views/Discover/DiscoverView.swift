@@ -23,6 +23,8 @@ private enum DiscoverFocusRow: Hashable {
     case loadMore
 }
 
+private typealias DiscoverFocusID = TVRowFocusItem<DiscoverFocusRow>
+
 /// Tab 1: Discover page supporting source switching, explore shelves/grids/mixed feeds,
 /// category entry, and rankings.
 struct DiscoverView: View {
@@ -31,7 +33,7 @@ struct DiscoverView: View {
 
     @State private var navPath: [DiscoverRoute] = []
     @State private var isSourceOrderPresented = false
-    @FocusState private var focusedItem: TVRowFocusItem<DiscoverFocusRow>?
+    @FocusState private var focusedItem: DiscoverFocusID?
 
     var body: some View {
         NavigationStack(path: $navPath) {
@@ -174,7 +176,7 @@ struct DiscoverView: View {
                     Label("分类浏览", systemImage: "square.grid.2x2")
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 0, id: "categories"))
+                .focused($focusedItem, equals: DiscoverFocusID(row: .headerActions, index: 0, id: "categories"))
             }
 
             if viewModel.selectedSource?.ranking != nil {
@@ -184,7 +186,7 @@ struct DiscoverView: View {
                     Label("排行榜", systemImage: "chart.bar.fill")
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 1, id: "rankings"))
+                .focused($focusedItem, equals: DiscoverFocusID(row: .headerActions, index: 1, id: "rankings"))
             }
 
             Button {
@@ -195,7 +197,7 @@ struct DiscoverView: View {
                 Label("刷新", systemImage: "arrow.clockwise")
             }
             .buttonStyle(TVPillButtonStyle())
-            .focused($focusedItem, equals: TVRowFocusItem(row: .headerActions, index: 2, id: "refresh"))
+            .focused($focusedItem, equals: DiscoverFocusID(row: .headerActions, index: 2, id: "refresh"))
         }
         .padding(.horizontal, TVLayout.horizontalPadding)
         .tvFullWidthFocusSection()
@@ -207,7 +209,7 @@ struct DiscoverView: View {
                 HStack(spacing: 18) {
                     let subsetKeys = viewModel.availableSources.map(\.key)
                     ForEach(Array(viewModel.availableSources.enumerated()), id: \.element.key) { index, source in
-                        let item = TVRowFocusItem(row: .sources, index: index, id: source.key)
+                        let item = DiscoverFocusID(row: .sources, index: index, id: source.key)
                         Button(source.name) {
                             Task {
                                 await viewModel.selectSource(source.key)
@@ -259,7 +261,7 @@ struct DiscoverView: View {
                             page.title,
                             localeIdentifier: Locale.current.identifier
                         ) ?? page.title
-                        let item = TVRowFocusItem(row: .exploreSubpages, index: index, id: "\(index)")
+                        let item = DiscoverFocusID(row: .exploreSubpages, index: index, id: "\(index)")
 
                         Button(localizedTitle) {
                             Task {
@@ -307,7 +309,7 @@ struct DiscoverView: View {
                         navPath.append(.categories)
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: true))
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .emptyCategoryAction, index: 0, id: "open-cat"))
+                    .focused($focusedItem, equals: DiscoverFocusID(row: .emptyCategoryAction, index: 0, id: "open-cat"))
                     .padding(.top, 6)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -377,7 +379,7 @@ struct DiscoverView: View {
                     LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
                         ForEach(Array(comics.enumerated()), id: \.element.id) { cIdx, comic in
                             discoverComicCard(comic)
-                                .focused($focusedItem, equals: TVRowFocusItem(row: .mixedGrid(idx), index: cIdx, id: comic.uniqueID))
+                                .focused($focusedItem, equals: DiscoverFocusID(row: .mixedGrid(idx), index: cIdx, id: comic.uniqueID))
                         }
                     }
                     .padding(.horizontal, TVLayout.horizontalPadding)
@@ -408,7 +410,7 @@ struct DiscoverView: View {
                         Label("查看更多", systemImage: "chevron.right")
                     }
                     .buttonStyle(TVPillButtonStyle())
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .partHeader(partIndex), index: 0, id: "more-\(partIndex)"))
+                    .focused($focusedItem, equals: DiscoverFocusID(row: .partHeader(partIndex), index: 0, id: "more-\(partIndex)"))
                 }
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
@@ -418,7 +420,7 @@ struct DiscoverView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 36) {
                         ForEach(Array(part.comics.enumerated()), id: \.element.id) { cIdx, comic in
-                            let cardItem = TVRowFocusItem(row: .partShelf(partIndex), index: cIdx, id: comic.uniqueID)
+                            let cardItem = DiscoverFocusID(row: .partShelf(partIndex), index: cIdx, id: comic.uniqueID)
                             discoverComicCard(comic)
                                 .focused($focusedItem, equals: cardItem)
                                 .id(cardItem)
@@ -451,7 +453,7 @@ struct DiscoverView: View {
                 LazyVGrid(columns: TVLayout.posterGridColumns, spacing: TVLayout.cardSpacing) {
                     ForEach(Array(comics.enumerated()), id: \.element.id) { cIdx, comic in
                         discoverComicCard(comic)
-                            .focused($focusedItem, equals: TVRowFocusItem(row: .exploreGrid, index: cIdx, id: comic.uniqueID))
+                            .focused($focusedItem, equals: DiscoverFocusID(row: .exploreGrid, index: cIdx, id: comic.uniqueID))
                             .onAppear {
                                 if comic.id == comics.last?.id, viewModel.hasMoreExplorePages {
                                     Task { await viewModel.loadMoreExplore() }
@@ -482,7 +484,7 @@ struct DiscoverView: View {
                 }
             }
             .buttonStyle(TVPillButtonStyle(isSelected: true))
-            .focused($focusedItem, equals: TVRowFocusItem(row: .loadMore, index: 0, id: "load-more"))
+            .focused($focusedItem, equals: DiscoverFocusID(row: .loadMore, index: 0, id: "load-more"))
             .disabled(viewModel.isLoadingMoreExplore)
             Spacer()
         }
@@ -567,37 +569,37 @@ struct DiscoverView: View {
         return rows
     }
 
-    private func preferredFocusItem(for row: DiscoverFocusRow) -> TVRowFocusItem<DiscoverFocusRow>? {
+    private func preferredFocusItem(for row: DiscoverFocusRow) -> DiscoverFocusID? {
         switch row {
         case .headerActions:
             if viewModel.selectedSource?.supportsCategory == true {
-                return TVRowFocusItem(row: .headerActions, index: 0, id: "categories")
+                return DiscoverFocusID(row: .headerActions, index: 0, id: "categories")
             }
             if viewModel.selectedSource?.ranking != nil {
-                return TVRowFocusItem(row: .headerActions, index: 1, id: "rankings")
+                return DiscoverFocusID(row: .headerActions, index: 1, id: "rankings")
             }
-            return TVRowFocusItem(row: .headerActions, index: 2, id: "refresh")
+            return DiscoverFocusID(row: .headerActions, index: 2, id: "refresh")
 
         case .sources:
             guard !viewModel.availableSources.isEmpty else { return nil }
             if let key = viewModel.selectedSourceKey,
                let idx = viewModel.availableSources.firstIndex(where: { $0.key == key }) {
-                return TVRowFocusItem(row: .sources, index: idx, id: key)
+                return DiscoverFocusID(row: .sources, index: idx, id: key)
             }
-            return TVRowFocusItem(row: .sources, index: 0, id: viewModel.availableSources[0].key)
+            return DiscoverFocusID(row: .sources, index: 0, id: viewModel.availableSources[0].key)
 
         case .exploreSubpages:
             guard !viewModel.explorePages.isEmpty else { return nil }
             let idx = viewModel.explorePages.indices.contains(viewModel.selectedExploreIndex)
                 ? viewModel.selectedExploreIndex
                 : 0
-            return TVRowFocusItem(row: .exploreSubpages, index: idx, id: "\(idx)")
+            return DiscoverFocusID(row: .exploreSubpages, index: idx, id: "\(idx)")
 
         case .emptyCategoryAction:
-            return TVRowFocusItem(row: .emptyCategoryAction, index: 0, id: "open-cat")
+            return DiscoverFocusID(row: .emptyCategoryAction, index: 0, id: "open-cat")
 
         case .partHeader(let idx):
-            return TVRowFocusItem(row: .partHeader(idx), index: 0, id: "more-\(idx)")
+            return DiscoverFocusID(row: .partHeader(idx), index: 0, id: "more-\(idx)")
 
         case .partShelf(let idx):
             let comics: [Comic]
@@ -610,20 +612,20 @@ struct DiscoverView: View {
                 comics = viewModel.exploreParts[idx].comics
             }
             guard let first = comics.first else { return nil }
-            return TVRowFocusItem(row: .partShelf(idx), index: 0, id: first.uniqueID)
+            return DiscoverFocusID(row: .partShelf(idx), index: 0, id: first.uniqueID)
 
         case .mixedGrid(let idx):
             guard viewModel.exploreMixedItems.indices.contains(idx),
                   case .comics(let comics) = viewModel.exploreMixedItems[idx],
                   let first = comics.first else { return nil }
-            return TVRowFocusItem(row: .mixedGrid(idx), index: 0, id: first.uniqueID)
+            return DiscoverFocusID(row: .mixedGrid(idx), index: 0, id: first.uniqueID)
 
         case .exploreGrid:
             guard let first = viewModel.exploreComics.first else { return nil }
-            return TVRowFocusItem(row: .exploreGrid, index: 0, id: first.uniqueID)
+            return DiscoverFocusID(row: .exploreGrid, index: 0, id: first.uniqueID)
 
         case .loadMore:
-            return viewModel.isLoadingMoreExplore ? nil : TVRowFocusItem(row: .loadMore, index: 0, id: "load-more")
+            return viewModel.isLoadingMoreExplore ? nil : DiscoverFocusID(row: .loadMore, index: 0, id: "load-more")
         }
     }
 }

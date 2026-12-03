@@ -216,6 +216,8 @@ private enum SearchContentFocusRow: Hashable {
     case groupShelf(Int)
 }
 
+private typealias SearchContentFocusID = TVRowFocusItem<SearchContentFocusRow>
+
 /// Reusable multi-source aggregated search UI shared between Tab 2 and pushed tag searches.
 struct AggregatedSearchContentView: View {
     let appViewModel: AppViewModel
@@ -225,7 +227,7 @@ struct AggregatedSearchContentView: View {
     let onSelectComic: (Comic) -> Void
     let onOpenDrilldown: (String) -> Void
 
-    @FocusState private var focusedItem: TVRowFocusItem<SearchContentFocusRow>?
+    @FocusState private var focusedItem: SearchContentFocusID?
     @State private var onlyShowExactTagMatches = false
     @State private var isSourceOrderPresented = false
 
@@ -249,7 +251,7 @@ struct AggregatedSearchContentView: View {
                                 )
                             }
                             .buttonStyle(TVPillButtonStyle(isSelected: onlyShowExactTagMatches, tint: .teal))
-                            .focused($focusedItem, equals: TVRowFocusItem(row: .tagHeader, index: 0, id: "tag-filter"))
+                            .focused($focusedItem, equals: SearchContentFocusID(row: .tagHeader, index: 0, id: "tag-filter"))
                         }
                     }
                     .padding(.horizontal, TVLayout.horizontalPadding)
@@ -284,7 +286,7 @@ struct AggregatedSearchContentView: View {
     private var searchInputSection: some View {
         HStack(spacing: 20) {
             TextField("输入漫画名、作者、标签或禁漫数字 ID（如 97186）", text: $viewModel.keyword)
-                .focused($focusedItem, equals: TVRowFocusItem(row: .searchInput, index: 0, id: "input"))
+                .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 0, id: "input"))
                 .autocorrectionDisabled(true)
                 .submitLabel(.search)
                 .onSubmit {
@@ -297,14 +299,14 @@ struct AggregatedSearchContentView: View {
                 Label(viewModel.isSearching ? "搜索中" : "搜索", systemImage: "magnifyingglass")
             }
             .buttonStyle(TVPillButtonStyle(isSelected: true))
-            .focused($focusedItem, equals: TVRowFocusItem(row: .searchInput, index: 1, id: "submit"))
+            .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 1, id: "submit"))
 
             if viewModel.isSearching {
                 Button("取消") {
                     viewModel.cancelSearch()
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: TVRowFocusItem(row: .searchInput, index: 2, id: "cancel"))
+                .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 2, id: "cancel"))
             }
         }
         .padding(.horizontal, TVLayout.horizontalPadding)
@@ -350,7 +352,7 @@ struct AggregatedSearchContentView: View {
                     viewModel.selectAllSources()
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: TVRowFocusItem(row: .sourceFilterHeader, index: 0, id: "select-all"))
+                .focused($focusedItem, equals: SearchContentFocusID(row: .sourceFilterHeader, index: 0, id: "select-all"))
 
                 Text("点击漫画源可勾选 / 取消（长按可调序）")
                     .font(.caption)
@@ -378,7 +380,7 @@ struct AggregatedSearchContentView: View {
                         }
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .indigo))
-                    .focused($focusedItem, equals: TVRowFocusItem(row: .sourceChips, index: index, id: source.key))
+                    .focused($focusedItem, equals: SearchContentFocusID(row: .sourceChips, index: index, id: source.key))
                     .contextMenu {
                         if index > 0 {
                             Button("置顶") {
@@ -416,7 +418,7 @@ struct AggregatedSearchContentView: View {
                     viewModel.clearSearchHistory()
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: TVRowFocusItem(row: .historyHeader, index: 0, id: "clear-history"))
+                .focused($focusedItem, equals: SearchContentFocusID(row: .historyHeader, index: 0, id: "clear-history"))
 
                 Spacer()
             }
@@ -427,7 +429,7 @@ struct AggregatedSearchContentView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 14) {
                         ForEach(Array(viewModel.searchHistory.enumerated()), id: \.element) { idx, term in
-                            let item = TVRowFocusItem(row: .historyChips, index: idx, id: term)
+                            let item = SearchContentFocusID(row: .historyChips, index: idx, id: term)
                             Button(term) {
                                 submitSearch(overrideKeyword: term)
                             }
@@ -505,7 +507,7 @@ struct AggregatedSearchContentView: View {
                     Label("深入搜索 / 筛选", systemImage: "chevron.right")
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: TVRowFocusItem(row: .groupHeader(groupIndex), index: 0, id: "drill-\(group.sourceKey)"))
+                .focused($focusedItem, equals: SearchContentFocusID(row: .groupHeader(groupIndex), index: 0, id: "drill-\(group.sourceKey)"))
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
             .tvFullWidthFocusSection()
@@ -546,7 +548,7 @@ struct AggregatedSearchContentView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: 36) {
                                 ForEach(Array(visibleComics.enumerated()), id: \.element.id) { cIdx, comic in
-                                    let cardItem = TVRowFocusItem(row: .groupShelf(groupIndex), index: cIdx, id: comic.uniqueID)
+                                    let cardItem = SearchContentFocusID(row: .groupShelf(groupIndex), index: cIdx, id: comic.uniqueID)
                                     ComicCardView(
                                         comic: comic,
                                         imageCache: appViewModel.imageCache,
@@ -607,34 +609,34 @@ struct AggregatedSearchContentView: View {
         return rows
     }
 
-    private func preferredFocusItem(for row: SearchContentFocusRow) -> TVRowFocusItem<SearchContentFocusRow>? {
+    private func preferredFocusItem(for row: SearchContentFocusRow) -> SearchContentFocusID? {
         switch row {
         case .tagHeader:
-            return TVRowFocusItem(row: .tagHeader, index: 0, id: "tag-filter")
+            return SearchContentFocusID(row: .tagHeader, index: 0, id: "tag-filter")
 
         case .searchInput:
-            return TVRowFocusItem(row: .searchInput, index: 0, id: "input")
+            return SearchContentFocusID(row: .searchInput, index: 0, id: "input")
 
         case .sourceFilterHeader:
-            return TVRowFocusItem(row: .sourceFilterHeader, index: 0, id: "select-all")
+            return SearchContentFocusID(row: .sourceFilterHeader, index: 0, id: "select-all")
 
         case .sourceChips:
             guard !viewModel.searchableSources.isEmpty else { return nil }
             if let idx = viewModel.searchableSources.firstIndex(where: { viewModel.isSourceSelected($0.key) }) {
-                return TVRowFocusItem(row: .sourceChips, index: idx, id: viewModel.searchableSources[idx].key)
+                return SearchContentFocusID(row: .sourceChips, index: idx, id: viewModel.searchableSources[idx].key)
             }
-            return TVRowFocusItem(row: .sourceChips, index: 0, id: viewModel.searchableSources[0].key)
+            return SearchContentFocusID(row: .sourceChips, index: 0, id: viewModel.searchableSources[0].key)
 
         case .historyHeader:
-            return TVRowFocusItem(row: .historyHeader, index: 0, id: "clear-history")
+            return SearchContentFocusID(row: .historyHeader, index: 0, id: "clear-history")
 
         case .historyChips:
             guard let first = viewModel.searchHistory.first else { return nil }
-            return TVRowFocusItem(row: .historyChips, index: 0, id: first)
+            return SearchContentFocusID(row: .historyChips, index: 0, id: first)
 
         case .groupHeader(let idx):
             guard viewModel.groups.indices.contains(idx) else { return nil }
-            return TVRowFocusItem(row: .groupHeader(idx), index: 0, id: "drill-\(viewModel.groups[idx].sourceKey)")
+            return SearchContentFocusID(row: .groupHeader(idx), index: 0, id: "drill-\(viewModel.groups[idx].sourceKey)")
 
         case .groupShelf(let idx):
             guard viewModel.groups.indices.contains(idx),
@@ -642,7 +644,7 @@ struct AggregatedSearchContentView: View {
                   let first = filteredComics(for: page).first else {
                 return nil
             }
-            return TVRowFocusItem(row: .groupShelf(idx), index: 0, id: first.uniqueID)
+            return SearchContentFocusID(row: .groupShelf(idx), index: 0, id: first.uniqueID)
         }
     }
 }
