@@ -439,8 +439,8 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
             id: "cm1",
             sourceKey: "copy_manga",
             title: "Copy Title",
-            subtitle: "Sub",
             cover: "https://example.com/cm.jpg",
+            subtitle: "Sub",
             tags: ["搞笑", "校园", "日常", "治愈"]
         )
         XCTAssertFalse(ComicMetadataEnricher.shouldEnrich(copyComic, requestedFields: [.author, .updatedAt, .chapterCount]))
