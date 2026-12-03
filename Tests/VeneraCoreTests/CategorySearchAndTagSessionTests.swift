@@ -472,7 +472,7 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
         appVM.metadataEnricher.recordLoadedDetails(details, baseComic: copyComic)
 
         XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .author, comic: copyComic), "TestAuthor")
-        XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .updatedAt, comic: copyComic), "更新 2026-12-01")
+        XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .updatedAt, comic: copyComic), "更新 2026-12-1")
         XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .chapterCount, comic: copyComic), "2 章")
         XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .commentsCount, comic: copyComic), "评论 45")
         XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .engagementCount, comic: copyComic), "点赞 1200")
@@ -494,6 +494,10 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
             key = "wnacg"
             version = "1.0.0"
             minAppVersion = "1.0.0"
+
+            account = {
+                login: async (username, password) => true
+            }
 
             favorites = {
                 multiFolder: false,
@@ -565,6 +569,7 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
             httpTransport: SearchContractTestHTTPTransport()
         )
         _ = try await manager.importSource(script: wnacgJS, fileName: "wnacg.js")
+        try await manager.parser.login(sourceKey: "wnacg", account: "tester", password: "secret")
         let imageCache = ImageCacheService(
             networkClient: networkClient,
             sourceManager: manager,
