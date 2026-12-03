@@ -172,7 +172,8 @@ struct ComicCardView<MenuContent: View>: View {
                 }
                 .frame(width: resolvedWidth, alignment: .leading)
             }
-            .frame(width: resolvedWidth, maxHeight: .infinity, alignment: .topLeading)
+            .frame(width: resolvedWidth, alignment: .topLeading)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
         }
         .buttonStyle(TVPosterCardButtonStyle())
         .contextMenu {
