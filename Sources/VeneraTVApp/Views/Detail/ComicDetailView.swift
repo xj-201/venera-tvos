@@ -218,8 +218,29 @@ struct ComicDetailView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if let updated = viewModel.details?.findUpdateTime() ?? viewModel.details?.updateTime ?? viewModel.details?.uploadTime {
-                Label("更新：\(updated)", systemImage: "calendar")
+            if let uploader = viewModel.details?.findUploaderOrGroupText(),
+               uploader != viewModel.details?.findAuthor() {
+                Label("上传 / 汉化组：\(uploader)", systemImage: "person.badge.shield.checkmark")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let status = viewModel.details?.findStatusText() {
+                Label("状态：\(status)", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let updated = viewModel.details?.findDisplayUpdateText() {
+                Label(updated.hasPrefix("更新") ? updated : "更新：\(updated)", systemImage: "calendar")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let uploadTime = viewModel.details?.uploadTime?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !uploadTime.isEmpty,
+               uploadTime != viewModel.details?.findDisplayUpdateText() {
+                Label("上传时间：\(uploadTime)", systemImage: "clock")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -235,6 +256,10 @@ struct ComicDetailView: View {
                 }
                 if let commentsCount = viewModel.details?.commentCount {
                     Label("\(commentsCount) 条评论", systemImage: "bubble.right")
+                        .foregroundStyle(.secondary)
+                }
+                if let pages = viewModel.details?.findPageCount() {
+                    Label("\(pages) 页", systemImage: "doc.plaintext")
                         .foregroundStyle(.secondary)
                 }
             }

@@ -618,4 +618,104 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
         XCTAssertNil(jmCommentsVM.comments[0].commentID)
         XCTAssertNotEqual(jmCommentsVM.comments[0].id, jmCommentsVM.comments[1].id)
     }
+
+    @MainActor
+    func testExtendedListAndDetailFieldsParsingAndDisplay() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "venera.extended.fields.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let multiFieldJS = """
+        class ExtendedFieldsSource extends ComicSource {
+            name = "扩展测试源"
+            key = "ext_src"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+            search = {
+                load: async (keyword, options, page) => ({
+                    comics: [
+                        new Comic({
+                            id: "e1",
+                            title: "Comic One",
+                            subTitle: "Subtitle Author",
+                            cover: "https://example.com/e1.jpg",
+                            description: "更新至第120话",
+                            maxPage: 48,
+                            language: "中文",
+                            updateTime: "2026-12-4",
+                            status: "连载中",
+                            author: "Real Author",
+                            score: 8.6
+                        })
+                    ],
+                    maxPage: 1
+                })
+            }
+            comic = {
+                loadInfo: async (id) => new ComicDetails({
+                    title: "Detail One",
+                    subtitle: "Sub",
+                    cover: "https://example.com/d1.jpg",
+                    status: "已完结",
+                    latestPublishAt: "每週五更新",
+                    tags: {
+                        "作者": ["原作者"],
+                        "地区": ["日本"],
+                        "年代": ["2024年"],
+                        "受众": ["少年"],
+                        "Chinese Team": ["某汉化组"],
+                        "更新": ["更新至：第99话"]
+                    },
+                    related: [
+                        new Comic({ id: "rel1", title: "Related Comic", cover: "https://example.com/r1.jpg" })
+                    ],
+                    chapters: { "1": "第1话" }
+                })
+            }
+        }
+        """
+
+        let appVM = try await makeAppViewModel(
+            in: dir,
+            suiteName: suiteName,
+            scripts: [("ext_src.js", multiFieldJS)]
+        )
+        await appVM.searchViewModel.search(keyword: "Comic")
+
+        guard case .loaded(let page) = appVM.searchViewModel.groups.first?.status,
+              let card = page.comics.first else {
+            return XCTFail("Expected loaded search result card")
+        }
+
+        // List-direct fields parsed cleanly from JS Comic object
+        XCTAssertEqual(card.updateTime, "2026-12-4")
+        XCTAssertEqual(card.status, "连载中")
+        XCTAssertEqual(card.author, "Real Author")
+        XCTAssertEqual(card.stars ?? 0, 4.3, accuracy: 0.001)
+        XCTAssertEqual(card.maxPage, 48)
+        XCTAssertEqual(card.language, "中文")
+
+        // Background enrichment is skipped when requested fields are already present on list card
+        XCTAssertFalse(ComicMetadataEnricher.shouldEnrich(card, requestedFields: [.updatedAt, .status, .author, .descriptionOrLatest, .pageCount, .language]))
+        XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .descriptionOrLatest, comic: card), "更新至第120话")
+        XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .pageCount, comic: card), "48 页")
+        XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .language, comic: card), "中文")
+        XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .status, comic: card), "连载中")
+        XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .updatedAt, comic: card), "更新 2026-12-4")
+
+        // Detail parsing handles init.js related->recommend, status, latestPublishAt, region/year, and uploader/team
+        let details = try await appVM.sourceManager.parser.loadComicInfo(sourceKey: "ext_src", comicId: "e2")
+        XCTAssertEqual(details.recommend?.map(\.id), ["rel1"])
+        XCTAssertEqual(details.findStatusText(), "已完结")
+        XCTAssertEqual(details.findDisplayUpdateText(), "每週五更新")
+        XCTAssertEqual(details.findRegionAndYearText(), "日本 · 2024年 · 少年")
+        XCTAssertEqual(details.findUploaderOrGroupText(), "某汉化组")
+
+        let detailOnlyCard = Comic(id: "e2", sourceKey: "ext_src", title: "Detail One", cover: "https://example.com/d1.jpg")
+        appVM.metadataEnricher.recordLoadedDetails(details, baseComic: detailOnlyCard)
+        XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .regionAndYear, comic: detailOnlyCard), "日本 · 2024年 · 少年")
+        XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .uploaderOrGroup, comic: detailOnlyCard), "某汉化组")
+    }
 }

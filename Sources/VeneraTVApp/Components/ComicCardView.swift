@@ -226,10 +226,29 @@ struct ComicCardView<MenuContent: View>: View {
                !subtitle.isEmpty {
                 return subtitle
             }
+            if !requestedDisplayFields.contains(.descriptionOrLatest) {
+                let desc = displayComic.description.trimmingCharacters(in: .whitespacesAndNewlines)
+                return desc.isEmpty ? nil : desc
+            }
+            return nil
+        case .descriptionOrLatest:
             let desc = displayComic.description.trimmingCharacters(in: .whitespacesAndNewlines)
             return desc.isEmpty ? nil : desc
         case .sourceName:
             return sourceName ?? displayComic.sourceKey
+        case .author:
+            return displayComic.author
+        case .updatedAt:
+            guard let updated = displayComic.updateTime?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !updated.isEmpty else { return nil }
+            return updated.hasPrefix("更新") ? updated : "更新 \(updated)"
+        case .pageCount:
+            guard let pages = displayComic.maxPage, pages > 0 else { return nil }
+            return "\(pages) 页"
+        case .language:
+            return displayComic.language
+        case .status:
+            return displayComic.status
         case .engagementCount:
             guard let metric = displayComic.preferredEngagementMetric else { return nil }
             let label = metric.isLikes ? "点赞" : "收藏"

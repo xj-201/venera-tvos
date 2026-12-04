@@ -3,6 +3,7 @@ import Foundation
 /// Metadata fields that users can choose to display below the fixed comic title on list/grid cards.
 public enum ComicListDisplayField: String, Codable, Hashable, Sendable, CaseIterable, Identifiable {
     case subtitle
+    case descriptionOrLatest
     case tags
     case sourceName
     case author
@@ -10,6 +11,11 @@ public enum ComicListDisplayField: String, Codable, Hashable, Sendable, CaseIter
     case engagementCount
     case commentsCount
     case chapterCount
+    case pageCount
+    case language
+    case status
+    case regionAndYear
+    case uploaderOrGroup
     case attributes
 
     public var id: String { rawValue }
@@ -19,6 +25,8 @@ public enum ComicListDisplayField: String, Codable, Hashable, Sendable, CaseIter
         switch self {
         case .subtitle:
             return "副标题"
+        case .descriptionOrLatest:
+            return "最新话 / 简介"
         case .tags:
             return "标签"
         case .sourceName:
@@ -33,6 +41,16 @@ public enum ComicListDisplayField: String, Codable, Hashable, Sendable, CaseIter
             return "评论数"
         case .chapterCount:
             return "章节数"
+        case .pageCount:
+            return "页数"
+        case .language:
+            return "语言"
+        case .status:
+            return "连载状态"
+        case .regionAndYear:
+            return "地区 / 年代 / 受众"
+        case .uploaderOrGroup:
+            return "上传者 / 汉化组"
         case .attributes:
             return "状态 / 分类属性"
         }
@@ -42,7 +60,9 @@ public enum ComicListDisplayField: String, Codable, Hashable, Sendable, CaseIter
     public var summaryDescription: String {
         switch self {
         case .subtitle:
-            return "漫画源卡片附带的副标题或简介"
+            return "漫画源卡片附带的副标题（通常为作者或别名）"
+        case .descriptionOrLatest:
+            return "卡片返回的最新章节、更新摘要或简介（免额外请求）"
         case .tags:
             return "最多展示前几项题材或内容标签"
         case .sourceName:
@@ -50,24 +70,34 @@ public enum ComicListDisplayField: String, Codable, Hashable, Sendable, CaseIter
         case .author:
             return "作者或画师信息（部分源需拉取详情）"
         case .updatedAt:
-            return "最近更新时间（部分源需拉取详情）"
+            return "最近更新时间（Komiic等直出，其余需拉取详情）"
         case .engagementCount:
             return "点赞数或收藏数"
         case .commentsCount:
             return "评论总数（部分源需拉取详情）"
         case .chapterCount:
             return "总章节数（部分源需拉取详情）"
+        case .pageCount:
+            return "总页数（Picacg/nhentai/EH等列表直出）"
+        case .language:
+            return "作品语言标签（多语言及外文源适用）"
+        case .status:
+            return "连载或完结状态（部分源需拉取详情）"
+        case .regionAndYear:
+            return "地区、年代与受众信息（漫画柜/MYCOMIC等，需详情）"
+        case .uploaderOrGroup:
+            return "上传者、汉化组或社团信息（部分源需拉取详情）"
         case .attributes:
-            return "连载状态、分类、语言或评分属性"
+            return "连载状态、分类、语言与评分综合属性"
         }
     }
 
     /// Whether displaying this field on list cards may require fetching `ComicDetails` when absent on `Comic`.
     public var requiresDetailLookup: Bool {
         switch self {
-        case .author, .updatedAt, .commentsCount, .chapterCount, .attributes:
+        case .author, .updatedAt, .commentsCount, .chapterCount, .status, .regionAndYear, .uploaderOrGroup, .attributes:
             return true
-        case .subtitle, .tags, .sourceName, .engagementCount:
+        case .subtitle, .descriptionOrLatest, .tags, .sourceName, .engagementCount, .pageCount, .language:
             return false
         }
     }
@@ -109,6 +139,11 @@ public struct ComicCardDetailMetadata: Hashable, Sendable {
     public let likesCount: Int?
     public let stars: Double?
     public let statusOrCategorySummary: String?
+    public let statusSummary: String?
+    public let regionAndYearSummary: String?
+    public let uploaderOrGroup: String?
+    public let pageCount: Int?
+    public let language: String?
     public let extraTags: [String]
 
     public init(
@@ -119,6 +154,11 @@ public struct ComicCardDetailMetadata: Hashable, Sendable {
         likesCount: Int? = nil,
         stars: Double? = nil,
         statusOrCategorySummary: String? = nil,
+        statusSummary: String? = nil,
+        regionAndYearSummary: String? = nil,
+        uploaderOrGroup: String? = nil,
+        pageCount: Int? = nil,
+        language: String? = nil,
         extraTags: [String] = []
     ) {
         self.author = author
@@ -128,6 +168,11 @@ public struct ComicCardDetailMetadata: Hashable, Sendable {
         self.likesCount = likesCount
         self.stars = stars
         self.statusOrCategorySummary = statusOrCategorySummary
+        self.statusSummary = statusSummary
+        self.regionAndYearSummary = regionAndYearSummary
+        self.uploaderOrGroup = uploaderOrGroup
+        self.pageCount = pageCount
+        self.language = language
         self.extraTags = extraTags
     }
 }

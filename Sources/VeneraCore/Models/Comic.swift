@@ -18,6 +18,12 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
     public let likesCount: Int?
     /// Optional number of favorites/bookmarks exposed by some comic sources.
     public let favoriteCount: Int?
+    /// Optional update date or string directly provided by list endpoints.
+    public let updateTime: String?
+    /// Optional serialization status directly provided by list endpoints.
+    public let status: String?
+    /// Optional author directly provided by list endpoints (`author` property).
+    public let author: String?
 
     /// Globally unique identifier across comic sources (`"\(sourceKey)@\(id)"`).
     public var uniqueID: String { "\(sourceKey)@\(id)" }
@@ -55,7 +61,10 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
         favoriteId: String? = nil,
         stars: Double? = nil,
         likesCount: Int? = nil,
-        favoriteCount: Int? = nil
+        favoriteCount: Int? = nil,
+        updateTime: String? = nil,
+        status: String? = nil,
+        author: String? = nil
     ) {
         self.id = id
         self.sourceKey = sourceKey
@@ -70,6 +79,9 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
         self.stars = stars
         self.likesCount = likesCount
         self.favoriteCount = favoriteCount
+        self.updateTime = updateTime
+        self.status = status
+        self.author = author
     }
 
     public static func == (lhs: Comic, rhs: Comic) -> Bool {
@@ -96,6 +108,9 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
         case stars
         case likesCount
         case favoriteCount
+        case updateTime
+        case status
+        case author
     }
 
     public init(from decoder: any Decoder) throws {
@@ -115,6 +130,9 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
         self.stars = try container.decodeIfPresent(Double.self, forKey: .stars)
         self.likesCount = try container.decodeIfPresent(Int.self, forKey: .likesCount)
         self.favoriteCount = try container.decodeIfPresent(Int.self, forKey: .favoriteCount)
+        self.updateTime = try container.decodeIfPresent(String.self, forKey: .updateTime)
+        self.status = try container.decodeIfPresent(String.self, forKey: .status)
+        self.author = try container.decodeIfPresent(String.self, forKey: .author)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -132,6 +150,9 @@ public struct Comic: Identifiable, Hashable, Codable, Sendable {
         try container.encodeIfPresent(stars, forKey: .stars)
         try container.encodeIfPresent(likesCount, forKey: .likesCount)
         try container.encodeIfPresent(favoriteCount, forKey: .favoriteCount)
+        try container.encodeIfPresent(updateTime, forKey: .updateTime)
+        try container.encodeIfPresent(status, forKey: .status)
+        try container.encodeIfPresent(author, forKey: .author)
     }
 }
 

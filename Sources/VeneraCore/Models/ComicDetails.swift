@@ -39,6 +39,8 @@ public struct ComicDetails: Identifiable, Hashable, Codable, Sendable {
     public let stars: Double?
     public let maxPage: Int?
     public let comments: [Comment]?
+    public let status: String?
+    public let latestPublishAt: String?
 
     public init(
         comicId: String,
@@ -62,7 +64,9 @@ public struct ComicDetails: Identifiable, Hashable, Codable, Sendable {
         url: String? = nil,
         stars: Double? = nil,
         maxPage: Int? = nil,
-        comments: [Comment]? = nil
+        comments: [Comment]? = nil,
+        status: String? = nil,
+        latestPublishAt: String? = nil
     ) {
         self.comicId = comicId
         self.sourceKey = sourceKey
@@ -86,6 +90,8 @@ public struct ComicDetails: Identifiable, Hashable, Codable, Sendable {
         self.stars = stars
         self.maxPage = maxPage
         self.comments = comments
+        self.status = status
+        self.latestPublishAt = latestPublishAt
     }
 
     public var tagsMap: [String: [String]] {
@@ -128,6 +134,87 @@ public struct ComicDetails: Identifiable, Hashable, Codable, Sendable {
         for group in tagGroups where acceptedNamespaces.contains(group.namespace.lowercased()) {
             if let first = group.tags.first, let parsed = Self.validateUpdateTime(first) {
                 return parsed
+            }
+        }
+        return nil
+    }
+
+    /// Resolves update text even when a source uses non-`YYYY-MM-DD` strings (e.g. "更新至第120话" or weekday text).
+    public func findDisplayUpdateText() -> String? {
+        if let normalized = findUpdateTime() {
+            return normalized
+        }
+        for raw in [updateTime, uploadTime, latestPublishAt] {
+            if let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        let acceptedNamespaces: Set<String> = [
+            "更新", "最後更新", "最后更新", "update", "last update", "日期", "时间"
+        ]
+        return firstNonEmptyTag(in: acceptedNamespaces)
+    }
+
+    /// Resolves serialization status from top-level `status` or localized status tag groups.
+    public func findStatusText() -> String? {
+        if let status = status?.trimmingCharacters(in: .whitespacesAndNewlines), !status.isEmpty {
+            return status
+        }
+        let namespaces: Set<String> = [
+            "状态", "狀態", "连载", "連載", "进度", "進度", "status", "state"
+        ]
+        return firstNonEmptyTag(in: namespaces)
+    }
+
+    /// Resolves region, release year, and target audience tags joined for display.
+    public func findRegionAndYearText() -> String? {
+        let region = firstNonEmptyTag(in: ["地区", "地區", "region", "area", "country", "国家", "國家"])
+        let year = firstNonEmptyTag(in: ["年代", "年份", "year"])
+        let audience = firstNonEmptyTag(in: ["受众", "受衆", "audience"])
+        let parts = [region, year, audience].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Resolves uploader, translation team, or circle/group metadata.
+    public func findUploaderOrGroupText() -> String? {
+        if let uploader = uploader?.trimmingCharacters(in: .whitespacesAndNewlines), !uploader.isEmpty {
+            return uploader
+        }
+        let namespaces: Set<String> = [
+            "chinese team", "汉化组", "漢化組", "译者", "翻譯", "社团", "社團", "group", "groups", "uploader", "上传者", "上傳者"
+        ]
+        return firstNonEmptyTag(in: namespaces)
+    }
+
+    /// Resolves total page count from `maxPage` or page-count tag namespaces (`頁數`, `Pages`).
+    public func findPageCount() -> Int? {
+        if let maxPage, maxPage > 0 {
+            return maxPage
+        }
+        let namespaces: Set<String> = ["页数", "頁數", "pages", "page"]
+        if let raw = firstNonEmptyTag(in: namespaces) {
+            let digits = raw.filter(\.isNumber)
+            if let value = Int(digits), value > 0 {
+                return value
+            }
+        }
+        return nil
+    }
+
+    /// Resolves language tag metadata when available on `ComicDetails`.
+    public func findLanguageText() -> String? {
+        firstNonEmptyTag(in: ["语言", "語言", "language", "languages"])
+    }
+
+    private func firstNonEmptyTag(in lowercasedNamespaces: Set<String>) -> String? {
+        for group in tagGroups {
+            let lowerNS = group.namespace.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard lowercasedNamespaces.contains(lowerNS) else { continue }
+            for tag in group.tags {
+                let cleaned = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty {
+                    return cleaned
+                }
             }
         }
         return nil

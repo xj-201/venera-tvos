@@ -54,7 +54,20 @@ public final class ComicMetadataEnricher {
         guard !shouldSkipBackgroundEnrichment(sourceKey: comic.sourceKey) else {
             return false
         }
-        return requestedFields.contains(where: \.requiresDetailLookup)
+        return requestedFields.contains { field in
+            switch field {
+            case .author:
+                return (comic.author?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            case .updatedAt:
+                return (comic.updateTime?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            case .status:
+                return (comic.status?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            case .commentsCount, .chapterCount, .regionAndYear, .uploaderOrGroup, .attributes:
+                return true
+            case .subtitle, .descriptionOrLatest, .tags, .sourceName, .engagementCount, .pageCount, .language:
+                return false
+            }
+        }
     }
 
     /// Returns cached detail-derived metadata for `comic`, if available.
@@ -76,6 +89,10 @@ public final class ComicMetadataEnricher {
             let trimmed = resolvedComic.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
             return (trimmed?.isEmpty == false) ? trimmed : nil
 
+        case .descriptionOrLatest:
+            let trimmed = resolvedComic.description.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+
         case .tags:
             let tags = resolvedComic.tags.isEmpty ? (detail?.extraTags ?? []) : resolvedComic.tags
             let cleaned = tags
@@ -92,15 +109,24 @@ public final class ComicMetadataEnricher {
             return resolvedComic.sourceKey
 
         case .author:
-            let trimmed = detail?.author?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (trimmed?.isEmpty == false) ? trimmed : nil
+            if let directAuthor = resolvedComic.author?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !directAuthor.isEmpty {
+                return directAuthor
+            }
+            let detailAuthor = detail?.author?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let detailAuthor, !detailAuthor.isEmpty {
+                return detailAuthor
+            }
+            let fallbackSub = resolvedComic.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (fallbackSub?.isEmpty == false) ? fallbackSub : nil
 
         case .updatedAt:
-            guard let updated = detail?.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !updated.isEmpty else {
+            let updated = resolvedComic.updateTime?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? detail?.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let updated, !updated.isEmpty else {
                 return nil
             }
-            return "更新 \(updated)"
+            return updated.hasPrefix("更新") ? updated : "更新 \(updated)"
 
         case .engagementCount:
             guard let metric = resolvedComic.preferredEngagementMetric else {
@@ -117,14 +143,38 @@ public final class ComicMetadataEnricher {
             guard let count = detail?.chapterCount, count > 0 else { return nil }
             return "\(count) 章"
 
+        case .pageCount:
+            guard let pages = resolvedComic.maxPage ?? detail?.pageCount, pages > 0 else { return nil }
+            return "\(pages) 页"
+
+        case .language:
+            let lang = resolvedComic.language?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? detail?.language?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (lang?.isEmpty == false) ? lang : nil
+
+        case .status:
+            let statusText = resolvedComic.status?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? detail?.statusSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (statusText?.isEmpty == false) ? statusText : nil
+
+        case .regionAndYear:
+            let regionYear = detail?.regionAndYearSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (regionYear?.isEmpty == false) ? regionYear : nil
+
+        case .uploaderOrGroup:
+            let uploader = detail?.uploaderOrGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (uploader?.isEmpty == false) ? uploader : nil
+
         case .attributes:
             var parts: [String] = []
-            if let status = detail?.statusOrCategorySummary?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !status.isEmpty {
-                parts.append(status)
+            let statusPart = resolvedComic.status?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? detail?.statusOrCategorySummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let statusPart, !statusPart.isEmpty {
+                parts.append(statusPart)
             }
-            if let language = resolvedComic.language?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !language.isEmpty {
+            let language = resolvedComic.language?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? detail?.language?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let language, !language.isEmpty {
                 parts.append(language)
             }
             if let stars = resolvedComic.stars ?? detail?.stars, stars > 0 {
@@ -141,14 +191,14 @@ public final class ComicMetadataEnricher {
             $0.namespace.caseInsensitiveCompare("Tag") == .orderedSame
         } ?? details.tagGroups.first {
             let lower = $0.namespace.lowercased()
-            return lower == "tags" || lower == "标签"
+            return lower == "tags" || lower == "标签" || lower == "標籤"
         }
 
         let extraTags = (preferredTagGroup?.tags ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        let attributeKeywords = ["状态", "连载", "进度", "status", "state", "分类", "类型", "category", "type", "题材"]
+        let attributeKeywords = ["状态", "狀態", "连载", "連載", "进度", "status", "state", "分类", "分類", "类型", "類型", "category", "type", "题材"]
         var attributeValues: [String] = []
         for group in details.tagGroups {
             let lowerNS = group.namespace.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -167,17 +217,29 @@ public final class ComicMetadataEnricher {
             }
         }
 
-        let statusSummary = attributeValues.isEmpty ? nil : attributeValues.joined(separator: " · ")
-        let updatedAt = details.findUpdateTime() ?? details.updateTime ?? details.uploadTime
+        let statusSummary = details.findStatusText()
+        let combinedAttributes: String?
+        if !attributeValues.isEmpty {
+            combinedAttributes = attributeValues.joined(separator: " · ")
+        } else {
+            combinedAttributes = statusSummary
+        }
+
+        let updatedAt = details.findDisplayUpdateText()
 
         return ComicCardDetailMetadata(
-            author: details.findAuthor(),
+            author: details.findAuthor() ?? details.subtitle,
             updatedAt: updatedAt,
             chapterCount: details.chapters?.totalCount,
             commentsCount: details.commentCount,
             likesCount: details.likesCount,
             stars: details.stars,
-            statusOrCategorySummary: statusSummary,
+            statusOrCategorySummary: combinedAttributes,
+            statusSummary: statusSummary,
+            regionAndYearSummary: details.findRegionAndYearText(),
+            uploaderOrGroup: details.findUploaderOrGroupText(),
+            pageCount: details.findPageCount(),
+            language: details.findLanguageText(),
             extraTags: extraTags
         )
     }
@@ -213,7 +275,10 @@ public final class ComicMetadataEnricher {
             favoriteId: comic.favoriteId,
             stars: comic.stars ?? details.stars,
             likesCount: details.likesCount ?? comic.likesCount,
-            favoriteCount: comic.favoriteCount
+            favoriteCount: comic.favoriteCount,
+            updateTime: comic.updateTime ?? details.findDisplayUpdateText(),
+            status: comic.status ?? details.findStatusText(),
+            author: comic.author ?? details.findAuthor()
         )
     }
 

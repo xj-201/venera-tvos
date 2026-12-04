@@ -1583,6 +1583,13 @@ private extension ComicSourceParser {
         let language = ArrayBufferBridge.stringValue(value.forProperty("language"))
         let favoriteId = ArrayBufferBridge.stringValue(value.forProperty("favoriteId"))
         let stars = doubleValue(value.forProperty("stars"))
+            ?? normalizedScoreValue(value.forProperty("score"))
+        let listUpdateTime = ArrayBufferBridge.stringValue(value.forProperty("updateTime"))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let listStatus = ArrayBufferBridge.stringValue(value.forProperty("status"))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let listAuthor = ArrayBufferBridge.stringValue(value.forProperty("author"))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let likesKeys = [
             "likesCount", "likes", "totalLikes", "likeCount",
@@ -1617,8 +1624,19 @@ private extension ComicSourceParser {
             favoriteId: favoriteId,
             stars: stars,
             likesCount: likesCount,
-            favoriteCount: favoriteCount
+            favoriteCount: favoriteCount,
+            updateTime: (listUpdateTime?.isEmpty == false) ? listUpdateTime : nil,
+            status: (listStatus?.isEmpty == false) ? listStatus : nil,
+            author: (listAuthor?.isEmpty == false) ? listAuthor : nil
         )
+    }
+
+    private static func normalizedScoreValue(_ val: JSValue?) -> Double? {
+        guard let raw = doubleValue(val), raw > 0 else { return nil }
+        if raw > 5.0 && raw <= 10.0 {
+            return raw / 2.0
+        }
+        return raw <= 5.0 ? raw : nil
     }
 
     static func parseComicTags(from comicVal: JSValue) -> [String] {
@@ -1802,10 +1820,12 @@ private extension ComicSourceParser {
             guard arr.isArray else { return nil }
             return ArrayBufferBridge.arrayElements(of: arr).compactMap { ArrayBufferBridge.stringValue($0) }
         }
-        let recommend: [Comic]? = value.forProperty("recommend").flatMap { arr in
-            guard arr.isArray else { return nil }
-            return parseComicList(from: arr, sourceKey: sourceKey)
+        let recommendVal = value.forProperty("recommend").flatMap { arr in
+            arr.isArray ? arr : nil
+        } ?? value.forProperty("related").flatMap { arr in
+            arr.isArray ? arr : nil
         }
+        let recommend: [Comic]? = recommendVal.map { parseComicList(from: $0, sourceKey: sourceKey) }
         let comments: [Comment]? = value.forProperty("comments").flatMap { arr in
             guard arr.isArray else { return nil }
             return ArrayBufferBridge.arrayElements(of: arr).compactMap { parseComment(from: $0) }
@@ -1833,7 +1853,9 @@ private extension ComicSourceParser {
             url: ArrayBufferBridge.stringValue(value.forProperty("url")),
             stars: doubleValue(value.forProperty("stars")),
             maxPage: intValue(value.forProperty("maxPage")),
-            comments: comments
+            comments: comments,
+            status: ArrayBufferBridge.stringValue(value.forProperty("status")),
+            latestPublishAt: ArrayBufferBridge.stringValue(value.forProperty("latestPublishAt"))
         )
     }
 
