@@ -57,7 +57,15 @@ public final class ComicMetadataEnricher {
         return requestedFields.contains { field in
             switch field {
             case .author:
-                return (comic.author?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let hasAuthor = !(comic.author?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                if hasAuthor {
+                    return false
+                }
+                let hasSubtitle = !(comic.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                if hasSubtitle && !ComicListDisplayPreferences.requiresDetailLookup(for: .author, sourceKey: comic.sourceKey) {
+                    return false
+                }
+                return true
             case .updatedAt:
                 return (comic.updateTime?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             case .status:

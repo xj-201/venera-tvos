@@ -127,6 +127,31 @@ public enum ComicListDisplayField: String, Codable, Hashable, Sendable, CaseIter
         mayTriggerRateLimit ? "可能触发风控" : nil
     }
 
+    /// Whether displaying this field for a specific `sourceKey` requires an extra `loadInfo` request beyond list endpoints.
+    public func requiresDetailLookup(for sourceKey: String?) -> Bool {
+        ComicListDisplayPreferences.requiresDetailLookup(for: self, sourceKey: sourceKey)
+    }
+
+    /// Whether displaying this field for a specific `sourceKey` uses only list-endpoint data with zero extra requests.
+    public func isZeroCostListField(for sourceKey: String?) -> Bool {
+        !requiresDetailLookup(for: sourceKey)
+    }
+
+    /// Whether displaying this field for a specific `sourceKey` may trigger anti-bot rate limits via per-card detail requests.
+    public func mayTriggerRateLimit(for sourceKey: String?) -> Bool {
+        ComicListDisplayPreferences.mayTriggerRateLimit(for: self, sourceKey: sourceKey)
+    }
+
+    /// Request-cost badge text evaluated specifically for `sourceKey` (or global default when `nil`).
+    public func costBadgeText(for sourceKey: String?) -> String {
+        requiresDetailLookup(for: sourceKey) ? "需额外加载详情" : "列表直出"
+    }
+
+    /// Rate-limit warning badge text evaluated specifically for `sourceKey` (or global default when `nil`).
+    public func riskBadgeText(for sourceKey: String?) -> String? {
+        mayTriggerRateLimit(for: sourceKey) ? "可能触发风控" : nil
+    }
+
     /// Detailed explanation of request overhead and rate-limit considerations for Settings UI.
     public var detailLoadRiskDescription: String {
         if requiresDetailLookup {
@@ -202,6 +227,92 @@ public enum ComicListDisplayPreferences {
         }
 
         return ComicListDisplayField.selectableCases
+    }
+
+    /// Returns whether `field` requires an extra detail (`loadInfo`) lookup for `sourceKey`.
+    /// When `sourceKey` is `nil`, falls back to the global default `field.requiresDetailLookup`.
+    public static func requiresDetailLookup(
+        for field: ComicListDisplayField,
+        sourceKey: String?
+    ) -> Bool {
+        guard let rawKey = sourceKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawKey.isEmpty else {
+            return field.requiresDetailLookup
+        }
+
+        let lower = rawKey.lowercased()
+        if let listDirect = knownListDirectFields(forNormalizedKey: lower) {
+            return !listDirect.contains(field)
+        }
+        return field.requiresDetailLookup
+    }
+
+    /// Returns whether `field` on `sourceKey` may trigger rate-limiting or anti-scraping risks.
+    /// Self-hosted NAS sources (`lanraragi`, `komga`, `kavita`) never trigger external site rate limits.
+    public static func mayTriggerRateLimit(
+        for field: ComicListDisplayField,
+        sourceKey: String?
+    ) -> Bool {
+        guard requiresDetailLookup(for: field, sourceKey: sourceKey) else {
+            return false
+        }
+        guard let rawKey = sourceKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawKey.isEmpty else {
+            return true
+        }
+        let lower = rawKey.lowercased()
+        if lower == "lanraragi" || lower == "komga" || lower == "kavita" {
+            return false
+        }
+        return true
+    }
+
+    /// Fields directly provided by each source's list endpoints (zero extra detail request needed).
+    private static func knownListDirectFields(forNormalizedKey lower: String) -> Set<ComicListDisplayField>? {
+        if lower == "copy_manga" || lower.hasPrefix("copy_manga_") || lower == "hot_manga" || lower.hasPrefix("hot_manga_") {
+            return [.subtitle, .descriptionOrLatest, .tags, .author]
+        }
+        if lower == "jm" || lower.hasPrefix("jm_") {
+            return [.subtitle, .descriptionOrLatest, .author]
+        }
+        if lower == "wnacg" || lower.hasPrefix("wnacg_") {
+            return [.subtitle, .descriptionOrLatest]
+        }
+
+        switch lower {
+        case "komiic":
+            return [.subtitle, .descriptionOrLatest, .tags, .author, .updatedAt]
+        case "picacg":
+            return [.subtitle, .descriptionOrLatest, .tags, .author, .engagementCount, .pageCount]
+        case "manhuagui":
+            return [.descriptionOrLatest, .tags]
+        case "baozi", "ikmmh", "zaimanhua", "ccc", "mxs", "happy":
+            return [.subtitle, .descriptionOrLatest, .tags, .author]
+        case "ykmh", "manhuaren", "comick", "shonen_jump_plus":
+            return [.descriptionOrLatest, .tags]
+        case "manwaba":
+            return [.subtitle, .descriptionOrLatest, .tags, .status]
+        case "mh1234", "goda", "mh18", "kavita":
+            return []
+        case "mycomic":
+            return [.descriptionOrLatest, .language]
+        case "nhentai", "ehentai":
+            return [.subtitle, .descriptionOrLatest, .tags, .author, .pageCount, .language]
+        case "hitomi":
+            return [.subtitle, .descriptionOrLatest, .tags, .author, .language]
+        case "manga_dex":
+            return [.descriptionOrLatest, .tags, .status]
+        case "hcomic":
+            return [.subtitle, .descriptionOrLatest, .tags, .updatedAt]
+        case "jcomic", "comic_walker":
+            return [.tags]
+        case "lanraragi":
+            return [.subtitle, .descriptionOrLatest, .tags]
+        case "komga":
+            return [.subtitle, .tags]
+        default:
+            return nil
+        }
     }
 
     private static func knownSupportedFields(forNormalizedKey lower: String) -> Set<ComicListDisplayField>? {

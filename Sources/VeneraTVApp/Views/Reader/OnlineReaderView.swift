@@ -655,8 +655,17 @@ struct OnlineReaderView: View {
     }
 
     private var bottomHUD: some View {
+        let jogIndex = canOpenChapterComments ? 4 : 3
+        let previewIndex = jogIndex + 1
+        let activeSingleMode = viewModel.readingMode.isSinglePage
+            ? viewModel.readingMode
+            : ReadingMode.singlePage(rightToLeft: viewModel.readingMode.isRightToLeft)
+        let activeDoubleMode = viewModel.readingMode.isDoublePage
+            ? viewModel.readingMode
+            : ReadingMode.doublePage(rightToLeft: viewModel.readingMode.isRightToLeft)
+
         return VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 hudRowLabel("跳转进度：")
 
                 Button {
@@ -696,43 +705,6 @@ struct OnlineReaderView: View {
                 }
 
                 Spacer()
-            }
-            .tvFullWidthFocusSection()
-
-            HStack(spacing: 16) {
-                hudRowLabel("阅读模式：")
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(Array(ReadingMode.allCases.enumerated()), id: \.element) { idx, mode in
-                            Button(mode.displayName) {
-                                viewModel.setReadingMode(mode)
-                            }
-                            .buttonStyle(TVPillButtonStyle(
-                                isSelected: viewModel.readingMode == mode,
-                                tint: .teal
-                            ))
-                            .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .readingModeRow, index: idx, id: mode.rawValue))
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-            .tvFullWidthFocusSection()
-
-            HStack(spacing: 16) {
-                hudRowLabel("滚动方向：")
-
-                ForEach(Array(ScrollDirectionMode.allCases.enumerated()), id: \.element) { idx, direction in
-                    Button(direction.displayName) {
-                        viewModel.setScrollDirection(direction)
-                    }
-                    .buttonStyle(TVPillButtonStyle(
-                        isSelected: viewModel.scrollDirection == direction,
-                        tint: .indigo
-                    ))
-                    .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: idx, id: direction.rawValue))
-                }
 
                 Button {
                     viewModel.setJogWheelEnabled(!viewModel.isJogWheelEnabled)
@@ -743,7 +715,7 @@ struct OnlineReaderView: View {
                     )
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .mint))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: ScrollDirectionMode.allCases.count, id: "jog-toggle"))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: jogIndex, id: "jog-toggle"))
 
                 Button {
                     viewModel.setArcTimelinePreviewEnabled(!viewModel.isArcTimelinePreviewEnabled)
@@ -754,7 +726,39 @@ struct OnlineReaderView: View {
                     )
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isArcTimelinePreviewEnabled, tint: .cyan))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: ScrollDirectionMode.allCases.count + 1, id: "jog-preview-toggle"))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: previewIndex, id: "jog-preview-toggle"))
+            }
+            .tvFullWidthFocusSection()
+
+            HStack(spacing: 16) {
+                hudRowLabel("阅读模式：")
+
+                Button(activeSingleMode.compactArrowLabel) {
+                    viewModel.setReadingMode(viewModel.readingMode.togglingSinglePage())
+                }
+                .buttonStyle(TVPillButtonStyle(
+                    isSelected: viewModel.readingMode.isSinglePage,
+                    tint: .teal
+                ))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .readingModeRow, index: 0, id: "single-page"))
+
+                Button(activeDoubleMode.compactArrowLabel) {
+                    viewModel.setReadingMode(viewModel.readingMode.togglingDoublePage())
+                }
+                .buttonStyle(TVPillButtonStyle(
+                    isSelected: viewModel.readingMode.isDoublePage,
+                    tint: .teal
+                ))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .readingModeRow, index: 1, id: "double-page"))
+
+                Button(ReadingMode.webtoon.displayName) {
+                    viewModel.setReadingMode(.webtoon)
+                }
+                .buttonStyle(TVPillButtonStyle(
+                    isSelected: viewModel.readingMode == .webtoon,
+                    tint: .teal
+                ))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .readingModeRow, index: 2, id: ReadingMode.webtoon.rawValue))
 
                 Spacer()
             }
@@ -762,40 +766,39 @@ struct OnlineReaderView: View {
 
             if viewModel.readingMode == .webtoon {
                 HStack(spacing: 16) {
-                    hudRowLabel("条漫宽度：")
+                    hudRowLabel("滚动方向：")
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            Text("\(Int((viewModel.webtoonWidthRatio * 100).rounded()))%")
-                                .font(.callout.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 56, alignment: .leading)
-
-                            Button("-5%") {
-                                viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio - 0.05)
-                            }
-                            .buttonStyle(TVPillButtonStyle(tint: .orange))
-                            .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .webtoonWidthRow, index: 0, id: "minus"))
-                            .disabled(viewModel.webtoonWidthRatio <= 0.301)
-
-                            ForEach(Array(WebtoonWidthPreset.allCases.enumerated()), id: \.element) { pIdx, preset in
-                                let selected = abs(viewModel.webtoonWidthRatio - preset.rawValue) < 0.025
-                                Button(preset.displayName) {
-                                    viewModel.setWebtoonWidthRatio(preset.rawValue)
-                                }
-                                .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .orange))
-                                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .webtoonWidthRow, index: pIdx + 1, id: "\(preset.rawValue)"))
-                            }
-
-                            Button("+5%") {
-                                viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio + 0.05)
-                            }
-                            .buttonStyle(TVPillButtonStyle(tint: .orange))
-                            .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .webtoonWidthRow, index: WebtoonWidthPreset.allCases.count + 1, id: "plus"))
-                            .disabled(viewModel.webtoonWidthRatio >= 0.999)
+                    ForEach(Array(ScrollDirectionMode.allCases.enumerated()), id: \.element) { idx, direction in
+                        Button(direction.displayName) {
+                            viewModel.setScrollDirection(direction)
                         }
-                        .padding(.vertical, 4)
+                        .buttonStyle(TVPillButtonStyle(
+                            isSelected: viewModel.scrollDirection == direction,
+                            tint: .indigo
+                        ))
+                        .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: idx, id: direction.rawValue))
                     }
+
+                    Spacer()
+                }
+                .tvFullWidthFocusSection()
+
+                HStack(spacing: 16) {
+                    hudRowLabel("图片宽度：")
+
+                    TVWheelAdjustButton(
+                        title: nil,
+                        valueText: "\(Int((viewModel.webtoonWidthRatio * 100).rounded()))%",
+                        canDecrement: viewModel.webtoonWidthRatio > 0.301,
+                        canIncrement: viewModel.webtoonWidthRatio < 0.999,
+                        tint: .orange,
+                        focusBinding: $focusedOverlayItem,
+                        focusID: ReaderHUDFocusID(row: .webtoonWidthRow, index: 0, id: "webtoon-width-wheel")
+                    ) { delta in
+                        viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio + Double(delta) * 0.05)
+                    }
+
+                    Spacer()
                 }
                 .tvFullWidthFocusSection()
             }
@@ -809,8 +812,9 @@ struct OnlineReaderView: View {
     }
 
     private var orderedHUDRows: [ReaderHUDFocusRow] {
-        var rows: [ReaderHUDFocusRow] = [.topHUD, .jumpRow, .readingModeRow, .scrollDirectionRow]
+        var rows: [ReaderHUDFocusRow] = [.topHUD, .jumpRow, .readingModeRow]
         if viewModel.readingMode == .webtoon {
+            rows.append(.scrollDirectionRow)
             rows.append(.webtoonWidthRow)
         }
         return rows
@@ -823,11 +827,13 @@ struct OnlineReaderView: View {
         case .jumpRow:
             return ReaderHUDFocusID(row: .jumpRow, index: 1, id: "chapter-picker")
         case .readingModeRow:
-            let modes = ReadingMode.allCases
-            if let idx = modes.firstIndex(of: viewModel.readingMode) {
-                return ReaderHUDFocusID(row: .readingModeRow, index: idx, id: modes[idx].rawValue)
+            if viewModel.readingMode.isSinglePage {
+                return ReaderHUDFocusID(row: .readingModeRow, index: 0, id: "single-page")
             }
-            return ReaderHUDFocusID(row: .readingModeRow, index: 0, id: modes[0].rawValue)
+            if viewModel.readingMode.isDoublePage {
+                return ReaderHUDFocusID(row: .readingModeRow, index: 1, id: "double-page")
+            }
+            return ReaderHUDFocusID(row: .readingModeRow, index: 2, id: ReadingMode.webtoon.rawValue)
         case .scrollDirectionRow:
             let dirs = ScrollDirectionMode.allCases
             if let idx = dirs.firstIndex(of: viewModel.scrollDirection) {
@@ -835,14 +841,7 @@ struct OnlineReaderView: View {
             }
             return ReaderHUDFocusID(row: .scrollDirectionRow, index: 0, id: dirs[0].rawValue)
         case .webtoonWidthRow:
-            let presets = WebtoonWidthPreset.allCases
-            if let idx = presets.firstIndex(where: { abs(viewModel.webtoonWidthRatio - $0.rawValue) < 0.025 }) {
-                return ReaderHUDFocusID(row: .webtoonWidthRow, index: idx + 1, id: "\(presets[idx].rawValue)")
-            }
-            if viewModel.webtoonWidthRatio > 0.301 {
-                return ReaderHUDFocusID(row: .webtoonWidthRow, index: 0, id: "minus")
-            }
-            return ReaderHUDFocusID(row: .webtoonWidthRow, index: 1, id: "\(presets[0].rawValue)")
+            return ReaderHUDFocusID(row: .webtoonWidthRow, index: 0, id: "webtoon-width-wheel")
         }
     }
 

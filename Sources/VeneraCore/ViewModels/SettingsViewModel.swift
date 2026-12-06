@@ -609,6 +609,11 @@ public final class SettingsViewModel {
         persistPerSourceListDisplayFields()
     }
 
+    /// Resets only the global display fields (preserving `listColumnsPerRow` and per-source overrides).
+    public func resetGlobalListDisplayFields() {
+        setListDisplayFields(ComicListDisplayPreferences.defaultDisplayFields)
+    }
+
     public func resetListDisplayDefaults() {
         setListColumnsPerRow(ComicListDisplayPreferences.defaultColumnsPerRow)
         setListDisplayFields(ComicListDisplayPreferences.defaultDisplayFields)

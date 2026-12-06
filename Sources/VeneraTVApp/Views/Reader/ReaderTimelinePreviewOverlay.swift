@@ -27,8 +27,8 @@ struct ReaderTimelinePreviewOverlay: View {
         let total = max(1, viewModel.totalPages)
         let previewIdx = max(0, min(total - 1, viewModel.timelinePreviewPageIndex))
         let baseOffsets = viewModel.readingMode.isRightToLeft
-            ? [3, 2, 1, 0, -1, -2, -3]
-            : [-3, -2, -1, 0, 1, 2, 3]
+            ? [2, 1, 0, -1, -2]
+            : [-2, -1, 0, 1, 2]
         let visibleIndices = baseOffsets
             .map { previewIdx + $0 }
             .filter { $0 >= 0 && $0 < total }
@@ -57,16 +57,17 @@ struct ReaderTimelinePreviewOverlay: View {
         isCurrentPage: Bool
     ) -> some View {
         let isSelected = distance == 0
-        let baseHeight: CGFloat = isSelected ? 256 : (distance == 1 ? 204 : (distance == 2 ? 176 : 154))
+        let baseHeight: CGFloat = isSelected ? 360 : (distance == 1 ? 276 : 226)
         let rawAspect = viewModel.pageAspectRatios[pageIndex] ?? 0.72
         let safeAspect = (rawAspect.isFinite && rawAspect > 0) ? rawAspect : 0.72
-        let cardWidth = min(320, max(108, round(baseHeight * CGFloat(safeAspect))))
+        let maxWidth: CGFloat = isSelected ? 480 : 340
+        let cardWidth = min(maxWidth, max(144, round(baseHeight * CGFloat(safeAspect))))
 
         return ZStack(alignment: .bottom) {
             ReaderPreviewThumbnailView(
                 viewModel: viewModel,
                 pageIndex: pageIndex,
-                maxPixelSize: isSelected ? 560 : 320
+                maxPixelSize: isSelected ? 760 : 460
             )
             .frame(width: cardWidth, height: baseHeight)
             .background(Color.black.opacity(0.68))
@@ -132,8 +133,8 @@ struct ReaderTimelinePreviewOverlay: View {
                     .padding(.vertical, 16)
                     .padding(.horizontal, 10)
                 }
-                .frame(width: 268)
-                .frame(maxHeight: 940)
+                .frame(width: 360)
+                .frame(maxHeight: 960)
                 .onAppear {
                     scrollProxy.scrollTo(previewIdx, anchor: .center)
                 }
@@ -153,16 +154,16 @@ struct ReaderTimelinePreviewOverlay: View {
         isSelected: Bool,
         isCurrentPage: Bool
     ) -> some View {
-        let cardWidth: CGFloat = 236
+        let cardWidth: CGFloat = 320
         let rawAspect = viewModel.pageAspectRatios[pageIndex] ?? 0.72
         let safeAspect = (rawAspect.isFinite && rawAspect > 0) ? rawAspect : 0.72
-        let cardHeight = min(330, max(126, round(cardWidth / CGFloat(safeAspect))))
+        let cardHeight = min(460, max(172, round(cardWidth / CGFloat(safeAspect))))
 
         return ZStack(alignment: .bottomTrailing) {
             ReaderPreviewThumbnailView(
                 viewModel: viewModel,
                 pageIndex: pageIndex,
-                maxPixelSize: 420
+                maxPixelSize: 640
             )
             .frame(width: cardWidth, height: cardHeight)
             .background(Color.black.opacity(0.68))

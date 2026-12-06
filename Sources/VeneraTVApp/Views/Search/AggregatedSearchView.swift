@@ -309,29 +309,44 @@ struct AggregatedSearchContentView: View {
     }
 
     private var searchInputSection: some View {
-        HStack(spacing: 20) {
-            TextField(searchInputPrompt, text: $viewModel.keyword)
-                .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 0, id: "input"))
-                .autocorrectionDisabled(true)
-                .submitLabel(.search)
-                .onSubmit {
-                    submitSearch()
-                }
+        let isInputFocused = focusedItem?.row == .searchInput && focusedItem?.index == 0
 
-            Button {
-                submitSearch()
-            } label: {
-                Label(viewModel.isSearching ? "搜索中" : "搜索", systemImage: "magnifyingglass")
+        return HStack(spacing: 16) {
+            HStack(spacing: 14) {
+                Image(systemName: "magnifyingglass")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(isInputFocused ? .white : .secondary)
+
+                TextField(searchInputPrompt, text: $viewModel.keyword)
+                    .textFieldStyle(.plain)
+                    .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 0, id: "input"))
+                    .autocorrectionDisabled(true)
+                    .submitLabel(.search)
+                    .onSubmit {
+                        submitSearch()
+                    }
             }
-            .buttonStyle(TVPillButtonStyle(isSelected: true))
-            .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 1, id: "submit"))
+            .padding(.horizontal, 26)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+            .background(
+                Capsule()
+                    .fill(.white.opacity(isInputFocused ? 0.16 : 0.09))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        isInputFocused ? Color.white.opacity(0.72) : Color.white.opacity(0.18),
+                        lineWidth: isInputFocused ? 2.5 : 1
+                    )
+            )
 
             if viewModel.isSearching {
                 Button("取消") {
                     viewModel.cancelSearch()
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 2, id: "cancel"))
+                .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 1, id: "cancel"))
             }
         }
         .padding(.horizontal, TVLayout.horizontalPadding)

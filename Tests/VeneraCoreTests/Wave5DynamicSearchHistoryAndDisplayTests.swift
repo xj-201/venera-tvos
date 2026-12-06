@@ -397,4 +397,38 @@ final class Wave5DynamicSearchHistoryAndDisplayTests: XCTestCase {
 
         await vm.cleanupOnDisappear()
     }
+
+    @MainActor
+    func testPerSourceCostAndRiskProfileAndGlobalFieldOnlyReset() async throws {
+        // Komiic returns author & updatedAt directly in list APIs -> no extra detail / rate-limit badges.
+        XCTAssertFalse(ComicListDisplayField.updatedAt.requiresDetailLookup(for: "komiic"))
+        XCTAssertFalse(ComicListDisplayField.updatedAt.mayTriggerRateLimit(for: "komiic"))
+        XCTAssertEqual(ComicListDisplayField.updatedAt.costBadgeText(for: "komiic"), "列表直出")
+        XCTAssertNil(ComicListDisplayField.updatedAt.riskBadgeText(for: "komiic"))
+
+        // Chapter count still requires detail on Komiic.
+        XCTAssertTrue(ComicListDisplayField.chapterCount.requiresDetailLookup(for: "komiic"))
+        XCTAssertTrue(ComicListDisplayField.chapterCount.mayTriggerRateLimit(for: "komiic"))
+
+        // Self-hosted NAS sources (lanraragi / komga / kavita) require detail for some fields, without anti-bot risk.
+        XCTAssertTrue(ComicListDisplayField.pageCount.requiresDetailLookup(for: "lanraragi"))
+        XCTAssertFalse(ComicListDisplayField.pageCount.mayTriggerRateLimit(for: "lanraragi"))
+        XCTAssertNil(ComicListDisplayField.pageCount.riskBadgeText(for: "lanraragi"))
+
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "venera.wave6.resetfields.test.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let appVM = try await makeAppViewModel(in: dir, suiteName: suiteName)
+        let settings = appVM.settingsViewModel
+
+        settings.setListColumnsPerRow(7)
+        settings.setListDisplayFields([.author, .tags, .descriptionOrLatest])
+        settings.resetGlobalListDisplayFields()
+
+        XCTAssertEqual(settings.listColumnsPerRow, 7)
+        XCTAssertEqual(settings.listDisplayFields, ComicListDisplayPreferences.defaultDisplayFields)
+    }
 }
