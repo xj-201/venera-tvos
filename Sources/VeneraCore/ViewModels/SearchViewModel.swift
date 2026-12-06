@@ -27,9 +27,11 @@ public final class SearchViewModel {
     public var groups: [AggregatedSearchGroup] = []
     public var isSearching: Bool = false
 
-    private var activeSearchTask: Task<Void, Never>?
+    private var perSourceSearchTasks: [String: Task<Void, Never>] = [:]
+    private var perSourceGenerations: [String: Int] = [:]
     private var hasExplicitSourceSelection = false
     private var lastSearchWasTagMode = false
+    private var lastTagPriority: String?
 
     // MARK: - Single-Source Drilldown
 
@@ -93,8 +95,14 @@ public final class SearchViewModel {
         }
 
         if !groups.isEmpty {
-            let rank = Dictionary(uniqueKeysWithValues: searchableSources.enumerated().map { ($0.element.key, $0.offset) })
-            groups.sort { (rank[$0.sourceKey] ?? .max) < (rank[$1.sourceKey] ?? .max) }
+            let staleKeys = Set(groups.map(\.sourceKey)).subtracting(validKeys)
+            for staleKey in staleKeys {
+                perSourceSearchTasks.removeValue(forKey: staleKey)?.cancel()
+                perSourceGenerations[staleKey, default: 0] += 1
+            }
+            groups.removeAll { !validKeys.contains($0.sourceKey) }
+            sortGroupsBySourceOrder()
+            isSearching = !perSourceSearchTasks.isEmpty
         }
     }
 
@@ -108,9 +116,32 @@ public final class SearchViewModel {
             // Keep at least one source selected if possible.
             if selectedSourceKeys.count > 1 {
                 selectedSourceKeys.remove(sourceKey)
+                perSourceSearchTasks.removeValue(forKey: sourceKey)?.cancel()
+                perSourceGenerations[sourceKey, default: 0] += 1
+                groups.removeAll { $0.sourceKey == sourceKey }
+                isSearching = !perSourceSearchTasks.isEmpty
             }
         } else {
             selectedSourceKeys.insert(sourceKey)
+            let activeQuery = lastSearchedKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !activeQuery.isEmpty,
+               let source = searchableSources.first(where: { $0.key == sourceKey }),
+               !groups.contains(where: { $0.sourceKey == sourceKey }) {
+                upsertGroupInOrder(
+                    AggregatedSearchGroup(
+                        sourceKey: source.key,
+                        sourceName: source.name,
+                        status: .loading
+                    )
+                )
+                isSearching = true
+                _ = launchPerSourceSearchTask(
+                    for: source,
+                    query: activeQuery,
+                    isTagSearch: lastSearchWasTagMode,
+                    tagPriority: lastTagPriority
+                )
+            }
         }
         saveSelectedSourceKeys()
     }
@@ -119,6 +150,25 @@ public final class SearchViewModel {
         hasExplicitSourceSelection = true
         selectedSourceKeys = Set(searchableSources.map(\.key))
         saveSelectedSourceKeys()
+
+        let activeQuery = lastSearchedKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !activeQuery.isEmpty else { return }
+        for source in searchableSources where !groups.contains(where: { $0.sourceKey == source.key }) {
+            upsertGroupInOrder(
+                AggregatedSearchGroup(
+                    sourceKey: source.key,
+                    sourceName: source.name,
+                    status: .loading
+                )
+            )
+            isSearching = true
+            _ = launchPerSourceSearchTask(
+                for: source,
+                query: activeQuery,
+                isTagSearch: lastSearchWasTagMode,
+                tagPriority: lastTagPriority
+            )
+        }
     }
 
     // MARK: - Aggregated Search
@@ -131,12 +181,13 @@ public final class SearchViewModel {
         lastSearchedKeyword = query
         addSearchHistory(query)
 
-        activeSearchTask?.cancel()
+        cancelAllPerSourceTasks()
 
         let normalizedTagPriority = tagPriority?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let isTagSearch = normalizedTagPriority?.isEmpty == false
         lastSearchWasTagMode = isTagSearch
+        lastTagPriority = normalizedTagPriority
 
         let targetSources = searchableSources.filter { selectedSourceKeys.contains($0.key) }
         guard !targetSources.isEmpty else {
@@ -154,28 +205,87 @@ public final class SearchViewModel {
         }
         isSearching = true
 
+        var launchedTasks: [Task<Void, Never>] = []
+        launchedTasks.reserveCapacity(targetSources.count)
+        for source in targetSources {
+            let task = launchPerSourceSearchTask(
+                for: source,
+                query: query,
+                isTagSearch: isTagSearch,
+                tagPriority: normalizedTagPriority
+            )
+            launchedTasks.append(task)
+        }
+
+        for task in launchedTasks {
+            await task.value
+        }
+    }
+
+    private func launchPerSourceSearchTask(
+        for source: ComicSourceDescriptor,
+        query: String,
+        isTagSearch: Bool,
+        tagPriority: String?
+    ) -> Task<Void, Never> {
+        perSourceSearchTasks.removeValue(forKey: source.key)?.cancel()
+        let generation = (perSourceGenerations[source.key] ?? 0) + 1
+        perSourceGenerations[source.key] = generation
         let service = searchService
+
         let task = Task { [weak self] in
-            let _ = await service.searchAll(
+            let results = await service.searchAll(
                 keyword: query,
-                sources: targetSources,
+                sources: [source],
                 isTagSearch: isTagSearch
             ) { groupUpdate in
-                let prioritizedUpdate = Self.prioritizingTagMatches(groupUpdate, tag: normalizedTagPriority)
+                let prioritizedUpdate = Self.prioritizingTagMatches(groupUpdate, tag: tagPriority)
                 await MainActor.run {
-                    guard let self, !Task.isCancelled else { return }
-                    if let idx = self.groups.firstIndex(where: { $0.sourceKey == prioritizedUpdate.sourceKey }) {
-                        self.groups[idx] = prioritizedUpdate
+                    guard let self,
+                          !Task.isCancelled,
+                          self.perSourceGenerations[source.key] == generation,
+                          self.selectedSourceKeys.contains(source.key) else {
+                        return
                     }
+                    self.upsertGroupInOrder(prioritizedUpdate)
                 }
             }
             await MainActor.run {
-                guard let self, !Task.isCancelled else { return }
-                self.isSearching = false
+                guard let self, self.perSourceGenerations[source.key] == generation else { return }
+                if !Task.isCancelled,
+                   self.selectedSourceKeys.contains(source.key),
+                   let finalGroup = results.first {
+                    let prioritized = Self.prioritizingTagMatches(finalGroup, tag: tagPriority)
+                    self.upsertGroupInOrder(prioritized)
+                }
+                self.perSourceSearchTasks.removeValue(forKey: source.key)
+                self.isSearching = !self.perSourceSearchTasks.isEmpty
             }
         }
-        activeSearchTask = task
-        await task.value
+        perSourceSearchTasks[source.key] = task
+        return task
+    }
+
+    private func upsertGroupInOrder(_ group: AggregatedSearchGroup) {
+        if let idx = groups.firstIndex(where: { $0.sourceKey == group.sourceKey }) {
+            groups[idx] = group
+        } else {
+            groups.append(group)
+            sortGroupsBySourceOrder()
+        }
+    }
+
+    private func sortGroupsBySourceOrder() {
+        let rank = Dictionary(uniqueKeysWithValues: searchableSources.enumerated().map { ($0.element.key, $0.offset) })
+        groups.sort { (rank[$0.sourceKey] ?? .max) < (rank[$1.sourceKey] ?? .max) }
+    }
+
+    private func cancelAllPerSourceTasks() {
+        for (key, task) in perSourceSearchTasks {
+            perSourceGenerations[key, default: 0] += 1
+            task.cancel()
+        }
+        perSourceSearchTasks.removeAll()
     }
 
     /// Checks whether a comic directly carries `tag` in its `tags` list or `subtitle` (author/label),
@@ -218,8 +328,7 @@ public final class SearchViewModel {
     }
 
     public func cancelSearch() {
-        activeSearchTask?.cancel()
-        activeSearchTask = nil
+        cancelAllPerSourceTasks()
         isSearching = false
     }
 

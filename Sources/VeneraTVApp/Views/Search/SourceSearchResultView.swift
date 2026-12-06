@@ -39,7 +39,7 @@ struct SourceSearchResultView: View {
                     TVEmptyStateView(
                         systemImage: "magnifyingglass",
                         title: "暂无结果",
-                        message: "尝试调整关键词或筛选选项后再试。"
+                        message: appViewModel.showHelperCaptions ? "尝试调整关键词或筛选选项后再试。" : ""
                     )
                 } else {
                     comicsGridSection

@@ -36,7 +36,7 @@ struct CategoryComicsView: View {
                     TVEmptyStateView(
                         systemImage: "books.vertical",
                         title: "该分类下暂无漫画",
-                        message: "尝试调整筛选条件或返回上一级重新选择。"
+                        message: appViewModel.showHelperCaptions ? "尝试调整筛选条件或返回上一级重新选择。" : ""
                     )
                 } else {
                     comicsGridSection
@@ -224,7 +224,7 @@ struct RankingComicsView: View {
                     TVEmptyStateView(
                         systemImage: "chart.bar",
                         title: "暂无排行数据",
-                        message: "点击上方选项重试加载排行榜。"
+                        message: appViewModel.showHelperCaptions ? "点击上方选项重试加载排行榜。" : ""
                     )
                 } else {
                     rankingGridSection

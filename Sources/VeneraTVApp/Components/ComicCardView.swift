@@ -7,6 +7,7 @@ struct ComicCardView<MenuContent: View>: View {
     let imageCache: ImageCacheService
     var badgeText: String? = nil
     var showFavoriteBadge: Bool = false
+    var showEngagementBadge: Bool = true
     var isFavorited: Bool? = nil
     var width: CGFloat? = nil
     var onSelect: () -> Void
@@ -119,7 +120,8 @@ struct ComicCardView<MenuContent: View>: View {
                     }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if (badgeText?.isEmpty == false) || displayComic.preferredEngagementMetric != nil {
+                    let engagementMetric = showEngagementBadge ? displayComic.preferredEngagementMetric : nil
+                    if (badgeText?.isEmpty == false) || engagementMetric != nil {
                         HStack(spacing: 8) {
                             if let badgeText, !badgeText.isEmpty {
                                 Text(badgeText)
@@ -131,7 +133,7 @@ struct ComicCardView<MenuContent: View>: View {
                                     .background(.black.opacity(0.78), in: Capsule())
                             }
 
-                            if let metric = displayComic.preferredEngagementMetric {
+                            if let metric = engagementMetric {
                                 HStack(spacing: 4) {
                                     Image(systemName: metric.isLikes ? "heart.fill" : "bookmark.fill")
                                         .font(.caption2.weight(.semibold))
@@ -355,6 +357,7 @@ extension ComicCardView where MenuContent == EmptyView {
         imageCache: ImageCacheService,
         badgeText: String? = nil,
         showFavoriteBadge: Bool = false,
+        showEngagementBadge: Bool = true,
         isFavorited: Bool? = nil,
         width: CGFloat? = nil,
         onSelect: @escaping () -> Void
@@ -363,6 +366,7 @@ extension ComicCardView where MenuContent == EmptyView {
         self.imageCache = imageCache
         self.badgeText = badgeText
         self.showFavoriteBadge = showFavoriteBadge
+        self.showEngagementBadge = showEngagementBadge
         self.isFavorited = isFavorited
         self.width = width
         self.onSelect = onSelect

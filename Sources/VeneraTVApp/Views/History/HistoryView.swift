@@ -35,10 +35,20 @@ struct HistoryView: View {
                         Task { await viewModel.load() }
                     }
                 } else if viewModel.items.isEmpty {
+                    let emptyTitle = viewModel.hiddenDisabledCount > 0
+                        ? "暂无已启用漫画源的阅读历史"
+                        : "暂无阅读历史"
+                    let emptyMessage: String = {
+                        guard appViewModel.showHelperCaptions else { return "" }
+                        if viewModel.hiddenDisabledCount > 0 {
+                            return "另有 \(viewModel.hiddenDisabledCount) 部历史记录来自已禁用漫画源，重新启用对应漫画源后即可恢复显示。"
+                        }
+                        return "开始在线阅读漫画后，这里会自动记录您的阅读章节与页码进度。"
+                    }()
                     TVEmptyStateView(
                         systemImage: "clock",
-                        title: "暂无阅读历史",
-                        message: "开始在线阅读漫画后，这里会自动记录您的阅读章节与页码进度。"
+                        title: emptyTitle,
+                        message: emptyMessage
                     )
                 } else {
                     historyContent
@@ -84,6 +94,9 @@ struct HistoryView: View {
             .task {
                 await viewModel.load()
             }
+            .onChange(of: appViewModel.activeSources.map(\.key)) { _, _ in
+                viewModel.updateSources(appViewModel.allSources)
+            }
             .alert("确认清空全部阅读历史？", isPresented: $isClearConfirmPresented) {
                 Button("取消", role: .cancel) {}
                 Button("清空", role: .destructive) {
@@ -107,6 +120,12 @@ struct HistoryView: View {
                         Text("最近阅读（\(viewModel.items.count) 部）")
                             .font(.headline)
                             .foregroundStyle(.secondary)
+
+                        if viewModel.hiddenDisabledCount > 0, appViewModel.showHelperCaptions {
+                            Text("已隐藏 \(viewModel.hiddenDisabledCount) 部禁用源记录")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
 
                         Spacer()
 
@@ -143,6 +162,7 @@ struct HistoryView: View {
                             comic: item.toComic(),
                             imageCache: appViewModel.imageCache,
                             badgeText: sourceName(for: item.sourceKey),
+                            showEngagementBadge: false,
                             onSelect: {
                                 resumeReading(item)
                             }

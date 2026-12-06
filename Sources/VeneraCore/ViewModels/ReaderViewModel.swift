@@ -387,6 +387,9 @@ public final class ReaderViewModel {
     }
 
     public func setReadingMode(_ mode: ReadingMode) {
+        if isTimelinePreviewActive {
+            cancelTimelinePreview()
+        }
         readingMode = mode
         let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         defaults.set(mode.rawValue, forKey: Self.readingModeDefaultsKey)

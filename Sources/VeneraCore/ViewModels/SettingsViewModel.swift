@@ -54,6 +54,8 @@ public final class SettingsViewModel {
     public var listColumnsPerRow: Int
     public var listDisplayFields: [ComicListDisplayField]
     public private(set) var perSourceListDisplayFields: [String: [ComicListDisplayField]]
+    public var showHelperCaptions: Bool
+    private var supportedFieldsBySourceKey: [String: [ComicListDisplayField]] = [:]
 
     public var formattedCacheUsage: String {
         ByteCountFormatter.string(fromByteCount: cacheUsageBytes, countStyle: .file)
@@ -153,6 +155,12 @@ public final class SettingsViewModel {
         } else {
             self.perSourceListDisplayFields = [:]
         }
+
+        if defaults.object(forKey: ComicListDisplayPreferences.showHelperCaptionsKey) != nil {
+            self.showHelperCaptions = defaults.bool(forKey: ComicListDisplayPreferences.showHelperCaptionsKey)
+        } else {
+            self.showHelperCaptions = true
+        }
     }
 
     // MARK: - Source List Sync & Operations
@@ -163,6 +171,17 @@ public final class SettingsViewModel {
     ) {
         sources = allSources
         sourceLoadErrors = loadErrors
+        var supportedMap: [String: [ComicListDisplayField]] = [:]
+        for source in allSources {
+            let scriptText = source.filePath.isEmpty
+                ? nil
+                : (try? String(contentsOfFile: source.filePath, encoding: .utf8))
+            supportedMap[source.key] = ComicListDisplayPreferences.supportedDisplayFields(
+                for: source.key,
+                scriptText: scriptText
+            )
+        }
+        supportedFieldsBySourceKey = supportedMap
         refreshAuthStates()
     }
 
@@ -488,12 +507,37 @@ public final class SettingsViewModel {
         listDisplayFields.count < ComicListDisplayPreferences.maxSelectedFields
     }
 
+    public func setShowHelperCaptions(_ enabled: Bool) {
+        showHelperCaptions = enabled
+        defaults.set(enabled, forKey: ComicListDisplayPreferences.showHelperCaptionsKey)
+    }
+
+    public func supportedListDisplayFields(for sourceKey: String?) -> [ComicListDisplayField] {
+        guard let trimmed = normalizedSourceKey(sourceKey) else {
+            return ComicListDisplayField.selectableCases
+        }
+        if let cached = supportedFieldsBySourceKey[trimmed] {
+            return cached
+        }
+        let descriptor = sources.first { $0.key == trimmed }
+        let scriptText = (descriptor?.filePath.isEmpty == false)
+            ? (try? String(contentsOfFile: descriptor!.filePath, encoding: .utf8))
+            : nil
+        let resolved = ComicListDisplayPreferences.supportedDisplayFields(
+            for: trimmed,
+            scriptText: scriptText
+        )
+        supportedFieldsBySourceKey[trimmed] = resolved
+        return resolved
+    }
+
     public func listDisplayFields(for sourceKey: String?) -> [ComicListDisplayField] {
         guard let trimmed = normalizedSourceKey(sourceKey),
               let custom = perSourceListDisplayFields[trimmed] else {
             return listDisplayFields
         }
-        return custom
+        let supported = Set(supportedListDisplayFields(for: trimmed))
+        return custom.filter { supported.contains($0) }
     }
 
     public func hasCustomListDisplayFields(for sourceKey: String) -> Bool {
@@ -516,11 +560,13 @@ public final class SettingsViewModel {
     }
 
     public func setListDisplayFields(_ fields: [ComicListDisplayField], for sourceKey: String?) {
-        let sanitized = ComicListDisplayPreferences.sanitizedDisplayFields(fields)
         if let trimmed = normalizedSourceKey(sourceKey) {
-            perSourceListDisplayFields[trimmed] = sanitized
+            let supported = Set(supportedListDisplayFields(for: trimmed))
+            let filtered = fields.filter { supported.contains($0) }
+            perSourceListDisplayFields[trimmed] = ComicListDisplayPreferences.sanitizedDisplayFields(filtered)
             persistPerSourceListDisplayFields()
         } else {
+            let sanitized = ComicListDisplayPreferences.sanitizedDisplayFields(fields)
             listDisplayFields = sanitized
             if let data = try? JSONEncoder().encode(sanitized) {
                 defaults.set(data, forKey: ComicListDisplayPreferences.displayFieldsKey)

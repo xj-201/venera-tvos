@@ -14,30 +14,18 @@ import GameController
 #if canImport(GameController)
 /// Tracks circular clockwise/counter-clockwise touch traces on the Siri Remote
 /// outer clickpad ring via `GCController.microGamepad` with `reportsAbsoluteDpadValues = true`.
+/// Uses a shared owner-token coordinator so `Paged` <-> `Webtoon` view transitions never let
+/// `dismantleUIView` on the outgoing view tear down the incoming view's registration, and always
+/// re-arms `microGamepad` when unpaused after HUD navigation.
 @MainActor
 final class SiriRemoteJogWheelTracker: NSObject {
-    var isEnabled: Bool = true {
-        didSet {
-            guard isEnabled != oldValue else { return }
-            if isEnabled {
-                configureControllers()
-            } else {
-                resetGestureState()
-                teardownControllers()
-            }
-        }
-    }
+    static let shared = SiriRemoteJogWheelTracker()
 
-    var isPaused: Bool = false {
-        didSet {
-            if isPaused {
-                resetGestureState()
-            }
-        }
-    }
-
-    var onJogStep: ((Int) -> Void)?
-    var onJogEnded: (() -> Void)?
+    private var activeOwnerToken: UUID?
+    private var isEnabled: Bool = true
+    private var isPaused: Bool = false
+    private var onJogStep: ((Int) -> Void)?
+    private var onJogEnded: (() -> Void)?
 
     private var lastAngle: Double?
     private var accumulatedAngle: Double = 0
@@ -51,40 +39,97 @@ final class SiriRemoteJogWheelTracker: NSObject {
     private let stepThresholdRadians: Double = 0.26
     private let sampleTimeoutSeconds: TimeInterval = 0.35
 
-    func start() {
-        if !isObservingControllers {
-            isObservingControllers = true
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleControllerListChanged),
-                name: .GCControllerDidConnect,
-                object: nil
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleControllerListChanged),
-                name: .GCControllerDidDisconnect,
-                object: nil
-            )
+    private override init() {
+        super.init()
+    }
+
+    func register(
+        ownerToken: UUID,
+        isEnabled: Bool,
+        isPaused: Bool,
+        onJogStep: @escaping @MainActor (Int) -> Void,
+        onJogEnded: @escaping @MainActor () -> Void
+    ) {
+        activeOwnerToken = ownerToken
+        self.isEnabled = isEnabled
+        self.isPaused = isPaused
+        self.onJogStep = onJogStep
+        self.onJogEnded = onJogEnded
+        resetGestureState(notifyEnded: false)
+        startObservingControllersIfNeeded()
+        syncControllerState()
+    }
+
+    func update(ownerToken: UUID, isEnabled: Bool, isPaused: Bool) {
+        guard activeOwnerToken == ownerToken else { return }
+        let wasActive = self.isEnabled && !self.isPaused
+        self.isEnabled = isEnabled
+        self.isPaused = isPaused
+        let isActive = isEnabled && !isPaused
+
+        if !isActive {
+            if wasActive {
+                resetGestureState(notifyEnded: true)
+            }
+            teardownControllers()
+        } else if !wasActive {
+            resetGestureState(notifyEnded: false)
+            configureControllers()
         }
+    }
+
+    func unregister(ownerToken: UUID) {
+        guard activeOwnerToken == ownerToken else { return }
+        activeOwnerToken = nil
+        onJogStep = nil
+        onJogEnded = nil
+        resetGestureState(notifyEnded: false)
+        teardownControllers()
+        stopObservingControllers()
+    }
+
+    func rearmControllersIfActive(ownerToken: UUID) {
+        guard activeOwnerToken == ownerToken, isEnabled, !isPaused else { return }
         configureControllers()
     }
 
-    func stop() {
-        if isObservingControllers {
-            NotificationCenter.default.removeObserver(self)
-            isObservingControllers = false
-        }
-        teardownControllers()
-        resetGestureState()
+    private func startObservingControllersIfNeeded() {
+        guard !isObservingControllers else { return }
+        isObservingControllers = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleControllerListChanged),
+            name: .GCControllerDidConnect,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleControllerListChanged),
+            name: .GCControllerDidDisconnect,
+            object: nil
+        )
+    }
+
+    private func stopObservingControllers() {
+        guard isObservingControllers else { return }
+        NotificationCenter.default.removeObserver(self)
+        isObservingControllers = false
     }
 
     @objc private func handleControllerListChanged() {
-        configureControllers()
+        syncControllerState()
+    }
+
+    private func syncControllerState() {
+        if activeOwnerToken != nil && isEnabled && !isPaused {
+            configureControllers()
+        } else {
+            teardownControllers()
+        }
     }
 
     private func configureControllers() {
-        guard isEnabled else { return }
+        guard activeOwnerToken != nil, isEnabled, !isPaused else { return }
         for controller in GCController.controllers() {
             guard let microGamepad = controller.microGamepad else { continue }
             microGamepad.reportsAbsoluteDpadValues = true
@@ -104,18 +149,20 @@ final class SiriRemoteJogWheelTracker: NSObject {
         }
     }
 
-    private func resetGestureState() {
+    private func resetGestureState(notifyEnded: Bool = true) {
         lastAngle = nil
         accumulatedAngle = 0
         lastSampleTimestamp = 0
-        if !hasNotifiedEnded {
+        if notifyEnded && !hasNotifiedEnded {
             hasNotifiedEnded = true
             onJogEnded?()
+        } else if !notifyEnded {
+            hasNotifiedEnded = true
         }
     }
 
     private func processSample(x: Double, y: Double) {
-        guard isEnabled, !isPaused else { return }
+        guard activeOwnerToken != nil, isEnabled, !isPaused else { return }
 
         let now = ProcessInfo.processInfo.systemUptime
         let radius = hypot(x, y)
@@ -178,9 +225,26 @@ final class SiriRemoteJogWheelTracker: NSObject {
 }
 #endif
 
-// MARK: - Shared Double-Select Detector
+// MARK: - Shared Focus & Double-Select Helpers
 
 #if canImport(UIKit)
+@MainActor
+private func requestReaderFocus(on view: UIView) {
+    Task { @MainActor [weak view] in
+        await Task.yield()
+        guard let view, view.window != nil, view.canBecomeFocused else { return }
+        UIFocusSystem.focusSystem(for: view)?.requestFocusUpdate(to: view)
+        view.setNeedsFocusUpdate()
+        view.updateFocusIfNeeded()
+
+        try? await Task.sleep(for: .milliseconds(220))
+        guard !Task.isCancelled, view.window != nil, view.canBecomeFocused, !view.isFocused else { return }
+        UIFocusSystem.focusSystem(for: view)?.requestFocusUpdate(to: view)
+        view.setNeedsFocusUpdate()
+        view.updateFocusIfNeeded()
+    }
+}
+
 @MainActor
 private final class DoubleSelectDetector {
     private var pendingSingleTask: Task<Void, Never>?
@@ -275,10 +339,7 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
         view.onConfirmTimelinePreview = onConfirmTimelinePreview
 
         if wasLocked && !isControlsLocked {
-            DispatchQueue.main.async {
-                view.setNeedsFocusUpdate()
-                view.updateFocusIfNeeded()
-            }
+            requestReaderFocus(on: view)
         }
     }
 }
@@ -293,7 +354,7 @@ final class PagedReaderControlUIView: UIView {
             if isControlsLocked {
                 selectDetector.cancel()
             }
-            updateJogPauseState()
+            updateJogTrackerState()
         }
     }
 
@@ -302,7 +363,7 @@ final class PagedReaderControlUIView: UIView {
             if isZoomed != oldValue {
                 selectDetector.cancel()
             }
-            updateJogPauseState()
+            updateJogTrackerState()
         }
     }
 
@@ -316,9 +377,7 @@ final class PagedReaderControlUIView: UIView {
 
     var isJogWheelEnabled: Bool = true {
         didSet {
-            #if canImport(GameController)
-            jogTracker.isEnabled = isJogWheelEnabled
-            #endif
+            updateJogTrackerState()
         }
     }
 
@@ -339,10 +398,7 @@ final class PagedReaderControlUIView: UIView {
     private var lastPanPoint: CGPoint = .zero
     private var previewPanAccumulator: CGFloat = 0
     private let selectDetector = DoubleSelectDetector()
-
-    #if canImport(GameController)
-    private lazy var jogTracker = SiriRemoteJogWheelTracker()
-    #endif
+    private let jogOwnerToken = UUID()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -355,13 +411,17 @@ final class PagedReaderControlUIView: UIView {
         panGestureRecognizer = pan
 
         #if canImport(GameController)
-        jogTracker.onJogStep = { [weak self] delta in
-            self?.onJogStep?(delta)
-        }
-        jogTracker.onJogEnded = { [weak self] in
-            self?.onJogEnded?()
-        }
-        jogTracker.start()
+        SiriRemoteJogWheelTracker.shared.register(
+            ownerToken: jogOwnerToken,
+            isEnabled: isJogWheelEnabled,
+            isPaused: isControlsLocked || isZoomed,
+            onJogStep: { [weak self] delta in
+                self?.onJogStep?(delta)
+            },
+            onJogEnded: { [weak self] in
+                self?.onJogEnded?()
+            }
+        )
         #endif
     }
 
@@ -374,16 +434,36 @@ final class PagedReaderControlUIView: UIView {
         !isControlsLocked
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && !isControlsLocked {
+            requestReaderFocus(on: self)
+        }
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        if context.nextFocusedView === self {
+            #if canImport(GameController)
+            SiriRemoteJogWheelTracker.shared.rearmControllersIfActive(ownerToken: jogOwnerToken)
+            #endif
+        }
+    }
+
     func teardown() {
         selectDetector.cancel()
         #if canImport(GameController)
-        jogTracker.stop()
+        SiriRemoteJogWheelTracker.shared.unregister(ownerToken: jogOwnerToken)
         #endif
     }
 
-    private func updateJogPauseState() {
+    private func updateJogTrackerState() {
         #if canImport(GameController)
-        jogTracker.isPaused = isControlsLocked || isZoomed
+        SiriRemoteJogWheelTracker.shared.update(
+            ownerToken: jogOwnerToken,
+            isEnabled: isJogWheelEnabled,
+            isPaused: isControlsLocked || isZoomed
+        )
         #endif
     }
 
@@ -678,10 +758,7 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
         )
 
         if wasLocked && !isControlsLocked {
-            DispatchQueue.main.async {
-                view.setNeedsFocusUpdate()
-                view.updateFocusIfNeeded()
-            }
+            requestReaderFocus(on: view)
         }
     }
 }
@@ -696,7 +773,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                 stopMomentum()
                 selectDetector.cancel()
             }
-            updateJogPauseState()
+            updateJogTrackerState()
         }
     }
 
@@ -711,9 +788,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
     var isJogWheelEnabled: Bool = true {
         didSet {
-            #if canImport(GameController)
-            jogTracker.isEnabled = isJogWheelEnabled
-            #endif
+            updateJogTrackerState()
         }
     }
 
@@ -758,10 +833,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     private var displayLink: CADisplayLink?
     private var lastDisplayTimestamp: CFTimeInterval = 0
     private let selectDetector = DoubleSelectDetector()
-
-    #if canImport(GameController)
-    private lazy var jogTracker = SiriRemoteJogWheelTracker()
-    #endif
+    private let jogOwnerToken = UUID()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -815,13 +887,17 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         panGestureRecognizer = pan
 
         #if canImport(GameController)
-        jogTracker.onJogStep = { [weak self] delta in
-            self?.onJogStep?(delta)
-        }
-        jogTracker.onJogEnded = { [weak self] in
-            self?.onJogEnded?()
-        }
-        jogTracker.start()
+        SiriRemoteJogWheelTracker.shared.register(
+            ownerToken: jogOwnerToken,
+            isEnabled: isJogWheelEnabled,
+            isPaused: isControlsLocked || isZoomed,
+            onJogStep: { [weak self] delta in
+                self?.onJogStep?(delta)
+            },
+            onJogEnded: { [weak self] in
+                self?.onJogEnded?()
+            }
+        )
         #endif
     }
 
@@ -839,6 +915,18 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         if window != nil {
             setNeedsLayout()
             attemptPendingJumpIfReady()
+            if !isControlsLocked {
+                requestReaderFocus(on: self)
+            }
+        }
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        if context.nextFocusedView === self {
+            #if canImport(GameController)
+            SiriRemoteJogWheelTracker.shared.rearmControllersIfActive(ownerToken: jogOwnerToken)
+            #endif
         }
     }
 
@@ -853,13 +941,17 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         cancelAllImageTasks()
         selectDetector.cancel()
         #if canImport(GameController)
-        jogTracker.stop()
+        SiriRemoteJogWheelTracker.shared.unregister(ownerToken: jogOwnerToken)
         #endif
     }
 
-    private func updateJogPauseState() {
+    private func updateJogTrackerState() {
         #if canImport(GameController)
-        jogTracker.isPaused = isControlsLocked || isZoomed
+        SiriRemoteJogWheelTracker.shared.update(
+            ownerToken: jogOwnerToken,
+            isEnabled: isJogWheelEnabled,
+            isPaused: isControlsLocked || isZoomed
+        )
         #endif
     }
 
@@ -872,7 +964,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         self.currentZoomScale = clampedScale
         selectDetector.cancel()
         stopMomentum()
-        updateJogPauseState()
+        updateJogTrackerState()
 
         if !isZoomed {
             panOffset = .zero

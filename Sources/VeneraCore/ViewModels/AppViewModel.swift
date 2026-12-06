@@ -325,6 +325,7 @@ public final class AppViewModel {
         }
         await bookshelfViewModel.updateSources(enabled)
         settingsViewModel.updateSources(all, loadErrors: errors)
+        historyViewModel.updateSources(all)
     }
 
     /// Reorders `key` in persistent source order (`step < 0` moves earlier, `step > 0` moves later)
@@ -480,6 +481,14 @@ public final class AppViewModel {
 
     public var listDisplayFields: [ComicListDisplayField] {
         settingsViewModel.listDisplayFields
+    }
+
+    public var showHelperCaptions: Bool {
+        settingsViewModel.showHelperCaptions
+    }
+
+    public func supportedListDisplayFields(for sourceKey: String?) -> [ComicListDisplayField] {
+        settingsViewModel.supportedListDisplayFields(for: sourceKey)
     }
 
     public func listDisplayFields(for sourceKey: String?) -> [ComicListDisplayField] {

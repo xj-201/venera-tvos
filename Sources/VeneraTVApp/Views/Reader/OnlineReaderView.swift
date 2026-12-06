@@ -116,6 +116,8 @@ struct OnlineReaderView: View {
                 DispatchQueue.main.async {
                     focusedOverlayItem = ReaderHUDFocusID(row: .jumpRow, index: 1, id: "chapter-picker")
                 }
+            } else {
+                focusedOverlayItem = nil
             }
         }
         .onChange(of: viewModel.currentPageIndex) { _, _ in
@@ -329,7 +331,11 @@ struct OnlineReaderView: View {
             HStack(spacing: 10) {
                 Spacer()
                 if isZoomed {
-                    Text(String(format: "%.1fx · 返回取消放大", Double(zoomedScale)))
+                    Text(
+                        appViewModel.showHelperCaptions
+                            ? String(format: "%.1fx · 返回取消放大", Double(zoomedScale))
+                            : String(format: "%.1fx", Double(zoomedScale))
+                    )
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.92))
                         .padding(.horizontal, 14)

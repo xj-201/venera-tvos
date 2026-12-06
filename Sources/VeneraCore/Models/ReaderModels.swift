@@ -19,12 +19,16 @@ public enum ReadingMode: String, CaseIterable, Hashable, Codable, Sendable {
         case .doublePageRightToLeft:
             return "双页 · 从右到左"
         case .webtoon:
-            return "条漫纵向滚动"
+            return "纵向滚动"
         }
     }
 
     public var isPaged: Bool {
         self != .webtoon
+    }
+
+    public var isSinglePage: Bool {
+        self == .leftToRight || self == .rightToLeft
     }
 
     public var isDoublePage: Bool {
@@ -33,6 +37,57 @@ public enum ReadingMode: String, CaseIterable, Hashable, Codable, Sendable {
 
     public var isRightToLeft: Bool {
         self == .rightToLeft || self == .doublePageRightToLeft
+    }
+
+    public var directionFlipped: ReadingMode {
+        switch self {
+        case .leftToRight:
+            return .rightToLeft
+        case .rightToLeft:
+            return .leftToRight
+        case .doublePageLeftToRight:
+            return .doublePageRightToLeft
+        case .doublePageRightToLeft:
+            return .doublePageLeftToRight
+        case .webtoon:
+            return .webtoon
+        }
+    }
+
+    public static func singlePage(rightToLeft: Bool) -> ReadingMode {
+        rightToLeft ? .rightToLeft : .leftToRight
+    }
+
+    public static func doublePage(rightToLeft: Bool) -> ReadingMode {
+        rightToLeft ? .doublePageRightToLeft : .doublePageLeftToRight
+    }
+
+    /// Switches to single-page mode preserving the current LTR/RTL direction,
+    /// or flips LTR <-> RTL when already in single-page mode.
+    public func togglingSinglePage() -> ReadingMode {
+        isSinglePage ? directionFlipped : Self.singlePage(rightToLeft: isRightToLeft)
+    }
+
+    /// Switches to double-page mode preserving the current LTR/RTL direction,
+    /// or flips LTR <-> RTL when already in double-page mode.
+    public func togglingDoublePage() -> ReadingMode {
+        isDoublePage ? directionFlipped : Self.doublePage(rightToLeft: isRightToLeft)
+    }
+
+    /// Compact pill label with directional arrow for Settings mode buttons.
+    public var compactArrowLabel: String {
+        switch self {
+        case .leftToRight:
+            return "单页 →"
+        case .rightToLeft:
+            return "单页 ←"
+        case .doublePageLeftToRight:
+            return "双页 →"
+        case .doublePageRightToLeft:
+            return "双页 ←"
+        case .webtoon:
+            return "纵向滚动"
+        }
     }
 }
 
@@ -46,7 +101,7 @@ public enum ScrollDirectionMode: String, CaseIterable, Hashable, Codable, Sendab
         case .natural:
             return "自然滚动"
         case .traditional:
-            return "传统 / 反向滚动"
+            return "传统滚动"
         }
     }
 }

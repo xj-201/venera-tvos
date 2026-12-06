@@ -302,7 +302,8 @@ struct AggregatedSearchContentView: View {
     }
 
     private var searchEmptyMessage: String {
-        isJMSourceSelected
+        guard appViewModel.showHelperCaptions else { return "" }
+        return isJMSourceSelected
             ? "输入关键词后将并发检索已勾选的漫画源；输入纯数字（如 80507）且已启用禁漫天堂时将直接打开对应漫画详情页。"
             : "输入关键词后将并发检索已勾选的漫画源。"
     }
@@ -378,9 +379,11 @@ struct AggregatedSearchContentView: View {
                 .buttonStyle(TVPillButtonStyle())
                 .focused($focusedItem, equals: SearchContentFocusID(row: .sourceFilterHeader, index: 0, id: "select-all"))
 
-                Text("点击漫画源可勾选 / 取消（长按可调序）")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if appViewModel.showHelperCaptions {
+                    Text("点击漫画源可勾选 / 取消（长按可调序）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
                 Spacer()
             }

@@ -10,13 +10,26 @@ public final class HistoryViewModel {
     private let sourceManager: ComicSourceManager
 
     public var items: [HistoryItem] = []
+    public private(set) var totalStoredCount: Int = 0
     public var isLoading: Bool = false
     public var isRefreshingMetadata: Bool = false
     public var errorMessage: String?
 
+    private var allLoadedItems: [HistoryItem] = []
+    private var disabledSourceKeys: Set<String> = []
+
+    public var hiddenDisabledCount: Int {
+        max(0, totalStoredCount - items.count)
+    }
+
     public init(historyStore: HistoryStore, sourceManager: ComicSourceManager) {
         self.historyStore = historyStore
         self.sourceManager = sourceManager
+    }
+
+    public func updateSources(_ allSources: [ComicSourceDescriptor]) {
+        disabledSourceKeys = Set(allSources.filter { !$0.isEnabled }.map(\.key))
+        applySourceFilter()
     }
 
     public func load() async {
@@ -25,7 +38,12 @@ public final class HistoryViewModel {
         defer { isLoading = false }
 
         do {
-            items = try await historyStore.allItems()
+            let loaded = try await historyStore.allItems()
+            let allSources = await sourceManager.allSources
+            disabledSourceKeys = Set(allSources.filter { !$0.isEnabled }.map(\.key))
+            allLoadedItems = loaded
+            totalStoredCount = loaded.count
+            applySourceFilter()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -35,7 +53,9 @@ public final class HistoryViewModel {
         errorMessage = nil
         do {
             try await historyStore.remove(comicId: item.comicId, sourceKey: item.sourceKey)
-            items.removeAll { $0.id == item.id }
+            allLoadedItems.removeAll { $0.id == item.id }
+            totalStoredCount = allLoadedItems.count
+            applySourceFilter()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -45,10 +65,20 @@ public final class HistoryViewModel {
         errorMessage = nil
         do {
             try await historyStore.clearAll()
+            allLoadedItems = []
+            totalStoredCount = 0
             items = []
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func applySourceFilter() {
+        guard !disabledSourceKeys.isEmpty else {
+            items = allLoadedItems
+            return
+        }
+        items = allLoadedItems.filter { !disabledSourceKeys.contains($0.sourceKey) }
     }
 
     /// Refreshes title, subtitle, and cover from comic sources while preserving reading progress.

@@ -335,11 +335,13 @@ struct DiscoverView: View {
                         .foregroundStyle(.secondary)
                     Text("该漫画源仅支持分类浏览")
                         .font(.title3.weight(.semibold))
-                    Text("请打开「分类浏览」查看标签或排行榜内容。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 680)
+                    if appViewModel.showHelperCaptions {
+                        Text("请打开「分类浏览」查看标签或排行榜内容。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 680)
+                    }
                     Button("打开分类浏览") {
                         navPath.append(.categories)
                     }
@@ -354,7 +356,7 @@ struct DiscoverView: View {
                 TVEmptyStateView(
                     systemImage: "sparkles",
                     title: "暂无探索内容",
-                    message: "当前漫画源未提供探索栏目。"
+                    message: appViewModel.showHelperCaptions ? "当前漫画源未提供探索栏目。" : ""
                 )
             }
         } else if viewModel.isLoadingExplore && isExploreContentEmpty {
@@ -384,7 +386,8 @@ struct DiscoverView: View {
                 TVEmptyStateView(
                     systemImage: "exclamationmark.circle",
                     title: "暂不支持的探索页面格式",
-                    message: viewModel.exploreErrorMessage ?? "此探索页使用了自定义覆写模式，请使用分类或搜索浏览。"
+                    message: viewModel.exploreErrorMessage
+                        ?? (appViewModel.showHelperCaptions ? "此探索页使用了自定义覆写模式，请使用分类或搜索浏览。" : "")
                 )
             }
         }
@@ -486,7 +489,7 @@ struct DiscoverView: View {
                 TVEmptyStateView(
                     systemImage: "books.vertical",
                     title: "暂无漫画",
-                    message: "当前页面没有返回可展示的漫画条目。"
+                    message: appViewModel.showHelperCaptions ? "当前页面没有返回可展示的漫画条目。" : ""
                 )
             } else {
                 let cols = appViewModel.listColumnsPerRow

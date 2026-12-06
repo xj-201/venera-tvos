@@ -9,7 +9,6 @@ enum BookshelfDetailRoute: Hashable {
 
 private enum BookshelfFocusRow: Hashable {
     case headerActions
-    case folderHeader
     case folders
     case comicsGrid
     case loadMore
@@ -244,10 +243,12 @@ struct SourceBookshelfView: View {
                 .padding(.vertical, 6)
             }
 
-            Text("按 Play/Pause 键关闭 · 长按漫画源可调序")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
+            if appViewModel.showHelperCaptions {
+                Text("按 Play/Pause 键关闭 · 长按漫画源可调序")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+            }
         }
         .padding(24)
         .frame(width: 460)
@@ -323,7 +324,7 @@ struct SourceBookshelfView: View {
                             gridColumns: cols,
                             isTopResetRow: { row in
                                 switch row {
-                                case .headerActions, .folderHeader, .folders, .comicsGrid:
+                                case .headerActions, .folders, .comicsGrid:
                                     return true
                                 case .loadMore:
                                     return false
@@ -361,9 +362,15 @@ struct SourceBookshelfView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(source.name)
                     .font(.title2.weight(.bold))
-                Text("\(authSummaryText(for: source)) · 按 Play/Pause 切换漫画源")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if appViewModel.showHelperCaptions {
+                    Text("\(authSummaryText(for: source)) · 按 Play/Pause 切换漫画源")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if source.account != nil {
+                    Text(authSummaryText(for: source))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer()
@@ -414,82 +421,81 @@ struct SourceBookshelfView: View {
 
     @ViewBuilder
     private func folderSelectorSection(for source: ComicSourceDescriptor) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if source.favorites?.supportsAddFolder == true {
-                HStack {
-                    Text("账号收藏夹")
-                        .font(.headline)
-                        .foregroundStyle(.secondary)
-
-                    Spacer()
-
-                    Button {
-                        newFolderName = ""
-                        isAddFolderSheetPresented = true
-                    } label: {
-                        Label("新建收藏夹", systemImage: "folder.badge.plus")
-                    }
-                    .buttonStyle(TVPillButtonStyle())
-                    .focused($focusedItem, equals: BookshelfFocusID(row: .folderHeader, index: 0, id: "new-folder"))
-                }
+        let supportsAddFolder = source.favorites?.supportsAddFolder == true
+        if viewModel.isLoadingFolders && viewModel.folders.isEmpty {
+            ProgressView("正在加载收藏夹…")
                 .padding(.horizontal, TVLayout.horizontalPadding)
-                .tvFullWidthFocusSection()
-            } else {
-                Text("账号收藏夹")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, TVLayout.horizontalPadding)
-            }
-
-            if viewModel.isLoadingFolders && viewModel.folders.isEmpty {
-                ProgressView("正在加载收藏夹…")
-                    .padding(.horizontal, TVLayout.horizontalPadding)
-            } else if viewModel.folders.isEmpty {
-                Text("暂无远程收藏夹")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, TVLayout.horizontalPadding)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 16) {
-                            ForEach(Array(viewModel.folders.enumerated()), id: \.element.id) { fIdx, folder in
-                                let item = BookshelfFocusID(row: .folders, index: fIdx, id: folder.id)
-                                Button(folder.name) {
-                                    Task {
-                                        await viewModel.selectFolder(folder)
+        } else if viewModel.folders.isEmpty && !supportsAddFolder {
+            Text("暂无远程收藏夹")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, TVLayout.horizontalPadding)
+        } else {
+            HStack(spacing: 16) {
+                if viewModel.folders.isEmpty {
+                    Text("暂无远程收藏夹")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 16) {
+                                ForEach(Array(viewModel.folders.enumerated()), id: \.element.id) { fIdx, folder in
+                                    let item = BookshelfFocusID(row: .folders, index: fIdx, id: folder.id)
+                                    Button(folder.name) {
+                                        Task {
+                                            await viewModel.selectFolder(folder)
+                                        }
                                     }
-                                }
-                                .buttonStyle(TVPillButtonStyle(
-                                    isSelected: viewModel.selectedFolder?.id == folder.id
-                                ))
-                                .focused($focusedItem, equals: item)
-                                .id(item)
-                                .contextMenu {
-                                    Button("加载「\(folder.name)」") {
-                                        Task { await viewModel.selectFolder(folder) }
-                                    }
-                                    if viewModel.canDeleteFolder(folder) {
-                                        Button("删除收藏夹", role: .destructive) {
-                                            Task { await viewModel.deleteFolder(folder) }
+                                    .buttonStyle(TVPillButtonStyle(
+                                        isSelected: viewModel.selectedFolder?.id == folder.id
+                                    ))
+                                    .focused($focusedItem, equals: item)
+                                    .id(item)
+                                    .contextMenu {
+                                        Button("加载「\(folder.name)」") {
+                                            Task { await viewModel.selectFolder(folder) }
+                                        }
+                                        if viewModel.canDeleteFolder(folder) {
+                                            Button("删除收藏夹", role: .destructive) {
+                                                Task { await viewModel.deleteFolder(folder) }
+                                            }
                                         }
                                     }
                                 }
                             }
+                            .padding(.vertical, 6)
                         }
-                        .padding(.horizontal, TVLayout.horizontalPadding)
-                        .padding(.vertical, 6)
-                    }
-                    .onChange(of: focusedItem) { _, newValue in
-                        if let newValue, newValue.row == .folders {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                        .onChange(of: focusedItem) { _, newValue in
+                            if let newValue, newValue.row == .folders, newValue.index < viewModel.folders.count {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                                }
                             }
                         }
                     }
                 }
-                .tvFullWidthFocusSection()
+
+                if supportsAddFolder {
+                    Button {
+                        newFolderName = ""
+                        isAddFolderSheetPresented = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.callout.weight(.semibold))
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+                    .accessibilityLabel("新建收藏夹")
+                    .focused(
+                        $focusedItem,
+                        equals: BookshelfFocusID(row: .folders, index: viewModel.folders.count, id: "new-folder")
+                    )
+                }
             }
+            .padding(.horizontal, TVLayout.horizontalPadding)
+            .padding(.vertical, 6)
+            .tvFullWidthFocusSection()
         }
     }
 
@@ -578,13 +584,9 @@ struct SourceBookshelfView: View {
 
     private func orderedFocusRows(for source: ComicSourceDescriptor) -> [BookshelfFocusRow] {
         var rows: [BookshelfFocusRow] = [.headerActions]
-        if source.favorites?.multiFolder == true {
-            if source.favorites?.supportsAddFolder == true {
-                rows.append(.folderHeader)
-            }
-            if !viewModel.folders.isEmpty {
-                rows.append(.folders)
-            }
+        if source.favorites?.multiFolder == true,
+           (!viewModel.folders.isEmpty || source.favorites?.supportsAddFolder == true) {
+            rows.append(.folders)
         }
         if !viewModel.comics.isEmpty {
             rows.append(.comicsGrid)
@@ -602,17 +604,18 @@ struct SourceBookshelfView: View {
         switch row {
         case .headerActions:
             return BookshelfFocusID(row: .headerActions, index: 0, id: "refresh")
-        case .folderHeader:
-            return source.favorites?.supportsAddFolder == true
-                ? BookshelfFocusID(row: .folderHeader, index: 0, id: "new-folder")
-                : nil
         case .folders:
-            guard !viewModel.folders.isEmpty else { return nil }
-            if let selected = viewModel.selectedFolder,
-               let idx = viewModel.folders.firstIndex(where: { $0.id == selected.id }) {
-                return BookshelfFocusID(row: .folders, index: idx, id: selected.id)
+            if !viewModel.folders.isEmpty {
+                if let selected = viewModel.selectedFolder,
+                   let idx = viewModel.folders.firstIndex(where: { $0.id == selected.id }) {
+                    return BookshelfFocusID(row: .folders, index: idx, id: selected.id)
+                }
+                return BookshelfFocusID(row: .folders, index: 0, id: viewModel.folders[0].id)
             }
-            return BookshelfFocusID(row: .folders, index: 0, id: viewModel.folders[0].id)
+            if source.favorites?.supportsAddFolder == true {
+                return BookshelfFocusID(row: .folders, index: 0, id: "new-folder")
+            }
+            return nil
         case .comicsGrid:
             guard let first = viewModel.comics.first else { return nil }
             return BookshelfFocusID(row: .comicsGrid, index: 0, id: first.uniqueID)
@@ -631,9 +634,11 @@ struct SourceBookshelfView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("登录「\(source.name)」账号")
                         .font(.title2.weight(.bold))
-                    Text("登录后即可同步并浏览该漫画源账号绑定的远程收藏夹。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    if appViewModel.showHelperCaptions {
+                        Text("登录后即可同步并浏览该漫画源账号绑定的远程收藏夹。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 if let authError = viewModel.authErrorMessage, !authError.isEmpty {
@@ -710,14 +715,16 @@ struct SourceBookshelfView: View {
                     Text("手机扫码导入 Cookie / Session")
                         .font(.headline)
 
-                    Text("tvOS 无内置网页浏览器。如遇到网页登录、滑块验证码或账号密码登录受限时，可点击下方按钮开启局域网扫码页，在手机浏览器完成登录后回传 Cookie 与 localStorage。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-
-                    if let website = source.account?.loginWebsite ?? source.account?.registerWebsite, !website.isEmpty {
-                        Text("参考站点：\(website)")
-                            .font(.caption)
+                    if appViewModel.showHelperCaptions {
+                        Text("tvOS 无内置网页浏览器。如遇到网页登录、滑块验证码或账号密码登录受限时，可点击下方按钮开启局域网扫码页，在手机浏览器完成登录后回传 Cookie 与 localStorage。")
+                            .font(.callout)
                             .foregroundStyle(.secondary)
+
+                        if let website = source.account?.loginWebsite ?? source.account?.registerWebsite, !website.isEmpty {
+                            Text("参考站点：\(website)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Button {
