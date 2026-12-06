@@ -178,21 +178,68 @@ final class SiriRemoteJogWheelTracker: NSObject {
 }
 #endif
 
-// MARK: - Full-Screen Paged Reader Remote Overlay (Zero White Focus Overlay)
+// MARK: - Shared Double-Select Detector
 
 #if canImport(UIKit)
+@MainActor
+private final class DoubleSelectDetector {
+    private var pendingSingleTask: Task<Void, Never>?
+    private var lastPressTimestamp: TimeInterval = 0
+    private let doublePressInterval: TimeInterval = 0.28
+
+    func handleSelectPress(
+        isDoubleOnly: Bool,
+        onSingle: @escaping @MainActor () -> Void,
+        onDouble: @escaping @MainActor () -> Void
+    ) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if pendingSingleTask != nil || (lastPressTimestamp > 0 && now - lastPressTimestamp <= doublePressInterval) {
+            cancel()
+            onDouble()
+            return
+        }
+        lastPressTimestamp = now
+        if isDoubleOnly {
+            return
+        }
+        pendingSingleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingSingleTask = nil
+            self.lastPressTimestamp = 0
+            onSingle()
+        }
+    }
+
+    func cancel() {
+        pendingSingleTask?.cancel()
+        pendingSingleTask = nil
+        lastPressTimestamp = 0
+    }
+}
+
+// MARK: - Full-Screen Paged Reader Remote Overlay (Zero White Focus Overlay)
+
 /// Invisible focusable UIKit responder covering the paged canvas so tvOS never paints a white focus halo,
-/// while handling directional clicks, swipes (`ScrollDirectionMode`), Play/Pause, and outer-ring jog wheel.
+/// while handling directional clicks, swipes (`ScrollDirectionMode`), double-select zoom + pan,
+/// Play/Pause, and outer-ring jog wheel (with optional timeline preview scrubbing).
 struct PagedReaderControlOverlay: UIViewRepresentable {
     let readingMode: ReadingMode
     let scrollDirection: ScrollDirectionMode
     let isJogWheelEnabled: Bool
     let isControlsLocked: Bool
+    let isZoomed: Bool
+    let isTimelinePreviewActive: Bool
     let onPreviousPage: () -> Void
     let onNextPage: () -> Void
     let onToggleOverlay: () -> Void
+    let onToggleZoom: () -> Void
+    let onZoomPanDelta: (CGSize) -> Void
+    let onZoomStepPan: (CGSize) -> Void
     let onJogStep: (Int) -> Void
     let onJogEnded: () -> Void
+    let onTimelinePreviewStep: (Int) -> Void
+    let onConfirmTimelinePreview: () -> Void
 
     func makeUIView(context: Context) -> PagedReaderControlUIView {
         let view = PagedReaderControlUIView()
@@ -214,11 +261,18 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
         view.scrollDirection = scrollDirection
         view.isJogWheelEnabled = isJogWheelEnabled
         view.isControlsLocked = isControlsLocked
+        view.isZoomed = isZoomed
+        view.isTimelinePreviewActive = isTimelinePreviewActive
         view.onPreviousPage = onPreviousPage
         view.onNextPage = onNextPage
         view.onToggleOverlay = onToggleOverlay
+        view.onToggleZoom = onToggleZoom
+        view.onZoomPanDelta = onZoomPanDelta
+        view.onZoomStepPan = onZoomStepPan
         view.onJogStep = onJogStep
         view.onJogEnded = onJogEnded
+        view.onTimelinePreviewStep = onTimelinePreviewStep
+        view.onConfirmTimelinePreview = onConfirmTimelinePreview
 
         if wasLocked && !isControlsLocked {
             DispatchQueue.main.async {
@@ -236,9 +290,27 @@ final class PagedReaderControlUIView: UIView {
     var isControlsLocked: Bool = false {
         didSet {
             panGestureRecognizer?.isEnabled = !isControlsLocked
-            #if canImport(GameController)
-            jogTracker.isPaused = isControlsLocked
-            #endif
+            if isControlsLocked {
+                selectDetector.cancel()
+            }
+            updateJogPauseState()
+        }
+    }
+
+    var isZoomed: Bool = false {
+        didSet {
+            if isZoomed != oldValue {
+                selectDetector.cancel()
+            }
+            updateJogPauseState()
+        }
+    }
+
+    var isTimelinePreviewActive: Bool = false {
+        didSet {
+            if isTimelinePreviewActive {
+                selectDetector.cancel()
+            }
         }
     }
 
@@ -253,12 +325,20 @@ final class PagedReaderControlUIView: UIView {
     var onPreviousPage: (() -> Void)?
     var onNextPage: (() -> Void)?
     var onToggleOverlay: (() -> Void)?
+    var onToggleZoom: (() -> Void)?
+    var onZoomPanDelta: ((CGSize) -> Void)?
+    var onZoomStepPan: ((CGSize) -> Void)?
     var onJogStep: ((Int) -> Void)?
     var onJogEnded: (() -> Void)?
+    var onTimelinePreviewStep: ((Int) -> Void)?
+    var onConfirmTimelinePreview: (() -> Void)?
 
     private var panGestureRecognizer: UIPanGestureRecognizer?
     private var panTriggeredInCurrentTouch: Bool = false
     private var panStartPoint: CGPoint = .zero
+    private var lastPanPoint: CGPoint = .zero
+    private var previewPanAccumulator: CGFloat = 0
+    private let selectDetector = DoubleSelectDetector()
 
     #if canImport(GameController)
     private lazy var jogTracker = SiriRemoteJogWheelTracker()
@@ -295,8 +375,15 @@ final class PagedReaderControlUIView: UIView {
     }
 
     func teardown() {
+        selectDetector.cancel()
         #if canImport(GameController)
         jogTracker.stop()
+        #endif
+    }
+
+    private func updateJogPauseState() {
+        #if canImport(GameController)
+        jogTracker.isPaused = isControlsLocked || isZoomed
         #endif
     }
 
@@ -322,6 +409,65 @@ final class PagedReaderControlUIView: UIView {
 
         var didHandle = false
         for press in presses {
+            if isTimelinePreviewActive {
+                switch press.type {
+                case .leftArrow:
+                    didHandle = true
+                    onTimelinePreviewStep?(readingMode.isRightToLeft ? 1 : -1)
+                case .rightArrow:
+                    didHandle = true
+                    onTimelinePreviewStep?(readingMode.isRightToLeft ? -1 : 1)
+                case .upArrow:
+                    didHandle = true
+                    onTimelinePreviewStep?(-1)
+                case .downArrow:
+                    didHandle = true
+                    onTimelinePreviewStep?(1)
+                case .select:
+                    didHandle = true
+                    onConfirmTimelinePreview?()
+                case .playPause:
+                    didHandle = true
+                    onToggleOverlay?()
+                default:
+                    break
+                }
+                continue
+            }
+
+            if isZoomed {
+                let panStep: CGFloat = 240
+                switch press.type {
+                case .leftArrow:
+                    didHandle = true
+                    onZoomStepPan?(CGSize(width: panStep, height: 0))
+                case .rightArrow:
+                    didHandle = true
+                    onZoomStepPan?(CGSize(width: -panStep, height: 0))
+                case .upArrow:
+                    didHandle = true
+                    onZoomStepPan?(CGSize(width: 0, height: panStep))
+                case .downArrow:
+                    didHandle = true
+                    onZoomStepPan?(CGSize(width: 0, height: -panStep))
+                case .select:
+                    didHandle = true
+                    selectDetector.handleSelectPress(
+                        isDoubleOnly: true,
+                        onSingle: {},
+                        onDouble: { [weak self] in
+                            self?.onToggleZoom?()
+                        }
+                    )
+                case .playPause:
+                    didHandle = true
+                    onToggleOverlay?()
+                default:
+                    break
+                }
+                continue
+            }
+
             switch press.type {
             case .leftArrow:
                 didHandle = true
@@ -340,9 +486,20 @@ final class PagedReaderControlUIView: UIView {
             case .upArrow:
                 didHandle = true
                 onPreviousPage?()
-            case .downArrow, .select:
+            case .downArrow:
                 didHandle = true
                 onNextPage?()
+            case .select:
+                didHandle = true
+                selectDetector.handleSelectPress(
+                    isDoubleOnly: false,
+                    onSingle: { [weak self] in
+                        self?.onNextPage?()
+                    },
+                    onDouble: { [weak self] in
+                        self?.onToggleZoom?()
+                    }
+                )
             case .playPause:
                 didHandle = true
                 onToggleOverlay?()
@@ -358,6 +515,16 @@ final class PagedReaderControlUIView: UIView {
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
         guard !isControlsLocked else { return }
+
+        if isTimelinePreviewActive {
+            handlePreviewPan(recognizer)
+            return
+        }
+
+        if isZoomed {
+            handleZoomPan(recognizer)
+            return
+        }
 
         switch recognizer.state {
         case .began:
@@ -389,12 +556,59 @@ final class PagedReaderControlUIView: UIView {
             panTriggeredInCurrentTouch = false
         }
     }
+
+    private func handleZoomPan(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            lastPanPoint = recognizer.translation(in: self)
+        case .changed:
+            let current = recognizer.translation(in: self)
+            let dx = current.x - lastPanPoint.x
+            let dy = current.y - lastPanPoint.y
+            lastPanPoint = current
+            let sign: CGFloat = (scrollDirection == .natural) ? 1.0 : -1.0
+            onZoomPanDelta?(CGSize(width: dx * sign * 1.45, height: dy * sign * 1.45))
+        default:
+            break
+        }
+    }
+
+    private func handlePreviewPan(_ recognizer: UIPanGestureRecognizer) {
+        let stepThreshold: CGFloat = 65
+        switch recognizer.state {
+        case .began:
+            lastPanPoint = recognizer.translation(in: self)
+            previewPanAccumulator = 0
+        case .changed:
+            let current = recognizer.translation(in: self)
+            let dx = current.x - lastPanPoint.x
+            lastPanPoint = current
+            // Natural swipe left (< 0) advances visually right; traditional inverted.
+            let visualStepSign: CGFloat = (scrollDirection == .natural) ? -1.0 : 1.0
+            let modeSign: CGFloat = readingMode.isRightToLeft ? -1.0 : 1.0
+            previewPanAccumulator += dx * visualStepSign * modeSign
+            var steps = 0
+            while previewPanAccumulator >= stepThreshold {
+                previewPanAccumulator -= stepThreshold
+                steps += 1
+            }
+            while previewPanAccumulator <= -stepThreshold {
+                previewPanAccumulator += stepThreshold
+                steps -= 1
+            }
+            if steps != 0 {
+                onTimelinePreviewStep?(steps)
+            }
+        default:
+            previewPanAccumulator = 0
+        }
+    }
 }
 
 // MARK: - Continuous Webtoon UIScrollView Container
 
 /// Hardware-backed continuous vertical Webtoon reader with configurable width percentage,
-/// natural vs traditional touch scrolling, inertial momentum, and HUD focus isolation.
+/// natural vs traditional touch scrolling, inertial momentum, double-select zoom/pan, and HUD focus isolation.
 struct WebtoonScrollContainerView: UIViewRepresentable {
     let chapterId: String
     let pageCount: Int
@@ -404,13 +618,19 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
     let scrollDirection: ScrollDirectionMode
     let isJogWheelEnabled: Bool
     let isControlsLocked: Bool
+    let isZoomed: Bool
+    let zoomScale: CGFloat
+    let isTimelinePreviewActive: Bool
     let jumpRequest: (pageIndex: Int, token: UUID)?
     let imageProvider: @MainActor (Int) async -> (image: UIImage, aspectRatio: Double)?
     let onVisiblePageChanged: (Int) -> Void
     let onPageAspectRatio: (Int, Double) -> Void
     let onToggleOverlay: () -> Void
+    let onToggleZoom: () -> Void
     let onJogStep: (Int) -> Void
     let onJogEnded: () -> Void
+    let onTimelinePreviewStep: (Int) -> Void
+    let onConfirmTimelinePreview: () -> Void
     let onNextChapter: () -> Void
     let onPreviousChapter: () -> Void
 
@@ -433,26 +653,29 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
         view.scrollDirection = scrollDirection
         view.isJogWheelEnabled = isJogWheelEnabled
         view.isControlsLocked = isControlsLocked
+        view.isTimelinePreviewActive = isTimelinePreviewActive
         view.imageProvider = imageProvider
         view.onVisiblePageChanged = onVisiblePageChanged
         view.onPageAspectRatio = onPageAspectRatio
         view.onToggleOverlay = onToggleOverlay
+        view.onToggleZoom = onToggleZoom
         view.onJogStep = onJogStep
         view.onJogEnded = onJogEnded
+        view.onTimelinePreviewStep = onTimelinePreviewStep
+        view.onConfirmTimelinePreview = onConfirmTimelinePreview
         view.onNextChapter = onNextChapter
         view.onPreviousChapter = onPreviousChapter
+
+        view.setZoomState(isZoomed: isZoomed, targetScale: zoomScale)
 
         view.configure(
             chapterId: chapterId,
             pageCount: pageCount,
             pageStates: pageStates,
             pageAspectRatios: pageAspectRatios,
-            widthRatio: widthRatio
+            widthRatio: widthRatio,
+            jumpRequest: jumpRequest
         )
-
-        if let jumpRequest {
-            view.handleJumpRequest(pageIndex: jumpRequest.pageIndex, token: jumpRequest.token)
-        }
 
         if wasLocked && !isControlsLocked {
             DispatchQueue.main.async {
@@ -471,10 +694,18 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             panGestureRecognizer?.isEnabled = !isControlsLocked
             if isControlsLocked {
                 stopMomentum()
+                selectDetector.cancel()
             }
-            #if canImport(GameController)
-            jogTracker.isPaused = isControlsLocked
-            #endif
+            updateJogPauseState()
+        }
+    }
+
+    var isTimelinePreviewActive: Bool = false {
+        didSet {
+            if isTimelinePreviewActive {
+                stopMomentum()
+                selectDetector.cancel()
+            }
         }
     }
 
@@ -490,11 +721,15 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     var onVisiblePageChanged: ((Int) -> Void)?
     var onPageAspectRatio: ((Int, Double) -> Void)?
     var onToggleOverlay: (() -> Void)?
+    var onToggleZoom: (() -> Void)?
     var onJogStep: ((Int) -> Void)?
     var onJogEnded: (() -> Void)?
+    var onTimelinePreviewStep: ((Int) -> Void)?
+    var onConfirmTimelinePreview: (() -> Void)?
     var onNextChapter: (() -> Void)?
     var onPreviousChapter: (() -> Void)?
 
+    private let zoomContainerView = UIView()
     private let scrollView = UIScrollView()
     private let stackView = UIStackView()
     private var stackWidthConstraint: NSLayoutConstraint?
@@ -509,13 +744,20 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     private var activeImageTasks: [Int: Task<Void, Never>] = [:]
     private var loadedImageIndices: Set<Int> = []
     private var lastJumpToken: UUID?
+    private var pendingJumpRequest: (pageIndex: Int, token: UUID)?
     private var lastReportedPage: Int = 0
 
+    private var isZoomed: Bool = false
+    private var currentZoomScale: CGFloat = 1.0
+    private var panOffset: CGSize = .zero
+
     private var panGestureRecognizer: UIPanGestureRecognizer?
-    private var lastPanTranslationY: CGFloat = 0
+    private var lastPanPoint: CGPoint = .zero
+    private var previewPanAccumulator: CGFloat = 0
     private var velocityY: CGFloat = 0
     private var displayLink: CADisplayLink?
     private var lastDisplayTimestamp: CFTimeInterval = 0
+    private let selectDetector = DoubleSelectDetector()
 
     #if canImport(GameController)
     private lazy var jogTracker = SiriRemoteJogWheelTracker()
@@ -524,6 +766,11 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
+        clipsToBounds = true
+
+        zoomContainerView.translatesAutoresizingMaskIntoConstraints = false
+        zoomContainerView.backgroundColor = .black
+        addSubview(zoomContainerView)
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.backgroundColor = .black
@@ -533,7 +780,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         // Disable built-in UIKit scrollView pan so our unified pan gesture handles natural & traditional identically.
         scrollView.isScrollEnabled = false
         scrollView.delegate = self
-        addSubview(scrollView)
+        zoomContainerView.addSubview(scrollView)
 
         stackView.translatesAutoresizingMaskIntoConstraints = false
         stackView.axis = .vertical
@@ -546,10 +793,15 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         stackWidthConstraint = widthConstraint
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            zoomContainerView.topAnchor.constraint(equalTo: topAnchor),
+            zoomContainerView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            zoomContainerView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            zoomContainerView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            scrollView.topAnchor.constraint(equalTo: zoomContainerView.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: zoomContainerView.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: zoomContainerView.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: zoomContainerView.bottomAnchor),
 
             stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
@@ -582,17 +834,52 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         !isControlsLocked
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            setNeedsLayout()
+            attemptPendingJumpIfReady()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         recalculateAllSlotHeights()
+        attemptPendingJumpIfReady()
     }
 
     func teardown() {
         stopMomentum()
         cancelAllImageTasks()
+        selectDetector.cancel()
         #if canImport(GameController)
         jogTracker.stop()
         #endif
+    }
+
+    private func updateJogPauseState() {
+        #if canImport(GameController)
+        jogTracker.isPaused = isControlsLocked || isZoomed
+        #endif
+    }
+
+    func setZoomState(isZoomed: Bool, targetScale: CGFloat) {
+        let clampedScale = isZoomed ? max(1.1, targetScale) : 1.0
+        guard self.isZoomed != isZoomed || abs(self.currentZoomScale - clampedScale) > 0.01 else {
+            return
+        }
+        self.isZoomed = isZoomed
+        self.currentZoomScale = clampedScale
+        selectDetector.cancel()
+        stopMomentum()
+        updateJogPauseState()
+
+        if !isZoomed {
+            panOffset = .zero
+        } else {
+            panOffset = clampedPanOffset(panOffset)
+        }
+        applyZoomTransform(animated: true)
     }
 
     func configure(
@@ -600,8 +887,13 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         pageCount: Int,
         pageStates: [Int: ReaderPageLoadState],
         pageAspectRatios: [Int: Double],
-        widthRatio: Double
+        widthRatio: Double,
+        jumpRequest: (pageIndex: Int, token: UUID)?
     ) {
+        if let jumpRequest, lastJumpToken != jumpRequest.token {
+            pendingJumpRequest = jumpRequest
+        }
+
         let ratioChanged = abs(self.widthRatio - widthRatio) > 0.001
         let chapterChanged = self.currentChapterId != chapterId || self.pageCount != pageCount
 
@@ -628,12 +920,30 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         }
 
         syncSlotStates(pageStates: pageStates)
+        attemptPendingJumpIfReady()
     }
 
-    func handleJumpRequest(pageIndex: Int, token: UUID) {
-        guard lastJumpToken != token else { return }
-        lastJumpToken = token
-        scrollToPage(index: pageIndex, animated: false)
+    private func attemptPendingJumpIfReady() {
+        guard let pending = pendingJumpRequest else { return }
+        guard window != nil, bounds.width > 0, bounds.height > 0 else { return }
+        guard slots.indices.contains(pending.pageIndex) else {
+            pendingJumpRequest = nil
+            lastJumpToken = pending.token
+            return
+        }
+
+        recalculateAllSlotHeights()
+        zoomContainerView.layoutIfNeeded()
+        scrollView.layoutIfNeeded()
+
+        guard scrollView.contentSize.height > 0 else { return }
+        if pending.pageIndex > 0 && slots[pending.pageIndex].frame.minY <= 0 && scrollView.contentSize.height > scrollView.bounds.height {
+            return
+        }
+
+        lastJumpToken = pending.token
+        pendingJumpRequest = nil
+        scrollToPage(index: pending.pageIndex, animated: false)
     }
 
     private func rebuildSlots(chapterId: String, pageCount: Int, initialRatios: [Int: Double]) {
@@ -644,7 +954,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         knownAspectRatios = initialRatios
         currentChapterId = chapterId
         self.pageCount = pageCount
-        lastReportedPage = 0
+        lastReportedPage = pendingJumpRequest?.pageIndex ?? 0
 
         for slot in slots {
             stackView.removeArrangedSubview(slot)
@@ -667,7 +977,9 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         }
 
         scrollView.setContentOffset(.zero, animated: false)
-        updateVisibleWindowImages()
+        if pendingJumpRequest == nil {
+            updateVisibleWindowImages()
+        }
     }
 
     private var currentColumnWidth: CGFloat {
@@ -706,9 +1018,16 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         updateVisibleWindowImages()
     }
 
+    private var effectiveVisiblePageIndex: Int {
+        if let pending = pendingJumpRequest {
+            return max(0, min(max(0, slots.count - 1), pending.pageIndex))
+        }
+        return computeCurrentVisiblePageIndex()
+    }
+
     private func updateVisibleWindowImages() {
         guard !slots.isEmpty else { return }
-        let centerIndex = computeCurrentVisiblePageIndex()
+        let centerIndex = effectiveVisiblePageIndex
         let keepLower = max(0, centerIndex - 3)
         let keepUpper = min(slots.count - 1, centerIndex + 5)
 
@@ -729,7 +1048,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     private func loadImageIfVisibleOrNearby(index: Int) {
         guard index >= 0, index < slots.count else { return }
         guard let provider = imageProvider else { return }
-        let centerIndex = computeCurrentVisiblePageIndex()
+        let centerIndex = effectiveVisiblePageIndex
         guard index >= max(0, centerIndex - 3) && index <= min(slots.count - 1, centerIndex + 5) else {
             return
         }
@@ -772,7 +1091,8 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
     private func scrollToPage(index: Int, animated: Bool) {
         guard index >= 0, index < slots.count else { return }
-        layoutIfNeeded()
+        zoomContainerView.layoutIfNeeded()
+        scrollView.layoutIfNeeded()
         let targetY = min(max(0, slots[index].frame.minY), maxOffsetY)
         scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: animated)
         lastReportedPage = index
@@ -809,10 +1129,68 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         return max(0, slots.count - 1)
     }
 
+    // MARK: - Zoom & Pan Transform Helpers
+
+    private func clampedPanOffset(_ proposed: CGSize) -> CGSize {
+        guard isZoomed, bounds.width > 0, bounds.height > 0 else { return .zero }
+        let maxPanX = max(0, (currentColumnWidth * currentZoomScale - bounds.width) / 2)
+        let maxPanY = max(0, (bounds.height * currentZoomScale - bounds.height) / 2)
+        return CGSize(
+            width: min(maxPanX, max(-maxPanX, proposed.width)),
+            height: min(maxPanY, max(-maxPanY, proposed.height))
+        )
+    }
+
+    private func applyZoomPanDelta(dx: CGFloat, dy: CGFloat) {
+        guard isZoomed else { return }
+        let maxPanX = max(0, (currentColumnWidth * currentZoomScale - bounds.width) / 2)
+        let maxPanY = max(0, (bounds.height * currentZoomScale - bounds.height) / 2)
+
+        panOffset.width = min(maxPanX, max(-maxPanX, panOffset.width + dx))
+
+        let proposedY = panOffset.height + dy
+        let clampedY = min(maxPanY, max(-maxPanY, proposedY))
+        let overflowY = proposedY - clampedY
+        panOffset.height = clampedY
+        applyZoomTransform(animated: false)
+
+        if abs(overflowY) > 0.01 {
+            applyScrollDelta(-overflowY / max(1.0, currentZoomScale))
+        }
+    }
+
+    private func applyZoomTransform(animated: Bool) {
+        let targetTransform: CGAffineTransform
+        if isZoomed {
+            targetTransform = CGAffineTransform(translationX: panOffset.width, y: panOffset.height)
+                .scaledBy(x: currentZoomScale, y: currentZoomScale)
+        } else {
+            targetTransform = .identity
+        }
+
+        if animated {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
+                self.zoomContainerView.transform = targetTransform
+            }
+        } else {
+            zoomContainerView.transform = targetTransform
+        }
+    }
+
     // MARK: - Smooth Touch Pan + Inertial Momentum
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
         guard !isControlsLocked else { return }
+
+        if isTimelinePreviewActive {
+            handlePreviewPan(recognizer)
+            return
+        }
+
+        if isZoomed {
+            handleZoomPan(recognizer)
+            return
+        }
 
         // Natural: swipe up (negative translation) -> move viewport down (+offsetY).
         // Traditional: swipe down (positive translation) -> move viewport down (+offsetY).
@@ -821,11 +1199,11 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         switch recognizer.state {
         case .began:
             stopMomentum()
-            lastPanTranslationY = recognizer.translation(in: self).y
+            lastPanPoint = recognizer.translation(in: self)
         case .changed:
-            let currentY = recognizer.translation(in: self).y
-            let delta = (currentY - lastPanTranslationY) * directionSign * 1.35
-            lastPanTranslationY = currentY
+            let current = recognizer.translation(in: self)
+            let delta = (current.y - lastPanPoint.y) * directionSign * 1.35
+            lastPanPoint = current
             applyScrollDelta(delta)
         case .ended, .cancelled:
             let rawVelocityY = recognizer.velocity(in: self).y * directionSign * 1.15
@@ -834,6 +1212,52 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             }
         default:
             break
+        }
+    }
+
+    private func handleZoomPan(_ recognizer: UIPanGestureRecognizer) {
+        let sign: CGFloat = (scrollDirection == .natural) ? 1.0 : -1.0
+        switch recognizer.state {
+        case .began:
+            stopMomentum()
+            lastPanPoint = recognizer.translation(in: self)
+        case .changed:
+            let current = recognizer.translation(in: self)
+            let dx = (current.x - lastPanPoint.x) * sign * 1.45
+            let dy = (current.y - lastPanPoint.y) * sign * 1.45
+            lastPanPoint = current
+            applyZoomPanDelta(dx: dx, dy: dy)
+        default:
+            break
+        }
+    }
+
+    private func handlePreviewPan(_ recognizer: UIPanGestureRecognizer) {
+        let stepThreshold: CGFloat = 65
+        let directionSign: CGFloat = (scrollDirection == .natural) ? -1.0 : 1.0
+        switch recognizer.state {
+        case .began:
+            lastPanPoint = recognizer.translation(in: self)
+            previewPanAccumulator = 0
+        case .changed:
+            let current = recognizer.translation(in: self)
+            let dy = (current.y - lastPanPoint.y) * directionSign
+            lastPanPoint = current
+            previewPanAccumulator += dy
+            var steps = 0
+            while previewPanAccumulator >= stepThreshold {
+                previewPanAccumulator -= stepThreshold
+                steps += 1
+            }
+            while previewPanAccumulator <= -stepThreshold {
+                previewPanAccumulator += stepThreshold
+                steps -= 1
+            }
+            if steps != 0 {
+                onTimelinePreviewStep?(steps)
+            }
+        default:
+            previewPanAccumulator = 0
         }
     }
 
@@ -895,6 +1319,59 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         var didHandle = false
 
         for press in presses {
+            if isTimelinePreviewActive {
+                switch press.type {
+                case .upArrow, .leftArrow:
+                    didHandle = true
+                    onTimelinePreviewStep?(-1)
+                case .downArrow, .rightArrow:
+                    didHandle = true
+                    onTimelinePreviewStep?(1)
+                case .select:
+                    didHandle = true
+                    onConfirmTimelinePreview?()
+                case .playPause:
+                    didHandle = true
+                    onToggleOverlay?()
+                default:
+                    break
+                }
+                continue
+            }
+
+            if isZoomed {
+                let panStep: CGFloat = 240
+                switch press.type {
+                case .leftArrow:
+                    didHandle = true
+                    applyZoomPanDelta(dx: panStep, dy: 0)
+                case .rightArrow:
+                    didHandle = true
+                    applyZoomPanDelta(dx: -panStep, dy: 0)
+                case .upArrow:
+                    didHandle = true
+                    applyZoomPanDelta(dx: 0, dy: panStep)
+                case .downArrow:
+                    didHandle = true
+                    applyZoomPanDelta(dx: 0, dy: -panStep)
+                case .select:
+                    didHandle = true
+                    selectDetector.handleSelectPress(
+                        isDoubleOnly: true,
+                        onSingle: {},
+                        onDouble: { [weak self] in
+                            self?.onToggleZoom?()
+                        }
+                    )
+                case .playPause:
+                    didHandle = true
+                    onToggleOverlay?()
+                default:
+                    break
+                }
+                continue
+            }
+
             switch press.type {
             case .upArrow:
                 didHandle = true
@@ -909,19 +1386,22 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                         self.handleScrollPositionChanged()
                     }
                 }
-            case .downArrow, .select:
+            case .downArrow:
                 didHandle = true
                 stopMomentum()
-                if scrollView.contentOffset.y >= maxOffsetY - 4 {
-                    onNextChapter?()
-                } else {
-                    let target = min(maxOffsetY, scrollView.contentOffset.y + stepDistance)
-                    UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
-                        self.scrollView.contentOffset.y = target
-                    } completion: { _ in
-                        self.handleScrollPositionChanged()
+                scrollStepDown(stepDistance: stepDistance)
+            case .select:
+                didHandle = true
+                stopMomentum()
+                selectDetector.handleSelectPress(
+                    isDoubleOnly: false,
+                    onSingle: { [weak self] in
+                        self?.scrollStepDown(stepDistance: stepDistance)
+                    },
+                    onDouble: { [weak self] in
+                        self?.onToggleZoom?()
                     }
-                }
+                )
             case .leftArrow:
                 didHandle = true
                 onPreviousChapter?()
@@ -942,6 +1422,19 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         }
     }
 
+    private func scrollStepDown(stepDistance: CGFloat) {
+        if scrollView.contentOffset.y >= maxOffsetY - 4 {
+            onNextChapter?()
+        } else {
+            let target = min(maxOffsetY, scrollView.contentOffset.y + stepDistance)
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
+                self.scrollView.contentOffset.y = target
+            } completion: { _ in
+                self.handleScrollPositionChanged()
+            }
+        }
+    }
+
     private func cancelAllImageTasks() {
         for task in activeImageTasks.values {
             task.cancel()
@@ -955,8 +1448,10 @@ private final class WebtoonSlotView: UIView {
     let imageView = UIImageView()
     private let indicator = UIActivityIndicatorView(style: .medium)
     private let statusLabel = UILabel()
+    private let pageNumber: Int
 
     init(pageNumber: Int) {
+        self.pageNumber = pageNumber
         super.init(frame: .zero)
         backgroundColor = .black
 
@@ -999,6 +1494,7 @@ private final class WebtoonSlotView: UIView {
     }
 
     func showLoading() {
+        statusLabel.text = "第 \(pageNumber) 页"
         statusLabel.isHidden = false
         indicator.startAnimating()
     }
@@ -1017,6 +1513,7 @@ private final class WebtoonSlotView: UIView {
 
     func clearImageForReuse() {
         imageView.image = nil
+        statusLabel.text = "第 \(pageNumber) 页"
         statusLabel.isHidden = false
     }
 }

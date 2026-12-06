@@ -19,7 +19,7 @@ struct CategoryComicsView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 32) {
+            VStack(alignment: .leading, spacing: 32) {
                 if !viewModel.categoryOptionGroups.isEmpty {
                     filterGroupsBar
                 }
@@ -49,6 +49,7 @@ struct CategoryComicsView: View {
             focus: $focusedItem,
             orderedRows: orderedRows,
             isMultiRowGrid: { $0 == .comicsGrid },
+            gridColumns: appViewModel.listColumnsPerRow,
             preferredItem: preferredItem(for:)
         )
     }
@@ -57,44 +58,40 @@ struct CategoryComicsView: View {
         let cols = appViewModel.listColumnsPerRow
         let indexed = TVLayout.indexedComics(viewModel.categoryComics)
         return Group {
-            LazyVGrid(
-                columns: TVLayout.posterGridColumns(forColumns: cols),
-                spacing: TVLayout.gridSpacing(forColumns: cols)
-            ) {
-                ForEach(indexed) { entry in
-                    ComicCardView(
-                        comic: entry.comic,
-                        imageCache: appViewModel.imageCache,
-                        showFavoriteBadge: true,
-                        onSelect: { onSelectComic(entry.comic) }
-                    )
-                    .focused($focusedItem, equals: CategoryComicsFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
-                    .onAppear {
-                        if entry.index == indexed.count - 1,
-                           viewModel.hasMoreCategoryPages {
-                            Task { await viewModel.loadMoreCategoryComics() }
-                        }
-                    }
-                }
+            TVComicGrid(
+                items: indexed,
+                columns: cols,
+                onReachBottom: viewModel.hasMoreCategoryPages ? {
+                    Task { await viewModel.loadMoreCategoryComics() }
+                } : nil
+            ) { entry in
+                ComicCardView(
+                    comic: entry.comic,
+                    imageCache: appViewModel.imageCache,
+                    showFavoriteBadge: true,
+                    onSelect: { onSelectComic(entry.comic) }
+                )
+                .focused($focusedItem, equals: CategoryComicsFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
             }
-            .padding(.horizontal, TVLayout.horizontalPadding)
-            .tvFullWidthFocusSection(alignment: .center)
 
             if viewModel.hasMoreCategoryPages {
                 HStack {
                     Spacer()
                     Button {
+                        guard !viewModel.isLoadingMoreCategory else { return }
                         Task { await viewModel.loadMoreCategoryComics() }
                     } label: {
                         if viewModel.isLoadingMoreCategory {
-                            ProgressView()
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("正在加载…")
+                            }
                         } else {
                             Text("加载下一页")
                         }
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: true))
                     .focused($focusedItem, equals: CategoryComicsFocusID(row: .loadMore, index: 0, id: "load-more"))
-                    .disabled(viewModel.isLoadingMoreCategory)
                     Spacer()
                 }
                 .padding(.vertical, 20)
@@ -106,7 +103,9 @@ struct CategoryComicsView: View {
     private var filterGroupsBar: some View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(Array(viewModel.categoryOptionGroups.enumerated()), id: \.element.id) { groupIndex, group in
-                optionGroupRow(groupIndex: groupIndex, group: group)
+                if !group.options.isEmpty {
+                    optionGroupRow(groupIndex: groupIndex, group: group)
+                }
             }
         }
     }
@@ -154,7 +153,9 @@ struct CategoryComicsView: View {
     }
 
     private var orderedRows: [CategoryComicsFocusRow] {
-        var rows: [CategoryComicsFocusRow] = viewModel.categoryOptionGroups.indices.map { .optionGroup($0) }
+        var rows: [CategoryComicsFocusRow] = viewModel.categoryOptionGroups.enumerated().compactMap {
+            $0.element.options.isEmpty ? nil : .optionGroup($0.offset)
+        }
         if !viewModel.categoryComics.isEmpty {
             rows.append(.comicsGrid)
             if viewModel.hasMoreCategoryPages {
@@ -183,7 +184,7 @@ struct CategoryComicsView: View {
             return CategoryComicsFocusID(row: .comicsGrid, index: 0, id: first.uniqueID)
 
         case .loadMore:
-            return viewModel.isLoadingMoreCategory ? nil : CategoryComicsFocusID(row: .loadMore, index: 0, id: "load-more")
+            return CategoryComicsFocusID(row: .loadMore, index: 0, id: "load-more")
         }
     }
 }
@@ -206,7 +207,7 @@ struct RankingComicsView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 32) {
+            VStack(alignment: .leading, spacing: 32) {
                 if let options = viewModel.rankingDescriptor?.options, !options.isEmpty {
                     rankingOptionsBar(options: options)
                 }
@@ -239,6 +240,7 @@ struct RankingComicsView: View {
             focus: $focusedItem,
             orderedRows: orderedRows,
             isMultiRowGrid: { $0 == .comicsGrid },
+            gridColumns: appViewModel.listColumnsPerRow,
             preferredItem: preferredItem(for:)
         )
     }
@@ -279,44 +281,41 @@ struct RankingComicsView: View {
         let cols = appViewModel.listColumnsPerRow
         let indexed = TVLayout.indexedComics(viewModel.rankingComics)
         return Group {
-            LazyVGrid(
-                columns: TVLayout.posterGridColumns(forColumns: cols),
-                spacing: TVLayout.gridSpacing(forColumns: cols)
-            ) {
-                ForEach(indexed) { entry in
-                    ComicCardView(
-                        comic: entry.comic,
-                        imageCache: appViewModel.imageCache,
-                        badgeText: "#\(entry.index + 1)",
-                        showFavoriteBadge: true,
-                        onSelect: { onSelectComic(entry.comic) }
-                    )
-                    .focused($focusedItem, equals: RankingComicsFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
-                    .onAppear {
-                        if entry.index == indexed.count - 1, viewModel.hasMoreRankingPages {
-                            Task { await viewModel.loadMoreRankings() }
-                        }
-                    }
-                }
+            TVComicGrid(
+                items: indexed,
+                columns: cols,
+                onReachBottom: viewModel.hasMoreRankingPages ? {
+                    Task { await viewModel.loadMoreRankings() }
+                } : nil
+            ) { entry in
+                ComicCardView(
+                    comic: entry.comic,
+                    imageCache: appViewModel.imageCache,
+                    badgeText: "#\(entry.index + 1)",
+                    showFavoriteBadge: true,
+                    onSelect: { onSelectComic(entry.comic) }
+                )
+                .focused($focusedItem, equals: RankingComicsFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
             }
-            .padding(.horizontal, TVLayout.horizontalPadding)
-            .tvFullWidthFocusSection(alignment: .center)
 
             if viewModel.hasMoreRankingPages {
                 HStack {
                     Spacer()
                     Button {
+                        guard !viewModel.isLoadingMoreRanking else { return }
                         Task { await viewModel.loadMoreRankings() }
                     } label: {
                         if viewModel.isLoadingMoreRanking {
-                            ProgressView()
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("正在加载…")
+                            }
                         } else {
                             Text("加载更多")
                         }
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: true))
                     .focused($focusedItem, equals: RankingComicsFocusID(row: .loadMore, index: 0, id: "load-more"))
-                    .disabled(viewModel.isLoadingMoreRanking)
                     Spacer()
                 }
                 .padding(.vertical, 20)
@@ -354,7 +353,7 @@ struct RankingComicsView: View {
             return RankingComicsFocusID(row: .comicsGrid, index: 0, id: first.uniqueID)
 
         case .loadMore:
-            return viewModel.isLoadingMoreRanking ? nil : RankingComicsFocusID(row: .loadMore, index: 0, id: "load-more")
+            return RankingComicsFocusID(row: .loadMore, index: 0, id: "load-more")
         }
     }
 }

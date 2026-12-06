@@ -9,6 +9,42 @@ import ImageIO
 import CryptoKit
 #endif
 
+/// Summary of an automatic or manual disk-cache cleanup pass.
+public struct ImageCacheCleanupReport: Hashable, Sendable {
+    public let removedFilesCount: Int
+    public let freedBytes: Int64
+    public let remainingBytes: Int64
+
+    public init(removedFilesCount: Int, freedBytes: Int64, remainingBytes: Int64) {
+        self.removedFilesCount = removedFilesCount
+        self.freedBytes = freedBytes
+        self.remainingBytes = remainingBytes
+    }
+}
+
+/// Shared `UserDefaults` keys, defaults, and presets for online image cache limits and automatic cleanup.
+public enum ImageCachePreferences {
+    public static let maxCacheSizeMBKey = "venera.tvos.maxCacheSizeMB"
+    public static let autoClearEnabledKey = "venera.tvos.autoClearCacheEnabled"
+    public static let maxAgeDaysKey = "venera.tvos.cacheMaxAgeDays"
+    public static let lastCleanupAtKey = "venera.tvos.lastCacheCleanupAt"
+
+    public static let defaultMaxCacheSizeMB = 512
+    public static let defaultAutoClearEnabled = true
+    public static let defaultMaxAgeDays = 7
+
+    public static let allowedMaxSizeMBPresets: [Int] = [128, 256, 512, 1024, 2048]
+    public static let allowedMaxAgeDaysPresets: [Int] = [1, 3, 7, 14, 30]
+
+    public static func clampedMaxSizeMB(_ mb: Int) -> Int {
+        max(64, mb)
+    }
+
+    public static func clampedMaxAgeDays(_ days: Int) -> Int {
+        max(1, days)
+    }
+}
+
 /// Online-only image caching and 4K tvOS downsampling service.
 ///
 /// Combines a memory `NSCache` (bounded by byte cost), a bounded disk cache inside the system
@@ -27,6 +63,11 @@ public actor ImageCacheService {
 
     private var inFlightDataTasks: [String: Task<Data, any Error>] = [:]
     private var maxDiskSizeBytes: Int64
+    private var autoCleanupEnabled: Bool
+    private var maxDiskAgeDays: Int
+    private var recentActivePageFileNames: [String: Date] = [:]
+    private var writesSinceLastCleanup: Int = 0
+    private var lastAutomaticCleanupDate: Date = .distantPast
     private var fileManager: FileManager { .default }
 
     public init(
@@ -35,7 +76,9 @@ public actor ImageCacheService {
         cacheDirectory: URL? = nil,
         maxMemoryDataMB: Int = 96,
         maxMemoryDecodedMB: Int = 128,
-        maxDiskSizeMB: Int = 512
+        maxDiskSizeMB: Int = ImageCachePreferences.defaultMaxCacheSizeMB,
+        autoCleanupEnabled: Bool = ImageCachePreferences.defaultAutoClearEnabled,
+        maxDiskAgeDays: Int = ImageCachePreferences.defaultMaxAgeDays
     ) {
         self.networkClient = networkClient
         self.sourceManager = sourceManager
@@ -49,6 +92,8 @@ public actor ImageCacheService {
             self.cacheDirectory = cachesDir.appendingPathComponent("VeneraImageCache", isDirectory: true)
         }
         self.maxDiskSizeBytes = Int64(max(16, maxDiskSizeMB)) * 1024 * 1024
+        self.autoCleanupEnabled = autoCleanupEnabled
+        self.maxDiskAgeDays = ImageCachePreferences.clampedMaxAgeDays(maxDiskAgeDays)
         self.dataCache.configure(totalCostLimit: max(8, maxMemoryDataMB) * 1024 * 1024, countLimit: 256)
         #if canImport(CoreGraphics)
         self.decodedImageCache.configure(totalCostLimit: max(8, maxMemoryDecodedMB) * 1024 * 1024, countLimit: 120)
@@ -72,6 +117,7 @@ public actor ImageCacheService {
             comicId: comicId,
             episodeId: episodeId
         )
+        markPageKeyActive(cacheKey)
         return try await fetchCachedOrDownload(cacheKey: cacheKey) { [self] in
             try await self.downloadPageImageData(
                 imageKey: imageKey,
@@ -110,6 +156,9 @@ public actor ImageCacheService {
             return nil
         }
         touchDiskFile(at: diskURL)
+        if cacheKey.hasPrefix("page:") {
+            markPageKeyActive(cacheKey)
+        }
         dataCache.setData(data, forKey: cacheKey)
         return data
     }
@@ -208,10 +257,162 @@ public actor ImageCacheService {
 
     // MARK: - Cache Management
 
-    /// Updates the disk cache ceiling in megabytes and evicts oldest entries if needed.
+    /// Synchronizes automatic cleanup policy settings without scanning disk unless requested.
+    public func configureAutomaticCleanup(
+        enabled: Bool,
+        maxDiskSizeMB: Int,
+        maxAgeDays: Int
+    ) {
+        autoCleanupEnabled = enabled
+        maxDiskSizeBytes = Int64(max(16, maxDiskSizeMB)) * 1024 * 1024
+        maxDiskAgeDays = ImageCachePreferences.clampedMaxAgeDays(maxAgeDays)
+    }
+
+    /// Updates the disk cache ceiling in megabytes and evicts oldest entries when automatic cleanup is enabled.
     public func setMaxDiskSizeMB(_ mb: Int) {
         maxDiskSizeBytes = Int64(max(16, mb)) * 1024 * 1024
-        enforceDiskLimitIfNeeded()
+        if autoCleanupEnabled {
+            _ = pruneCache(maxBytes: maxDiskSizeBytes, maxAgeDays: maxDiskAgeDays)
+        }
+    }
+
+    /// Updates automatic retention age in days and prunes expired entries when automatic cleanup is enabled.
+    public func setMaxDiskAgeDays(_ days: Int) {
+        maxDiskAgeDays = ImageCachePreferences.clampedMaxAgeDays(days)
+        if autoCleanupEnabled {
+            _ = pruneCache(maxBytes: maxDiskSizeBytes, maxAgeDays: maxDiskAgeDays)
+        }
+    }
+
+    /// Runs automatic LRU + expiration disk pruning if enabled (or always when `force == true`).
+    @discardableResult
+    public func performAutomaticCleanupIfNeeded(force: Bool = false) -> ImageCacheCleanupReport {
+        guard force || autoCleanupEnabled else {
+            return ImageCacheCleanupReport(
+                removedFilesCount: 0,
+                freedBytes: 0,
+                remainingBytes: currentDiskUsageBytes()
+            )
+        }
+        return pruneCache(maxBytes: maxDiskSizeBytes, maxAgeDays: maxDiskAgeDays)
+    }
+
+    /// Evicts expired files older than `maxAgeDays` first, then removes oldest-modified files
+    /// until disk footprint fits within `maxBytes` (target 80% of ceiling), preserving active reader pages when possible.
+    @discardableResult
+    public func pruneCache(
+        maxBytes: Int64? = nil,
+        maxAgeDays: Int? = nil
+    ) -> ImageCacheCleanupReport {
+        let effectiveMaxBytes = max(0, maxBytes ?? maxDiskSizeBytes)
+        let effectiveMaxAgeDays = maxAgeDays ?? maxDiskAgeDays
+        lastAutomaticCleanupDate = Date()
+        writesSinceLastCleanup = 0
+
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: cacheDirectory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return ImageCacheCleanupReport(removedFilesCount: 0, freedBytes: 0, remainingBytes: 0)
+        }
+
+        let now = Date()
+        pruneExpiredActiveMarkers(now: now)
+        let inFlightNames = Set(inFlightDataTasks.keys.map { Self.sha256Hex($0) })
+        let protectedNames = inFlightNames.union(recentActivePageFileNames.keys)
+
+        struct DiskEntry {
+            let url: URL
+            let fileName: String
+            let size: Int64
+            let modified: Date
+            let isProtected: Bool
+            let isInFlight: Bool
+        }
+
+        var files: [DiskEntry] = []
+        var totalSize: Int64 = 0
+        for url in entries {
+            guard let values = try? url.resourceValues(
+                forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+            ), values.isRegularFile == true else {
+                continue
+            }
+            let size = Int64(values.fileSize ?? 0)
+            let modified = values.contentModificationDate ?? .distantPast
+            let fileName = url.lastPathComponent
+            files.append(
+                DiskEntry(
+                    url: url,
+                    fileName: fileName,
+                    size: size,
+                    modified: modified,
+                    isProtected: protectedNames.contains(fileName),
+                    isInFlight: inFlightNames.contains(fileName)
+                )
+            )
+            totalSize += size
+        }
+
+        var removedCount = 0
+        var freedBytes: Int64 = 0
+        var surviving: [DiskEntry] = []
+
+        if effectiveMaxAgeDays > 0 {
+            let cutoff = now.addingTimeInterval(-TimeInterval(effectiveMaxAgeDays) * 86_400)
+            for file in files {
+                if !file.isProtected && file.modified < cutoff {
+                    if (try? fileManager.removeItem(at: file.url)) != nil {
+                        removedCount += 1
+                        freedBytes += file.size
+                        totalSize = max(0, totalSize - file.size)
+                        continue
+                    }
+                }
+                surviving.append(file)
+            }
+        } else {
+            surviving = files
+        }
+
+        if totalSize > effectiveMaxBytes {
+            let targetSize = Int64(Double(effectiveMaxBytes) * 0.8)
+            let unprotectedSorted = surviving
+                .filter { !$0.isProtected }
+                .sorted { $0.modified < $1.modified }
+            var removedURLs: Set<URL> = []
+
+            for file in unprotectedSorted {
+                guard totalSize > targetSize else { break }
+                if (try? fileManager.removeItem(at: file.url)) != nil {
+                    removedURLs.insert(file.url)
+                    removedCount += 1
+                    freedBytes += file.size
+                    totalSize = max(0, totalSize - file.size)
+                }
+            }
+
+            if totalSize > effectiveMaxBytes {
+                let fallbackProtected = surviving
+                    .filter { $0.isProtected && !$0.isInFlight && !removedURLs.contains($0.url) }
+                    .sorted { $0.modified < $1.modified }
+                for file in fallbackProtected {
+                    guard totalSize > effectiveMaxBytes else { break }
+                    if (try? fileManager.removeItem(at: file.url)) != nil {
+                        removedCount += 1
+                        freedBytes += file.size
+                        totalSize = max(0, totalSize - file.size)
+                    }
+                }
+            }
+        }
+
+        return ImageCacheCleanupReport(
+            removedFilesCount: removedCount,
+            freedBytes: freedBytes,
+            remainingBytes: max(0, totalSize)
+        )
     }
 
     /// Computes current on-disk cache footprint in bytes.
@@ -241,6 +442,7 @@ public actor ImageCacheService {
             task.cancel()
         }
         inFlightDataTasks.removeAll()
+        recentActivePageFileNames.removeAll()
         dataCache.removeAll()
         #if canImport(CoreGraphics)
         decodedImageCache.removeAll()
@@ -438,38 +640,25 @@ public actor ImageCacheService {
         try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
     }
 
+    private func markPageKeyActive(_ cacheKey: String) {
+        let now = Date()
+        pruneExpiredActiveMarkers(now: now)
+        recentActivePageFileNames[Self.sha256Hex(cacheKey)] = now
+    }
+
+    private func pruneExpiredActiveMarkers(now: Date) {
+        let activeTTL: TimeInterval = 600
+        recentActivePageFileNames = recentActivePageFileNames.filter {
+            now.timeIntervalSince($0.value) <= activeTTL
+        }
+    }
+
     private func enforceDiskLimitIfNeeded() {
-        guard let entries = try? fileManager.contentsOfDirectory(
-            at: cacheDirectory,
-            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return
-        }
-
-        var files: [(url: URL, size: Int64, modified: Date)] = []
-        var totalSize: Int64 = 0
-        for url in entries {
-            guard let values = try? url.resourceValues(
-                forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
-            ), values.isRegularFile == true else {
-                continue
-            }
-            let size = Int64(values.fileSize ?? 0)
-            let modified = values.contentModificationDate ?? .distantPast
-            files.append((url: url, size: size, modified: modified))
-            totalSize += size
-        }
-
-        guard totalSize > maxDiskSizeBytes else { return }
-
-        let targetSize = Int64(Double(maxDiskSizeBytes) * 0.8)
-        let sortedOldestFirst = files.sorted { $0.modified < $1.modified }
-        for file in sortedOldestFirst {
-            guard totalSize > targetSize else { break }
-            try? fileManager.removeItem(at: file.url)
-            totalSize -= file.size
-        }
+        guard autoCleanupEnabled else { return }
+        writesSinceLastCleanup += 1
+        let elapsed = Date().timeIntervalSince(lastAutomaticCleanupDate)
+        guard writesSinceLastCleanup >= 20 || elapsed >= 60 else { return }
+        _ = pruneCache(maxBytes: maxDiskSizeBytes, maxAgeDays: maxDiskAgeDays)
     }
 
     private func diskFileURL(forKey cacheKey: String) -> URL {

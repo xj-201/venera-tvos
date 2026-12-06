@@ -20,7 +20,7 @@ struct SourceSearchResultView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 30) {
+            VStack(alignment: .leading, spacing: 30) {
                 keywordHeaderBar
 
                 if !viewModel.drilldownOptionGroups.isEmpty {
@@ -52,6 +52,7 @@ struct SourceSearchResultView: View {
             focus: $focusedItem,
             orderedRows: orderedRows,
             isMultiRowGrid: { $0 == .comicsGrid },
+            gridColumns: appViewModel.listColumnsPerRow,
             preferredItem: preferredItem(for:)
         )
     }
@@ -60,44 +61,40 @@ struct SourceSearchResultView: View {
         let cols = appViewModel.listColumnsPerRow
         let indexed = TVLayout.indexedComics(viewModel.drilldownComics)
         return Group {
-            LazyVGrid(
-                columns: TVLayout.posterGridColumns(forColumns: cols),
-                spacing: TVLayout.gridSpacing(forColumns: cols)
-            ) {
-                ForEach(indexed) { entry in
-                    ComicCardView(
-                        comic: entry.comic,
-                        imageCache: appViewModel.imageCache,
-                        showFavoriteBadge: true,
-                        onSelect: { onSelectComic(entry.comic) }
-                    )
-                    .focused($focusedItem, equals: SourceSearchFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
-                    .onAppear {
-                        if entry.index == indexed.count - 1,
-                           viewModel.hasMoreDrilldown {
-                            Task { await viewModel.loadMoreDrilldown() }
-                        }
-                    }
-                }
+            TVComicGrid(
+                items: indexed,
+                columns: cols,
+                onReachBottom: viewModel.hasMoreDrilldown ? {
+                    Task { await viewModel.loadMoreDrilldown() }
+                } : nil
+            ) { entry in
+                ComicCardView(
+                    comic: entry.comic,
+                    imageCache: appViewModel.imageCache,
+                    showFavoriteBadge: true,
+                    onSelect: { onSelectComic(entry.comic) }
+                )
+                .focused($focusedItem, equals: SourceSearchFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
             }
-            .padding(.horizontal, TVLayout.horizontalPadding)
-            .tvFullWidthFocusSection(alignment: .center)
 
             if viewModel.hasMoreDrilldown {
                 HStack {
                     Spacer()
                     Button {
+                        guard !viewModel.isLoadingMoreDrilldown else { return }
                         Task { await viewModel.loadMoreDrilldown() }
                     } label: {
                         if viewModel.isLoadingMoreDrilldown {
-                            ProgressView()
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("正在加载…")
+                            }
                         } else {
                             Text("加载下一页")
                         }
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: true))
                     .focused($focusedItem, equals: SourceSearchFocusID(row: .loadMore, index: 0, id: "load-more"))
-                    .disabled(viewModel.isLoadingMoreDrilldown)
                     Spacer()
                 }
                 .padding(.vertical, 20)
@@ -130,7 +127,9 @@ struct SourceSearchResultView: View {
     private var searchOptionsSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             ForEach(Array(viewModel.drilldownOptionGroups.enumerated()), id: \.element.id) { groupIndex, group in
-                optionGroupRow(groupIndex: groupIndex, group: group)
+                if !group.options.isEmpty {
+                    optionGroupRow(groupIndex: groupIndex, group: group)
+                }
             }
         }
     }
@@ -182,7 +181,9 @@ struct SourceSearchResultView: View {
 
     private var orderedRows: [SourceSearchFocusRow] {
         var rows: [SourceSearchFocusRow] = [.keywordHeader]
-        rows.append(contentsOf: viewModel.drilldownOptionGroups.indices.map { .optionGroup($0) })
+        rows.append(contentsOf: viewModel.drilldownOptionGroups.enumerated().compactMap {
+            $0.element.options.isEmpty ? nil : .optionGroup($0.offset)
+        })
         if !viewModel.drilldownComics.isEmpty {
             rows.append(.comicsGrid)
             if viewModel.hasMoreDrilldown {
@@ -214,7 +215,7 @@ struct SourceSearchResultView: View {
             return SourceSearchFocusID(row: .comicsGrid, index: 0, id: first.uniqueID)
 
         case .loadMore:
-            return viewModel.isLoadingMoreDrilldown ? nil : SourceSearchFocusID(row: .loadMore, index: 0, id: "load-more")
+            return SourceSearchFocusID(row: .loadMore, index: 0, id: "load-more")
         }
     }
 }

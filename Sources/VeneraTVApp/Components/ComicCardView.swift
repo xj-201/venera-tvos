@@ -35,7 +35,9 @@ struct ComicCardView<MenuContent: View>: View {
     }
 
     private var requestedDisplayFields: [ComicListDisplayField] {
-        let fields = settingsViewModel?.listDisplayFields ?? ComicListDisplayPreferences.defaultDisplayFields
+        let fields = settingsViewModel?.listDisplayFields(for: comic.sourceKey)
+            ?? appViewModel?.listDisplayFields(for: comic.sourceKey)
+            ?? ComicListDisplayPreferences.defaultDisplayFields
         return Array(fields.prefix(ComicListDisplayPreferences.maxSelectedFields))
     }
 

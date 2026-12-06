@@ -60,6 +60,7 @@ public final class BookshelfViewModel {
     private var currentPage: Int = 1
     private var maxPage: Int?
     private var nextToken: String?
+    private var selectionGeneration: Int = 0
 
     public var hasMoreComics: Bool {
         guard let config = selectedSource?.favorites else { return false }
@@ -96,6 +97,7 @@ public final class BookshelfViewModel {
         if let first = favoriteSources.first {
             await selectSource(first.key)
         } else {
+            selectionGeneration &+= 1
             selectedSourceKey = nil
             clearContentState()
         }
@@ -118,6 +120,7 @@ public final class BookshelfViewModel {
 
     public func selectSource(_ sourceKey: String) async {
         guard let source = favoriteSources.first(where: { $0.key == sourceKey }) else { return }
+        selectionGeneration &+= 1
         selectedSourceKey = source.key
         clearAuthInputs()
         clearContentState()
@@ -264,12 +267,18 @@ public final class BookshelfViewModel {
             return
         }
 
+        let generation = selectionGeneration
         isLoadingFolders = true
         contentErrorMessage = nil
-        defer { isLoadingFolders = false }
+        defer {
+            if selectionGeneration == generation {
+                isLoadingFolders = false
+            }
+        }
 
         do {
             let result = try await sourceManager.parser.loadFavoriteFolders(sourceKey: source.key, comicId: nil)
+            guard selectionGeneration == generation, selectedSourceKey == source.key else { return }
             var loadedFolders = result.folders
             if let allID = favConfig.allFavoritesId, !allID.isEmpty,
                !loadedFolders.contains(where: { $0.id == allID }) {
@@ -293,11 +302,13 @@ public final class BookshelfViewModel {
                 comics = []
             }
         } catch {
+            guard selectionGeneration == generation else { return }
             contentErrorMessage = error.localizedDescription
         }
     }
 
     public func selectFolder(_ folder: FavoriteFolder) async {
+        selectionGeneration &+= 1
         selectedFolder = folder
         await loadComicsForCurrentSelection(refresh: true)
     }
@@ -326,12 +337,18 @@ public final class BookshelfViewModel {
             contentErrorMessage = nil
         }
 
+        let generation = selectionGeneration
+        let targetFolderID = selectedFolder?.id
         isLoadingComics = true
         contentErrorMessage = nil
-        defer { isLoadingComics = false }
+        defer {
+            if selectionGeneration == generation {
+                isLoadingComics = false
+            }
+        }
 
         do {
-            let folderID = favConfig.multiFolder ? selectedFolder?.id : nil
+            let folderID = favConfig.multiFolder ? targetFolderID : nil
             let result: ComicPageResult
             if favConfig.usesNextToken {
                 result = try await sourceManager.parser.loadFavoriteComicsNext(
@@ -345,6 +362,11 @@ public final class BookshelfViewModel {
                     page: 1,
                     folderId: folderID
                 )
+            }
+            guard selectionGeneration == generation,
+                  selectedSourceKey == source.key,
+                  (!favConfig.multiFolder || selectedFolder?.id == targetFolderID) else {
+                return
             }
             let deduped = Self.deduplicateComics(result.comics)
             comics = deduped
@@ -360,6 +382,11 @@ public final class BookshelfViewModel {
             }
             refreshAuthStates()
         } catch {
+            guard selectionGeneration == generation,
+                  selectedSourceKey == source.key,
+                  (!favConfig.multiFolder || selectedFolder?.id == targetFolderID) else {
+                return
+            }
             contentErrorMessage = error.localizedDescription
         }
     }
@@ -370,11 +397,17 @@ public final class BookshelfViewModel {
             return
         }
 
+        let generation = selectionGeneration
+        let targetFolderID = selectedFolder?.id
         isLoadingMoreComics = true
-        defer { isLoadingMoreComics = false }
+        defer {
+            if selectionGeneration == generation {
+                isLoadingMoreComics = false
+            }
+        }
 
         do {
-            let folderID = favConfig.multiFolder ? selectedFolder?.id : nil
+            let folderID = favConfig.multiFolder ? targetFolderID : nil
             let nextPage = currentPage + 1
             let result: ComicPageResult
             if favConfig.usesNextToken {
@@ -390,12 +423,22 @@ public final class BookshelfViewModel {
                     folderId: folderID
                 )
             }
+            guard selectionGeneration == generation,
+                  selectedSourceKey == source.key,
+                  (!favConfig.multiFolder || selectedFolder?.id == targetFolderID) else {
+                return
+            }
             comics = Self.deduplicateComics(result.comics, existing: comics)
             favoriteStatusStore?.recordFavoritedComics(result.comics)
             maxPage = result.maxPage ?? maxPage
             nextToken = result.nextToken
             currentPage = nextPage
         } catch {
+            guard selectionGeneration == generation,
+                  selectedSourceKey == source.key,
+                  (!favConfig.multiFolder || selectedFolder?.id == targetFolderID) else {
+                return
+            }
             contentErrorMessage = error.localizedDescription
         }
     }

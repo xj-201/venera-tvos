@@ -22,6 +22,10 @@ struct OnlineReaderView: View {
     @State private var isChapterCommentsPresented = false
     @State private var isJogOverlayVisible = false
     @State private var jogHideTask: Task<Void, Never>?
+    @State private var isZoomed = false
+    @State private var zoomPanOffset: CGSize = .zero
+
+    private let zoomedScale: CGFloat = 2.4
 
     private typealias ReaderHUDFocusID = TVRowFocusItem<ReaderHUDFocusRow>
     @FocusState private var focusedOverlayItem: ReaderHUDFocusID?
@@ -46,7 +50,10 @@ struct OnlineReaderView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
 
-            if isJogOverlayVisible && !isControlsLocked && !viewModel.pages.isEmpty {
+            if viewModel.isTimelinePreviewActive && !isControlsLocked && !viewModel.pages.isEmpty {
+                ReaderTimelinePreviewOverlay(viewModel: viewModel)
+                    .transition(.opacity)
+            } else if isJogOverlayVisible && !isControlsLocked && !viewModel.pages.isEmpty {
                 jogTimelineScrubber
                     .transition(.opacity)
             }
@@ -92,25 +99,47 @@ struct OnlineReaderView: View {
         .animation(.easeInOut(duration: 0.18), value: isChapterPickerPresented)
         .animation(.easeInOut(duration: 0.18), value: isChapterCommentsPresented)
         .animation(.easeInOut(duration: 0.15), value: isJogOverlayVisible)
+        .animation(.easeInOut(duration: 0.16), value: viewModel.isTimelinePreviewActive)
         .onPlayPauseCommand {
             guard !isChapterPickerPresented && !isChapterCommentsPresented else { return }
+            if viewModel.isTimelinePreviewActive {
+                viewModel.cancelTimelinePreview()
+            }
             viewModel.toggleOverlay()
         }
         .onChange(of: viewModel.isOverlayVisible) { _, visible in
             if visible {
                 isJogOverlayVisible = false
+                if viewModel.isTimelinePreviewActive {
+                    viewModel.cancelTimelinePreview()
+                }
                 DispatchQueue.main.async {
                     focusedOverlayItem = ReaderHUDFocusID(row: .jumpRow, index: 1, id: "chapter-picker")
                 }
             }
+        }
+        .onChange(of: viewModel.currentPageIndex) { _, _ in
+            if isZoomed && viewModel.readingMode.isPaged {
+                resetZoom()
+            }
+        }
+        .onChange(of: viewModel.currentChapterFlatIndex) { _, _ in
+            resetZoom()
+        }
+        .onChange(of: viewModel.readingMode) { _, _ in
+            resetZoom()
         }
         .onExitCommand {
             if isChapterPickerPresented {
                 isChapterPickerPresented = false
             } else if isChapterCommentsPresented {
                 isChapterCommentsPresented = false
+            } else if viewModel.isTimelinePreviewActive {
+                viewModel.cancelTimelinePreview()
             } else if viewModel.isOverlayVisible {
                 viewModel.isOverlayVisible = false
+            } else if isZoomed {
+                resetZoom()
             } else {
                 onClose()
             }
@@ -175,79 +204,116 @@ struct OnlineReaderView: View {
 
     private var pagedReaderCanvas: some View {
         let indices = viewModel.displayedPageIndices
-        return ZStack {
-            if indices.count == 2 {
-                let leftIndex = viewModel.readingMode.isRightToLeft ? indices[1] : indices[0]
-                let rightIndex = viewModel.readingMode.isRightToLeft ? indices[0] : indices[1]
-                HStack(spacing: 0) {
-                    ReaderPageImageView(
-                        viewModel: viewModel,
-                        pageIndex: leftIndex,
-                        maxPixelSize: 3840,
-                        alignment: .trailing
-                    )
-                    ReaderPageImageView(
-                        viewModel: viewModel,
-                        pageIndex: rightIndex,
-                        maxPixelSize: 3840,
-                        alignment: .leading
-                    )
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea()
-            } else if let singleIndex = indices.first {
-                ReaderPageImageView(
-                    viewModel: viewModel,
-                    pageIndex: singleIndex,
-                    maxPixelSize: 3840,
-                    alignment: .center
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea()
-            }
+        let effectiveScale: CGFloat = isZoomed ? zoomedScale : 1.0
+        let effectiveOffset: CGSize = isZoomed ? zoomPanOffset : .zero
 
-            #if canImport(UIKit)
-            PagedReaderControlOverlay(
-                readingMode: viewModel.readingMode,
-                scrollDirection: viewModel.scrollDirection,
-                isJogWheelEnabled: viewModel.isJogWheelEnabled,
-                isControlsLocked: isControlsLocked,
-                onPreviousPage: {
-                    Task { await viewModel.goToPreviousPage() }
-                },
-                onNextPage: {
-                    Task { await viewModel.goToNextPage() }
-                },
-                onToggleOverlay: {
-                    viewModel.toggleOverlay()
-                },
-                onJogStep: { delta in
-                    handleJogStep(delta)
-                },
-                onJogEnded: {
-                    scheduleJogOverlayHide()
-                }
-            )
-            .ignoresSafeArea()
-            #endif
-
-            if !isControlsLocked {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        Text(pageIndicatorLabel(for: indices))
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(.black.opacity(0.65), in: Capsule())
-                            .padding(28)
+        return GeometryReader { proxy in
+            let canvasSize = proxy.size
+            ZStack {
+                Group {
+                    if indices.count == 2 {
+                        let leftIndex = viewModel.readingMode.isRightToLeft ? indices[1] : indices[0]
+                        let rightIndex = viewModel.readingMode.isRightToLeft ? indices[0] : indices[1]
+                        HStack(spacing: 0) {
+                            ReaderPageImageView(
+                                viewModel: viewModel,
+                                pageIndex: leftIndex,
+                                maxPixelSize: 3840,
+                                alignment: .trailing
+                            )
+                            ReaderPageImageView(
+                                viewModel: viewModel,
+                                pageIndex: rightIndex,
+                                maxPixelSize: 3840,
+                                alignment: .leading
+                            )
+                        }
+                    } else if let singleIndex = indices.first {
+                        ReaderPageImageView(
+                            viewModel: viewModel,
+                            pageIndex: singleIndex,
+                            maxPixelSize: 3840,
+                            alignment: .center
+                        )
                     }
                 }
-                .allowsHitTesting(false)
+                .frame(width: canvasSize.width, height: canvasSize.height)
+                .scaleEffect(effectiveScale, anchor: .center)
+                .offset(effectiveOffset)
+                .clipped()
+                .animation(.easeOut(duration: 0.2), value: isZoomed)
+
+                #if canImport(UIKit)
+                PagedReaderControlOverlay(
+                    readingMode: viewModel.readingMode,
+                    scrollDirection: viewModel.scrollDirection,
+                    isJogWheelEnabled: viewModel.isJogWheelEnabled,
+                    isControlsLocked: isControlsLocked,
+                    isZoomed: isZoomed,
+                    isTimelinePreviewActive: viewModel.isTimelinePreviewActive,
+                    onPreviousPage: {
+                        Task { await viewModel.goToPreviousPage() }
+                    },
+                    onNextPage: {
+                        Task { await viewModel.goToNextPage() }
+                    },
+                    onToggleOverlay: {
+                        if viewModel.isTimelinePreviewActive {
+                            viewModel.cancelTimelinePreview()
+                        }
+                        viewModel.toggleOverlay()
+                    },
+                    onToggleZoom: {
+                        toggleZoom()
+                    },
+                    onZoomPanDelta: { delta in
+                        guard isZoomed else { return }
+                        zoomPanOffset = clampedPagedPanOffset(
+                            CGSize(
+                                width: zoomPanOffset.width + delta.width,
+                                height: zoomPanOffset.height + delta.height
+                            ),
+                            indices: indices,
+                            in: canvasSize
+                        )
+                    },
+                    onZoomStepPan: { delta in
+                        guard isZoomed else { return }
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            zoomPanOffset = clampedPagedPanOffset(
+                                CGSize(
+                                    width: zoomPanOffset.width + delta.width,
+                                    height: zoomPanOffset.height + delta.height
+                                ),
+                                indices: indices,
+                                in: canvasSize
+                            )
+                        }
+                    },
+                    onJogStep: { delta in
+                        handleJogStep(delta)
+                    },
+                    onJogEnded: {
+                        scheduleJogOverlayHide()
+                    },
+                    onTimelinePreviewStep: { delta in
+                        viewModel.stepTimelinePreview(by: delta)
+                    },
+                    onConfirmTimelinePreview: {
+                        resetZoom()
+                        viewModel.confirmTimelinePreviewJump()
+                    }
+                )
+                .ignoresSafeArea()
+                #endif
+
+                if !isControlsLocked && !viewModel.isTimelinePreviewActive {
+                    bottomPageStatusPill(label: pageIndicatorLabel(for: indices))
+                }
             }
+            .frame(width: canvasSize.width, height: canvasSize.height)
         }
+        .ignoresSafeArea()
     }
 
     private func pageIndicatorLabel(for indices: [Int]) -> String {
@@ -255,6 +321,31 @@ struct OnlineReaderView: View {
             return "\(indices[0] + 1)-\(indices[1] + 1) / \(viewModel.totalPages)"
         }
         return "\(viewModel.currentDisplayPageNumber) / \(viewModel.totalPages)"
+    }
+
+    private func bottomPageStatusPill(label: String) -> some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 10) {
+                Spacer()
+                if isZoomed {
+                    Text(String(format: "%.1fx · 返回取消放大", Double(zoomedScale)))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Color.teal.opacity(0.75), in: Capsule())
+                }
+                Text(label)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(.black.opacity(0.65), in: Capsule())
+            }
+            .padding(28)
+        }
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder
@@ -270,6 +361,9 @@ struct OnlineReaderView: View {
                 scrollDirection: viewModel.scrollDirection,
                 isJogWheelEnabled: viewModel.isJogWheelEnabled,
                 isControlsLocked: isControlsLocked,
+                isZoomed: isZoomed,
+                zoomScale: zoomedScale,
+                isTimelinePreviewActive: viewModel.isTimelinePreviewActive,
                 jumpRequest: viewModel.webtoonJumpRequest,
                 imageProvider: { pageIndex in
                     await loadWebtoonUIImage(at: pageIndex)
@@ -281,13 +375,26 @@ struct OnlineReaderView: View {
                     viewModel.updatePageAspectRatio(ratio, forPageAt: pageIndex)
                 },
                 onToggleOverlay: {
+                    if viewModel.isTimelinePreviewActive {
+                        viewModel.cancelTimelinePreview()
+                    }
                     viewModel.toggleOverlay()
+                },
+                onToggleZoom: {
+                    toggleZoom()
                 },
                 onJogStep: { delta in
                     handleJogStep(delta)
                 },
                 onJogEnded: {
                     scheduleJogOverlayHide()
+                },
+                onTimelinePreviewStep: { delta in
+                    viewModel.stepTimelinePreview(by: delta)
+                },
+                onConfirmTimelinePreview: {
+                    resetZoom()
+                    viewModel.confirmTimelinePreviewJump()
                 },
                 onNextChapter: {
                     Task { await viewModel.nextChapter() }
@@ -298,21 +405,8 @@ struct OnlineReaderView: View {
             )
             .ignoresSafeArea()
 
-            if !isControlsLocked {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        Text("\(viewModel.currentDisplayPageNumber) / \(viewModel.totalPages)")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(.black.opacity(0.65), in: Capsule())
-                            .padding(28)
-                    }
-                }
-                .allowsHitTesting(false)
+            if !isControlsLocked && !viewModel.isTimelinePreviewActive {
+                bottomPageStatusPill(label: "\(viewModel.currentDisplayPageNumber) / \(viewModel.totalPages)")
             }
         }
         #else
@@ -338,6 +432,9 @@ struct OnlineReaderView: View {
     @MainActor
     private func loadWebtoonUIImage(at pageIndex: Int) async -> (image: UIImage, aspectRatio: Double)? {
         guard case .loaded = viewModel.pageState(at: pageIndex) else {
+            if case .idle = viewModel.pageState(at: pageIndex) {
+                viewModel.ensurePageLoaded(at: pageIndex)
+            }
             return nil
         }
         guard let cgImage = await viewModel.downsampledPageImage(at: pageIndex, maxPixelSize: 3840) else {
@@ -348,6 +445,71 @@ struct OnlineReaderView: View {
         return (UIImage(cgImage: cgImage), aspectRatio)
     }
     #endif
+
+    // MARK: - Zoom Helpers
+
+    private func toggleZoom() {
+        if isZoomed {
+            resetZoom()
+        } else {
+            zoomPanOffset = .zero
+            isZoomed = true
+        }
+    }
+
+    private func resetZoom() {
+        zoomPanOffset = .zero
+        isZoomed = false
+    }
+
+    private func clampedPagedPanOffset(
+        _ proposed: CGSize,
+        indices: [Int],
+        in canvasSize: CGSize
+    ) -> CGSize {
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return .zero }
+
+        if indices.count == 2 {
+            let leftIndex = viewModel.readingMode.isRightToLeft ? indices[1] : indices[0]
+            let rightIndex = viewModel.readingMode.isRightToLeft ? indices[0] : indices[1]
+            let slotSize = CGSize(width: canvasSize.width / 2, height: canvasSize.height)
+            let leftSize = fittedImageSize(forPageAt: leftIndex, in: slotSize)
+            let rightSize = fittedImageSize(forPageAt: rightIndex, in: slotSize)
+
+            let maxPositiveX = max(0, leftSize.width * zoomedScale - canvasSize.width / 2)
+            let maxNegativeX = max(0, rightSize.width * zoomedScale - canvasSize.width / 2)
+            let spreadHeight = max(leftSize.height, rightSize.height)
+            let maxY = max(0, (spreadHeight * zoomedScale - canvasSize.height) / 2)
+
+            return CGSize(
+                width: min(maxPositiveX, max(-maxNegativeX, proposed.width)),
+                height: min(maxY, max(-maxY, proposed.height))
+            )
+        }
+
+        if let singleIndex = indices.first {
+            let fitted = fittedImageSize(forPageAt: singleIndex, in: canvasSize)
+            let maxX = max(0, (fitted.width * zoomedScale - canvasSize.width) / 2)
+            let maxY = max(0, (fitted.height * zoomedScale - canvasSize.height) / 2)
+            return CGSize(
+                width: min(maxX, max(-maxX, proposed.width)),
+                height: min(maxY, max(-maxY, proposed.height))
+            )
+        }
+
+        return .zero
+    }
+
+    private func fittedImageSize(forPageAt pageIndex: Int, in containerSize: CGSize) -> CGSize {
+        guard containerSize.width > 0, containerSize.height > 0 else { return .zero }
+        let rawAspect = viewModel.pageAspectRatios[pageIndex] ?? 0.72
+        let aspect = CGFloat((rawAspect.isFinite && rawAspect > 0) ? rawAspect : 0.72)
+        let containerAspect = containerSize.width / containerSize.height
+        if aspect > containerAspect {
+            return CGSize(width: containerSize.width, height: containerSize.width / aspect)
+        }
+        return CGSize(width: containerSize.height * aspect, height: containerSize.height)
+    }
 
     // MARK: - Jog Wheel Timeline Scrubber
 
@@ -395,6 +557,17 @@ struct OnlineReaderView: View {
 
     private func handleJogStep(_ delta: Int) {
         guard !viewModel.pages.isEmpty else { return }
+        if viewModel.isArcTimelinePreviewEnabled {
+            isJogOverlayVisible = false
+            jogHideTask?.cancel()
+            if viewModel.isTimelinePreviewActive {
+                viewModel.stepTimelinePreview(by: delta)
+            } else {
+                let target = max(0, min(viewModel.pages.count - 1, viewModel.currentPageIndex + delta))
+                viewModel.beginTimelinePreview(initialPageIndex: target)
+            }
+            return
+        }
         let target = max(0, min(viewModel.pages.count - 1, viewModel.currentPageIndex + delta))
         viewModel.jumpToPage(target)
         isJogOverlayVisible = true
@@ -402,6 +575,7 @@ struct OnlineReaderView: View {
     }
 
     private func scheduleJogOverlayHide() {
+        guard !viewModel.isArcTimelinePreviewEnabled else { return }
         jogHideTask?.cancel()
         jogHideTask = Task {
             try? await Task.sleep(for: .seconds(1.6))
@@ -564,6 +738,17 @@ struct OnlineReaderView: View {
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .mint))
                 .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: ScrollDirectionMode.allCases.count, id: "jog-toggle"))
+
+                Button {
+                    viewModel.setArcTimelinePreviewEnabled(!viewModel.isArcTimelinePreviewEnabled)
+                } label: {
+                    Label(
+                        viewModel.isArcTimelinePreviewEnabled ? "时间线预览：开启" : "时间线预览：关闭",
+                        systemImage: "photo.on.rectangle.angled"
+                    )
+                }
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isArcTimelinePreviewEnabled, tint: .cyan))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: ScrollDirectionMode.allCases.count + 1, id: "jog-preview-toggle"))
 
                 Spacer()
             }

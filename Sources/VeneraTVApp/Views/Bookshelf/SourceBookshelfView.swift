@@ -29,6 +29,9 @@ struct SourceBookshelfView: View {
     @State private var newFolderName = ""
     @State private var isSourceSidebarPresented = false
     @State private var isSourceOrderPresented = false
+    @State private var lastPlayPauseUptime: TimeInterval = 0
+    @State private var savedFocusBeforeDrawer: BookshelfFocusID?
+    @Namespace private var drawerFocusScope
     @FocusState private var focusedSidebarSourceKey: String?
     @FocusState private var focusedItem: BookshelfFocusID?
 
@@ -90,31 +93,33 @@ struct SourceBookshelfView: View {
                     .disabled(isSourceSidebarPresented)
 
                     if isSourceSidebarPresented {
+                        Color.black.opacity(0.55)
+                            .ignoresSafeArea()
+                            .allowsHitTesting(false)
+                            .zIndex(9)
+
                         sourceDrawerOverlay
-                            .transition(.move(edge: .leading).combined(with: .opacity))
                             .zIndex(10)
                             .onExitCommand {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    isSourceSidebarPresented = false
-                                }
+                                closeSourceDrawer(restoreFocus: true)
                             }
                     }
                 }
                 .onPlayPauseCommand {
-                    guard detailNavPath.isEmpty, !viewModel.favoriteSources.isEmpty else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        isSourceSidebarPresented.toggle()
+                    guard detailNavPath.isEmpty,
+                          !viewModel.favoriteSources.isEmpty,
+                          !isSourceOrderPresented,
+                          !isAddFolderSheetPresented else {
+                        return
                     }
-                }
-                .onChange(of: isSourceSidebarPresented) { _, presented in
-                    if presented {
-                        let target = viewModel.selectedSourceKey ?? viewModel.favoriteSources.first?.key
-                        Task { @MainActor in
-                            await Task.yield()
-                            focusedSidebarSourceKey = target
-                        }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    guard now - lastPlayPauseUptime >= 0.3 else { return }
+                    lastPlayPauseUptime = now
+
+                    if isSourceSidebarPresented {
+                        closeSourceDrawer(restoreFocus: true)
                     } else {
-                        focusedSidebarSourceKey = nil
+                        openSourceDrawer()
                     }
                 }
             }
@@ -133,99 +138,130 @@ struct SourceBookshelfView: View {
 
     // MARK: - Play/Pause Slide-Over Source Drawer
 
+    private var preferredDrawerSourceKey: String? {
+        viewModel.selectedSourceKey ?? viewModel.favoriteSources.first?.key
+    }
+
+    private func openSourceDrawer() {
+        savedFocusBeforeDrawer = focusedItem
+        let target = preferredDrawerSourceKey
+        isSourceSidebarPresented = true
+        focusedSidebarSourceKey = target
+        Task { @MainActor in
+            await Task.yield()
+            if isSourceSidebarPresented, focusedSidebarSourceKey == nil {
+                focusedSidebarSourceKey = target
+            }
+        }
+    }
+
+    private func closeSourceDrawer(restoreFocus: Bool) {
+        let targetRestore = restoreFocus ? savedFocusBeforeDrawer : nil
+        savedFocusBeforeDrawer = nil
+        focusedSidebarSourceKey = nil
+        isSourceSidebarPresented = false
+        guard restoreFocus else { return }
+        Task { @MainActor in
+            await Task.yield()
+            guard !isSourceSidebarPresented else { return }
+            if let targetRestore {
+                focusedItem = targetRestore
+            } else if let source = viewModel.selectedSource {
+                focusedItem = preferredFocusItem(for: .headerActions, source: source)
+            }
+        }
+    }
+
     private var sourceDrawerOverlay: some View {
-        ZStack(alignment: .leading) {
-            Color.black.opacity(0.55)
-                .ignoresSafeArea()
+        let defaultSourceKey = preferredDrawerSourceKey
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                Text("书架漫画源")
+                    .font(.title3.weight(.bold))
 
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    Text("书架漫画源")
-                        .font(.title3.weight(.bold))
+                Spacer()
+            }
+            .padding(.horizontal, 8)
 
-                    Spacer()
-                }
-                .padding(.horizontal, 8)
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(viewModel.favoriteSources) { source in
+                        let isSelected = viewModel.selectedSourceKey == source.key
+                        let isLogged = viewModel.isSourceLoggedIn(source.key)
 
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(viewModel.favoriteSources) { source in
-                            let isSelected = viewModel.selectedSourceKey == source.key
-                            let isLogged = viewModel.isSourceLoggedIn(source.key)
-
-                            Button {
-                                detailNavPath.removeAll()
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    isSourceSidebarPresented = false
-                                }
-                                Task {
-                                    await viewModel.selectSource(source.key)
-                                }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Text(source.name)
-                                        .font(.headline)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.75)
-
-                                    Spacer(minLength: 8)
-
-                                    loginStatusBadge(source: source, isLogged: isLogged)
-                                }
-                                .padding(.horizontal, 18)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 68)
+                        Button {
+                            detailNavPath.removeAll()
+                            closeSourceDrawer(restoreFocus: false)
+                            Task {
+                                await viewModel.selectSource(source.key)
                             }
-                            .buttonStyle(BookshelfDrawerRowButtonStyle(isSelected: isSelected))
-                            .focused($focusedSidebarSourceKey, equals: source.key)
-                            .contextMenu {
-                                Button("置顶漫画源") {
-                                    Task { await appViewModel.moveSourceToFirst(key: source.key) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text(source.name)
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+
+                                Spacer(minLength: 8)
+
+                                loginStatusBadge(source: source, isLogged: isLogged)
+                            }
+                            .padding(.horizontal, 18)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 68)
+                        }
+                        .buttonStyle(BookshelfDrawerRowButtonStyle(isSelected: isSelected))
+                        .focused($focusedSidebarSourceKey, equals: source.key)
+                        .prefersDefaultFocus(source.key == defaultSourceKey, in: drawerFocusScope)
+                        .contextMenu {
+                            Button("置顶漫画源") {
+                                Task { await appViewModel.moveSourceToFirst(key: source.key) }
+                            }
+                            Button("上移一位") {
+                                Task {
+                                    await appViewModel.moveSource(
+                                        key: source.key,
+                                        step: -1,
+                                        withinSubsetKeys: viewModel.favoriteSources.map(\.key)
+                                    )
                                 }
-                                Button("上移一位") {
-                                    Task {
-                                        await appViewModel.moveSource(
-                                            key: source.key,
-                                            step: -1,
-                                            withinSubsetKeys: viewModel.favoriteSources.map(\.key)
-                                        )
-                                    }
+                            }
+                            Button("下移一位") {
+                                Task {
+                                    await appViewModel.moveSource(
+                                        key: source.key,
+                                        step: 1,
+                                        withinSubsetKeys: viewModel.favoriteSources.map(\.key)
+                                    )
                                 }
-                                Button("下移一位") {
-                                    Task {
-                                        await appViewModel.moveSource(
-                                            key: source.key,
-                                            step: 1,
-                                            withinSubsetKeys: viewModel.favoriteSources.map(\.key)
-                                        )
-                                    }
-                                }
-                                Button("打开源排序管理") {
-                                    isSourceOrderPresented = true
-                                }
+                            }
+                            Button("打开源排序管理") {
+                                isSourceOrderPresented = true
                             }
                         }
                     }
-                    .padding(.vertical, 6)
                 }
+                .padding(.vertical, 6)
+            }
 
-                Text("按 Play/Pause 键关闭 · 长按漫画源可调序")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-            }
-            .padding(24)
-            .frame(width: 460)
-            .frame(maxHeight: .infinity)
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .trailing) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.14))
-                    .frame(width: 1)
-            }
-            .focusSection()
-            .ignoresSafeArea(edges: .vertical)
+            Text("按 Play/Pause 键关闭 · 长按漫画源可调序")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
         }
+        .padding(24)
+        .frame(width: 460)
+        .frame(maxHeight: .infinity)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color.white.opacity(0.14))
+                .frame(width: 1)
+        }
+        .focusSection()
+        .focusScope(drawerFocusScope)
+        .defaultFocus($focusedSidebarSourceKey, defaultSourceKey)
+        .ignoresSafeArea(edges: .vertical)
     }
 
     @ViewBuilder
@@ -257,7 +293,7 @@ struct SourceBookshelfView: View {
             } else {
                 ScrollViewReader { verticalProxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 28) {
+                        VStack(alignment: .leading, spacing: 28) {
                             Color.clear
                                 .frame(height: 1)
                                 .id("bookshelf-scroll-top")
@@ -273,27 +309,29 @@ struct SourceBookshelfView: View {
                         .padding(.vertical, TVLayout.verticalPadding)
                     }
                     .onChange(of: focusedItem) { oldValue, newValue in
+                        guard detailNavPath.isEmpty,
+                              !isSourceSidebarPresented,
+                              !isSourceOrderPresented,
+                              !isAddFolderSheetPresented else {
+                            return
+                        }
                         let cols = appViewModel.listColumnsPerRow
-                        if let newValue {
-                            let shouldResetToTop: Bool
-                            switch newValue.row {
-                            case .headerActions, .folderHeader, .folders:
-                                shouldResetToTop = true
-                            case .comicsGrid:
-                                shouldResetToTop = newValue.index < cols
-                            case .loadMore:
-                                shouldResetToTop = false
-                            }
-                            if shouldResetToTop {
-                                withAnimation(.easeOut(duration: 0.2)) {
-                                    verticalProxy.scrollTo("bookshelf-scroll-top", anchor: .top)
+                        let shouldReset = TVScrollResetPolicy.shouldScrollToTop(
+                            oldValue: oldValue,
+                            newValue: newValue,
+                            orderedRows: orderedFocusRows(for: source),
+                            gridColumns: cols,
+                            isTopResetRow: { row in
+                                switch row {
+                                case .headerActions, .folderHeader, .folders, .comicsGrid:
+                                    return true
+                                case .loadMore:
+                                    return false
                                 }
-                            }
-                        } else if oldValue != nil,
-                                  detailNavPath.isEmpty,
-                                  !isSourceSidebarPresented,
-                                  !isSourceOrderPresented,
-                                  !isAddFolderSheetPresented {
+                            },
+                            isMultiRowGrid: { $0 == .comicsGrid }
+                        )
+                        if shouldReset {
                             withAnimation(.easeOut(duration: 0.2)) {
                                 verticalProxy.scrollTo("bookshelf-scroll-top", anchor: .top)
                             }
@@ -305,6 +343,7 @@ struct SourceBookshelfView: View {
                     focus: $focusedItem,
                     orderedRows: orderedFocusRows(for: source),
                     isMultiRowGrid: { $0 == .comicsGrid },
+                    gridColumns: appViewModel.listColumnsPerRow,
                     preferredItem: { row in preferredFocusItem(for: row, source: source) }
                 )
             }
@@ -376,14 +415,14 @@ struct SourceBookshelfView: View {
     @ViewBuilder
     private func folderSelectorSection(for source: ComicSourceDescriptor) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("账号收藏夹")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
+            if source.favorites?.supportsAddFolder == true {
+                HStack {
+                    Text("账号收藏夹")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
 
-                Spacer()
+                    Spacer()
 
-                if source.favorites?.supportsAddFolder == true {
                     Button {
                         newFolderName = ""
                         isAddFolderSheetPresented = true
@@ -393,9 +432,14 @@ struct SourceBookshelfView: View {
                     .buttonStyle(TVPillButtonStyle())
                     .focused($focusedItem, equals: BookshelfFocusID(row: .folderHeader, index: 0, id: "new-folder"))
                 }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .tvFullWidthFocusSection()
+            } else {
+                Text("账号收藏夹")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, TVLayout.horizontalPadding)
             }
-            .padding(.horizontal, TVLayout.horizontalPadding)
-            .tvFullWidthFocusSection()
 
             if viewModel.isLoadingFolders && viewModel.folders.isEmpty {
                 ProgressView("正在加载收藏夹…")
@@ -479,54 +523,51 @@ struct SourceBookshelfView: View {
         } else {
             let cols = appViewModel.listColumnsPerRow
             let indexed = TVLayout.indexedComics(viewModel.comics)
-            LazyVGrid(
-                columns: TVLayout.posterGridColumns(forColumns: cols),
-                spacing: TVLayout.gridSpacing(forColumns: cols)
-            ) {
-                ForEach(indexed) { entry in
-                    let comic = entry.comic
-                    ComicCardView(
-                        comic: comic,
-                        imageCache: appViewModel.imageCache,
-                        onSelect: {
-                            detailNavPath.append(.comic(ComicRoute(comic: comic)))
-                        }
-                    ) {
-                        Button("查看详情") {
-                            detailNavPath.append(.comic(ComicRoute(comic: comic)))
-                        }
-                        if source.favorites?.supportsAddOrRemove == true {
-                            Button("移出收藏夹", role: .destructive) {
-                                Task { await viewModel.removeFavorite(comic: comic) }
-                            }
-                        }
+            TVComicGrid(
+                items: indexed,
+                columns: cols,
+                onReachBottom: viewModel.hasMoreComics ? {
+                    Task { await viewModel.loadMoreComics() }
+                } : nil
+            ) { entry in
+                let comic = entry.comic
+                ComicCardView(
+                    comic: comic,
+                    imageCache: appViewModel.imageCache,
+                    onSelect: {
+                        detailNavPath.append(.comic(ComicRoute(comic: comic)))
                     }
-                    .focused($focusedItem, equals: BookshelfFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
-                    .onAppear {
-                        if entry.index == indexed.count - 1, viewModel.hasMoreComics {
-                            Task { await viewModel.loadMoreComics() }
+                ) {
+                    Button("查看详情") {
+                        detailNavPath.append(.comic(ComicRoute(comic: comic)))
+                    }
+                    if source.favorites?.supportsAddOrRemove == true {
+                        Button("移出收藏夹", role: .destructive) {
+                            Task { await viewModel.removeFavorite(comic: comic) }
                         }
                     }
                 }
+                .focused($focusedItem, equals: BookshelfFocusID(row: .comicsGrid, index: entry.index, id: entry.id))
             }
-            .padding(.horizontal, TVLayout.horizontalPadding)
-            .tvFullWidthFocusSection(alignment: .center)
 
             if viewModel.hasMoreComics {
                 HStack {
                     Spacer()
                     Button {
+                        guard !viewModel.isLoadingMoreComics else { return }
                         Task { await viewModel.loadMoreComics() }
                     } label: {
                         if viewModel.isLoadingMoreComics {
-                            ProgressView()
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("正在加载…")
+                            }
                         } else {
                             Text("加载更多")
                         }
                     }
                     .buttonStyle(TVPillButtonStyle(isSelected: true))
                     .focused($focusedItem, equals: BookshelfFocusID(row: .loadMore, index: 0, id: "load-more"))
-                    .disabled(viewModel.isLoadingMoreComics)
                     Spacer()
                 }
                 .padding(.vertical, 20)
@@ -576,7 +617,7 @@ struct SourceBookshelfView: View {
             guard let first = viewModel.comics.first else { return nil }
             return BookshelfFocusID(row: .comicsGrid, index: 0, id: first.uniqueID)
         case .loadMore:
-            return viewModel.isLoadingMoreComics ? nil : BookshelfFocusID(row: .loadMore, index: 0, id: "load-more")
+            return BookshelfFocusID(row: .loadMore, index: 0, id: "load-more")
         }
     }
 

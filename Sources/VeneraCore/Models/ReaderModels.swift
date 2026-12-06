@@ -83,6 +83,7 @@ public enum ReaderPreferenceKeys {
     public static let scrollDirection = "venera.tvos.scrollDirection"
     public static let webtoonWidthRatio = "venera.tvos.webtoonWidthRatio"
     public static let jogWheelEnabled = "venera.tvos.jogWheelEnabled"
+    public static let arcTimelinePreviewEnabled = "venera.tvos.arcTimelinePreviewEnabled"
 }
 
 /// Request and post-processing configuration returned by `comic.onImageLoad` / `comic.onThumbnailLoad`.

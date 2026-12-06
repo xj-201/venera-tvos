@@ -6,10 +6,16 @@ import CoreGraphics
 
 /// ViewModel managing pure-online comic reading: `loadEp` page fetching,
 /// sliding-window image preloading (`index + 1 ... index + 3`), LTR/RTL/Webtoon reading modes,
-/// chapter switching (flat & grouped), and debounced reading progress persistence.
+/// chapter switching (flat & grouped), optional arc-timeline preview scrubbing,
+/// and debounced reading progress persistence.
 @MainActor
 @Observable
 public final class ReaderViewModel {
+    private struct PageLoadTaskEntry {
+        let token: UUID
+        let task: Task<Void, Never>
+    }
+
     private let sourceManager: ComicSourceManager
     private let imageCache: ImageCacheService
     private let historyStore: HistoryStore
@@ -44,16 +50,25 @@ public final class ReaderViewModel {
     public var scrollDirection: ScrollDirectionMode
     public var webtoonWidthRatio: Double
     public var isJogWheelEnabled: Bool
+    public var isArcTimelinePreviewEnabled: Bool
     public var isLoadingChapter: Bool = false
     public var errorMessage: String?
     public var isOverlayVisible: Bool = false
     public private(set) var pageAspectRatios: [Int: Double] = [:]
     public private(set) var webtoonJumpRequest: (pageIndex: Int, token: UUID)?
 
+    // MARK: - Arc Timeline Preview State
+
+    public private(set) var isTimelinePreviewActive: Bool = false
+    public private(set) var timelinePreviewPageIndex: Int = 0
+    public private(set) var previewPageStates: [Int: ReaderPageLoadState] = [:]
+
     private var hasStarted: Bool = false
-    private var pageTasks: [Int: Task<Void, Never>] = [:]
+    private var pageTasks: [Int: PageLoadTaskEntry] = [:]
+    private var previewTasks: [Int: PageLoadTaskEntry] = [:]
     private var historySaveTask: Task<Void, Never>?
     private var activeLoadGeneration: UInt64 = 0
+    private var previewGeneration: UInt64 = 0
 
     // MARK: - Computed Properties
 
@@ -65,6 +80,12 @@ public final class ReaderViewModel {
     public var currentDisplayPageNumber: Int {
         guard !pages.isEmpty else { return 0 }
         return min(pages.count, max(1, currentPageIndex + 1))
+    }
+
+    /// 1-based preview page number for arc timeline preview display.
+    public var previewDisplayPageNumber: Int {
+        guard !pages.isEmpty else { return 0 }
+        return min(pages.count, max(1, timelinePreviewPageIndex + 1))
     }
 
     public var allFlatChapters: [ComicChapter] {
@@ -136,6 +157,12 @@ public final class ReaderViewModel {
         } else {
             self.isJogWheelEnabled = true
         }
+
+        if defaults.object(forKey: ReaderPreferenceKeys.arcTimelinePreviewEnabled) != nil {
+            self.isArcTimelinePreviewEnabled = defaults.bool(forKey: ReaderPreferenceKeys.arcTimelinePreviewEnabled)
+        } else {
+            self.isArcTimelinePreviewEnabled = false
+        }
     }
 
     // MARK: - Session Startup & Chapter Navigation
@@ -187,6 +214,7 @@ public final class ReaderViewModel {
         jumpToLastPage: Bool = false
     ) async {
         cancelAllPageTasks()
+        resetPreviewState()
         activeLoadGeneration &+= 1
         let loadGeneration = activeLoadGeneration
 
@@ -202,6 +230,7 @@ public final class ReaderViewModel {
         pageAspectRatios = [:]
         webtoonJumpRequest = nil
         currentPageIndex = 0
+        timelinePreviewPageIndex = 0
         isLoadingChapter = true
         errorMessage = nil
 
@@ -238,7 +267,8 @@ public final class ReaderViewModel {
             }
 
             currentPageIndex = resolvedPage
-            if readingMode == .webtoon && resolvedPage > 0 {
+            timelinePreviewPageIndex = resolvedPage
+            if readingMode == .webtoon {
                 webtoonJumpRequest = (pageIndex: resolvedPage, token: UUID())
             }
             preloadWindow(around: resolvedPage)
@@ -363,6 +393,9 @@ public final class ReaderViewModel {
         if mode == .webtoon {
             webtoonJumpRequest = (pageIndex: currentPageIndex, token: UUID())
         }
+        if !pages.isEmpty {
+            preloadWindow(around: currentPageIndex)
+        }
     }
 
     public func setScrollDirection(_ direction: ScrollDirectionMode) {
@@ -384,42 +417,150 @@ public final class ReaderViewModel {
         defaults.set(enabled, forKey: ReaderPreferenceKeys.jogWheelEnabled)
     }
 
+    public func setArcTimelinePreviewEnabled(_ enabled: Bool) {
+        isArcTimelinePreviewEnabled = enabled
+        let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        defaults.set(enabled, forKey: ReaderPreferenceKeys.arcTimelinePreviewEnabled)
+        if !enabled && isTimelinePreviewActive {
+            cancelTimelinePreview()
+        }
+    }
+
     public func toggleOverlay() {
         isOverlayVisible.toggle()
     }
 
+    // MARK: - Arc Timeline Preview Scrubbing
+
+    /// Starts arc-timeline preview mode at `initialPageIndex` (defaults to `currentPageIndex`)
+    /// without altering the currently displayed main page.
+    public func beginTimelinePreview(initialPageIndex: Int? = nil) {
+        guard !pages.isEmpty else { return }
+        let target = max(0, min(pages.count - 1, initialPageIndex ?? currentPageIndex))
+        isTimelinePreviewActive = true
+        timelinePreviewPageIndex = target
+        preloadPreviewWindow(around: target)
+    }
+
+    /// Updates the floating preview target page without mutating `currentPageIndex` or `webtoonJumpRequest`.
+    public func updateTimelinePreviewPage(_ index: Int) {
+        guard !pages.isEmpty else { return }
+        let target = max(0, min(pages.count - 1, index))
+        if !isTimelinePreviewActive {
+            isTimelinePreviewActive = true
+        }
+        timelinePreviewPageIndex = target
+        preloadPreviewWindow(around: target)
+    }
+
+    /// Steps the preview target page by `delta`, initiating preview mode if inactive.
+    public func stepTimelinePreview(by delta: Int) {
+        guard !pages.isEmpty else { return }
+        let base = isTimelinePreviewActive ? timelinePreviewPageIndex : currentPageIndex
+        updateTimelinePreviewPage(base + delta)
+    }
+
+    /// Confirms the previewed page, closes preview state, and jumps the main reader to that page.
+    public func confirmTimelinePreviewJump() {
+        guard !pages.isEmpty else {
+            resetPreviewState()
+            return
+        }
+        let target = max(0, min(pages.count - 1, timelinePreviewPageIndex))
+        resetPreviewState()
+        jumpToPage(target)
+    }
+
+    /// Cancels preview scrubbing and keeps the main reader stationary at `currentPageIndex`.
+    public func cancelTimelinePreview() {
+        resetPreviewState()
+        timelinePreviewPageIndex = currentPageIndex
+    }
+
+    public func previewPageState(at index: Int) -> ReaderPageLoadState {
+        if case .loaded = pageStates[index] {
+            return pageStates[index] ?? .idle
+        }
+        return previewPageStates[index] ?? .idle
+    }
+
+    public func previewPageData(at index: Int) -> Data? {
+        if let mainData = pageData(at: index) {
+            return mainData
+        }
+        if case .loaded(let previewData) = previewPageStates[index] {
+            return previewData
+        }
+        return nil
+    }
+
+    /// Ensures preview bytes are fetched for `index` (used by vertical Webtoon preview columns).
+    public func ensurePreviewPageLoaded(at index: Int) {
+        startLoadingPreviewPageIfNeeded(at: index)
+    }
+
+    #if canImport(CoreGraphics) && canImport(ImageIO)
+    /// Decodes a lightweight preview thumbnail (`maxPixelSize: 480` by default) without mutating
+    /// full-resolution `3840` decoded image cache entries.
+    public func downsampledPreviewImage(at index: Int, maxPixelSize: Int = 480) async -> CGImage? {
+        guard pages.indices.contains(index), let data = previewPageData(at: index) else {
+            return nil
+        }
+        let page = pages[index]
+        let episodeArg: String? = allFlatChapters.isEmpty ? nil : page.chapterId
+        let key = ImageCacheService.pageCacheKey(
+            imageKey: page.imageKey,
+            sourceKey: sourceKey,
+            comicId: comicId,
+            episodeId: episodeArg
+        )
+        return await imageCache.downsampledCGImage(
+            forKey: key,
+            data: data,
+            maxPixelSize: maxPixelSize
+        )
+    }
+    #endif
+
     // MARK: - Sliding-Window Image Prefetcher (`index+1...index+3`)
 
-    /// Ensures the current page and upcoming `index + 1 ... index + 3` pages are loaded,
+    /// Ensures the current page and upcoming sliding-window pages are loaded,
     /// cancelling out-of-window tasks and shedding distant in-memory byte buffers.
     public func preloadWindow(around index: Int) {
         guard !pages.isEmpty else { return }
         let clamped = max(0, min(pages.count - 1, index))
-        let lowerFetchBound = max(0, clamped - (readingMode.isDoublePage ? 2 : 1))
-        let upperFetchBound = min(pages.count - 1, clamped + (readingMode.isDoublePage ? 4 : 3))
+        let backwardFetch = readingMode == .webtoon ? 3 : (readingMode.isDoublePage ? 2 : 1)
+        let forwardFetch = readingMode == .webtoon ? 5 : (readingMode.isDoublePage ? 4 : 3)
+        let lowerFetchBound = max(0, clamped - backwardFetch)
+        let upperFetchBound = min(pages.count - 1, clamped + forwardFetch)
         let activeFetchRange = lowerFetchBound...upperFetchBound
 
         // Cancel tasks outside the active sliding window.
-        for (idx, task) in pageTasks where !activeFetchRange.contains(idx) {
-            task.cancel()
+        for (idx, entry) in pageTasks where !activeFetchRange.contains(idx) {
+            entry.task.cancel()
             pageTasks.removeValue(forKey: idx)
+            if case .loading = pageStates[idx] {
+                pageStates[idx] = .idle
+            }
         }
 
         // Release distant in-memory Data entries from @Observable state while disk cache retains them.
-        let lowerKeepBound = max(0, clamped - 4)
-        let upperKeepBound = min(pages.count - 1, clamped + 6)
+        let backwardKeep = readingMode == .webtoon ? 5 : 4
+        let forwardKeep = readingMode == .webtoon ? 7 : 6
+        let lowerKeepBound = max(0, clamped - backwardKeep)
+        let upperKeepBound = min(pages.count - 1, clamped + forwardKeep)
         let keepRange = lowerKeepBound...upperKeepBound
         for idx in Array(pageStates.keys) where !keepRange.contains(idx) {
             pageStates.removeValue(forKey: idx)
         }
 
-        // Prioritize current page, then forward sliding window index+1..index+3, then index-1.
+        // Prioritize current page, then forward sliding window, then preceding neighbor(s).
         var prioritizedIndices: [Int] = [clamped]
         if clamped + 1 <= upperFetchBound {
             prioritizedIndices.append(contentsOf: (clamped + 1)...upperFetchBound)
         }
         if lowerFetchBound < clamped {
-            prioritizedIndices.append(lowerFetchBound)
+            prioritizedIndices.append(contentsOf: (lowerFetchBound..<clamped).reversed())
         }
 
         for pageIndex in prioritizedIndices {
@@ -427,9 +568,14 @@ public final class ReaderViewModel {
         }
     }
 
+    /// Demand-loads a specific page if idle/unloaded without cancelling existing active tasks.
+    public func ensurePageLoaded(at index: Int) {
+        startLoadingPageIfNeeded(at: index)
+    }
+
     public func retryPage(at index: Int) {
         guard pages.indices.contains(index) else { return }
-        pageTasks[index]?.cancel()
+        pageTasks[index]?.task.cancel()
         pageTasks.removeValue(forKey: index)
         pageStates[index] = .idle
         startLoadingPageIfNeeded(at: index)
@@ -480,6 +626,7 @@ public final class ReaderViewModel {
     public func cleanupOnDisappear() async {
         await flushProgress()
         cancelAllPageTasks()
+        resetPreviewState()
     }
 
     private func scheduleProgressSave() {
@@ -515,7 +662,7 @@ public final class ReaderViewModel {
         )
     }
 
-    // MARK: - Private Page Loading & Chapter Mapping
+    // MARK: - Private Page & Preview Loading
 
     private func startLoadingPageIfNeeded(at index: Int) {
         guard pages.indices.contains(index) else { return }
@@ -529,6 +676,7 @@ public final class ReaderViewModel {
         let page = pages[index]
         let episodeArg: String? = allFlatChapters.isEmpty ? nil : page.chapterId
         let generation = activeLoadGeneration
+        let taskToken = UUID()
         pageStates[index] = .loading
 
         let task = Task { [weak self] in
@@ -540,35 +688,167 @@ public final class ReaderViewModel {
                     comicId: self.comicId,
                     episodeId: episodeArg
                 )
-                await MainActor.run {
-                    guard !Task.isCancelled, self.activeLoadGeneration == generation else { return }
-                    self.pageStates[index] = .loaded(data)
-                    self.pageTasks.removeValue(forKey: index)
+                guard self.activeLoadGeneration == generation,
+                      self.pageTasks[index]?.token == taskToken else {
+                    return
                 }
-            } catch is CancellationError {
-                await MainActor.run {
-                    guard self.activeLoadGeneration == generation else { return }
+                if Task.isCancelled {
                     if case .loading = self.pageStates[index] {
                         self.pageStates[index] = .idle
                     }
                     self.pageTasks.removeValue(forKey: index)
+                    return
                 }
+                self.pageStates[index] = .loaded(data)
+                self.pageTasks.removeValue(forKey: index)
             } catch {
-                await MainActor.run {
-                    guard !Task.isCancelled, self.activeLoadGeneration == generation else { return }
-                    self.pageStates[index] = .failed(error.localizedDescription)
-                    self.pageTasks.removeValue(forKey: index)
+                guard self.activeLoadGeneration == generation,
+                      self.pageTasks[index]?.token == taskToken else {
+                    return
                 }
+                if Self.isCancellationError(error) {
+                    if case .loading = self.pageStates[index] {
+                        self.pageStates[index] = .idle
+                    }
+                    self.pageTasks.removeValue(forKey: index)
+                    return
+                }
+                self.pageStates[index] = .failed(error.localizedDescription)
+                self.pageTasks.removeValue(forKey: index)
             }
         }
-        pageTasks[index] = task
+        pageTasks[index] = PageLoadTaskEntry(token: taskToken, task: task)
+    }
+
+    private func preloadPreviewWindow(around index: Int) {
+        guard !pages.isEmpty else { return }
+        let clamped = max(0, min(pages.count - 1, index))
+        let radius = readingMode == .webtoon ? 4 : 2
+        let lowerFetchBound = max(0, clamped - radius)
+        let upperFetchBound = min(pages.count - 1, clamped + radius)
+        let activeFetchRange = lowerFetchBound...upperFetchBound
+
+        for (idx, entry) in previewTasks where !activeFetchRange.contains(idx) {
+            entry.task.cancel()
+            previewTasks.removeValue(forKey: idx)
+            if case .loading = previewPageStates[idx] {
+                previewPageStates[idx] = .idle
+            }
+        }
+
+        let keepRadius = readingMode == .webtoon ? 8 : 4
+        let keepRange = max(0, clamped - keepRadius)...min(pages.count - 1, clamped + keepRadius)
+        for idx in Array(previewPageStates.keys) where !keepRange.contains(idx) {
+            previewPageStates.removeValue(forKey: idx)
+        }
+
+        var prioritizedIndices: [Int] = [clamped]
+        for offset in 1...radius {
+            if clamped + offset <= upperFetchBound {
+                prioritizedIndices.append(clamped + offset)
+            }
+            if clamped - offset >= lowerFetchBound {
+                prioritizedIndices.append(clamped - offset)
+            }
+        }
+
+        for pageIndex in prioritizedIndices {
+            startLoadingPreviewPageIfNeeded(at: pageIndex)
+        }
+    }
+
+    private func startLoadingPreviewPageIfNeeded(at index: Int) {
+        guard pages.indices.contains(index) else { return }
+        if let mainData = pageData(at: index) {
+            if case .loaded = previewPageStates[index] {
+                return
+            }
+            previewPageStates[index] = .loaded(mainData)
+            return
+        }
+        switch previewPageStates[index] {
+        case .loading, .loaded:
+            return
+        case .idle, .failed, .none:
+            break
+        }
+
+        let page = pages[index]
+        let episodeArg: String? = allFlatChapters.isEmpty ? nil : page.chapterId
+        let loadGen = activeLoadGeneration
+        let previewGen = previewGeneration
+        let taskToken = UUID()
+        previewPageStates[index] = .loading
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let data = try await self.imageCache.loadPageImageData(
+                    imageKey: page.imageKey,
+                    sourceKey: self.sourceKey,
+                    comicId: self.comicId,
+                    episodeId: episodeArg
+                )
+                guard self.activeLoadGeneration == loadGen,
+                      self.previewGeneration == previewGen,
+                      self.previewTasks[index]?.token == taskToken else {
+                    return
+                }
+                if Task.isCancelled {
+                    if case .loading = self.previewPageStates[index] {
+                        self.previewPageStates[index] = .idle
+                    }
+                    self.previewTasks.removeValue(forKey: index)
+                    return
+                }
+                self.previewPageStates[index] = .loaded(data)
+                self.previewTasks.removeValue(forKey: index)
+            } catch {
+                guard self.activeLoadGeneration == loadGen,
+                      self.previewGeneration == previewGen,
+                      self.previewTasks[index]?.token == taskToken else {
+                    return
+                }
+                if Self.isCancellationError(error) {
+                    if case .loading = self.previewPageStates[index] {
+                        self.previewPageStates[index] = .idle
+                    }
+                    self.previewTasks.removeValue(forKey: index)
+                    return
+                }
+                self.previewPageStates[index] = .failed(error.localizedDescription)
+                self.previewTasks.removeValue(forKey: index)
+            }
+        }
+        previewTasks[index] = PageLoadTaskEntry(token: taskToken, task: task)
+    }
+
+    private static func isCancellationError(_ error: any Error) -> Bool {
+        if Task.isCancelled || error is CancellationError {
+            return true
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
     }
 
     private func cancelAllPageTasks() {
-        for task in pageTasks.values {
-            task.cancel()
+        for entry in pageTasks.values {
+            entry.task.cancel()
         }
         pageTasks.removeAll()
+    }
+
+    private func resetPreviewState() {
+        previewGeneration &+= 1
+        for entry in previewTasks.values {
+            entry.task.cancel()
+        }
+        previewTasks.removeAll()
+        previewPageStates.removeAll()
+        isTimelinePreviewActive = false
     }
 
     private func resolveFlatChapterIndex(chapterNumber: Int, groupNumber: Int?) -> Int {

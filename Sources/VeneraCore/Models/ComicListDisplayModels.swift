@@ -101,12 +101,41 @@ public enum ComicListDisplayField: String, Codable, Hashable, Sendable, CaseIter
             return false
         }
     }
+
+    /// Whether this field uses data directly returned by list endpoints with zero extra detail requests.
+    public var isZeroCostListField: Bool {
+        !requiresDetailLookup
+    }
+
+    /// Whether enabling this field on list cards may issue per-card detail requests that trigger anti-bot rate limits.
+    public var mayTriggerRateLimit: Bool {
+        requiresDetailLookup
+    }
+
+    /// Short request-cost badge text for Settings UI.
+    public var costBadgeText: String {
+        requiresDetailLookup ? "需额外加载详情" : "列表直出"
+    }
+
+    /// Short rate-limit warning badge text for Settings UI when extra detail requests are required.
+    public var riskBadgeText: String? {
+        mayTriggerRateLimit ? "可能触发风控" : nil
+    }
+
+    /// Detailed explanation of request overhead and rate-limit considerations for Settings UI.
+    public var detailLoadRiskDescription: String {
+        if requiresDetailLookup {
+            return "列表接口通常不返回该字段，开启后会逐卡请求详情接口；高风控源（如拷贝/热辣漫画）已自动跳过后台补全，其他源仍可能触发限流或验证码。"
+        }
+        return "直接复用列表页返回的数据，零额外详情请求，不会增加风控风险。"
+    }
 }
 
 /// Persisted list-grid layout and card-metadata display preferences.
 public enum ComicListDisplayPreferences {
     public static let columnsPerRowKey = "venera.tvos.listColumnsPerRow"
     public static let displayFieldsKey = "venera.tvos.listDisplayFields"
+    public static let perSourceDisplayFieldsKey = "venera.tvos.perSourceListDisplayFields"
 
     public static let allowedColumnsRange: ClosedRange<Int> = 3...7
     public static let defaultColumnsPerRow: Int = 5
@@ -127,6 +156,18 @@ public enum ComicListDisplayPreferences {
             }
         }
         return result
+    }
+
+    public static func sanitizedPerSourceDisplayFields(
+        _ map: [String: [ComicListDisplayField]]
+    ) -> [String: [ComicListDisplayField]] {
+        var sanitized: [String: [ComicListDisplayField]] = [:]
+        for (rawKey, fields) in map {
+            let trimmedKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedKey.isEmpty else { continue }
+            sanitized[trimmedKey] = sanitizedDisplayFields(fields)
+        }
+        return sanitized
     }
 }
 

@@ -36,6 +36,29 @@ enum TVLayout {
         return floor((usableContentWidth - totalSpacing) / CGFloat(clamped))
     }
 
+    static func gridContentWidth(forColumns columns: Int) -> CGFloat {
+        let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
+        let width = cardWidth(forColumns: clamped)
+        let spacing = gridSpacing(forColumns: clamped)
+        return CGFloat(clamped) * width + CGFloat(max(0, clamped - 1)) * spacing
+    }
+
+    static func gridRows<T>(_ items: [T], columns: Int) -> [TVGridRowChunk<T>] {
+        let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
+        guard !items.isEmpty else { return [] }
+        var rows: [TVGridRowChunk<T>] = []
+        rows.reserveCapacity((items.count + clamped - 1) / clamped)
+        var start = 0
+        var rowIndex = 0
+        while start < items.count {
+            let end = min(start + clamped, items.count)
+            rows.append(TVGridRowChunk(rowIndex: rowIndex, items: Array(items[start..<end])))
+            start = end
+            rowIndex += 1
+        }
+        return rows
+    }
+
     static func posterGridColumns(forColumns columns: Int) -> [GridItem] {
         let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
         let spacing = gridSpacing(forColumns: clamped)
@@ -73,6 +96,103 @@ struct TVIndexedComic: Identifiable, Hashable, Sendable {
     let id: String
 }
 
+/// Generic identifiable wrapper for indexed items inside `TVComicGrid`.
+struct TVIndexedItem<Element>: Identifiable {
+    let index: Int
+    let element: Element
+    let id: String
+}
+
+/// Fixed-column row slice rendered by `TVComicGrid` so each row materializes atomically
+/// with its own full-width focus section, preventing tvOS fast-swipe focus escape.
+struct TVGridRowChunk<Item>: Identifiable {
+    let rowIndex: Int
+    let items: [Item]
+    var id: Int { rowIndex }
+}
+
+/// Row-grouped comic grid for tvOS where each row is a full-width `.focusSection()`
+/// `HStack` inside a `LazyVStack`, preventing unrealized-cell focus drops to the top `TabBar`.
+struct TVComicGrid<Item: Identifiable, CardContent: View>: View {
+    let items: [Item]
+    let columns: Int
+    var onReachBottom: (() -> Void)? = nil
+    @ViewBuilder let cardContent: (Item) -> CardContent
+
+    var body: some View {
+        let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
+        let spacing = TVLayout.gridSpacing(forColumns: clamped)
+        let contentWidth = TVLayout.gridContentWidth(forColumns: clamped)
+        let rows = TVLayout.gridRows(items, columns: clamped)
+
+        LazyVStack(alignment: .center, spacing: spacing) {
+            ForEach(rows) { row in
+                HStack(alignment: .top, spacing: spacing) {
+                    ForEach(row.items) { item in
+                        cardContent(item)
+                    }
+                }
+                .frame(width: contentWidth, alignment: .leading)
+                .tvFullWidthFocusSection(alignment: .center)
+                .onAppear {
+                    if let onReachBottom, row.rowIndex >= max(0, rows.count - 2) {
+                        onReachBottom()
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, TVLayout.horizontalPadding)
+    }
+}
+
+enum TVScrollResetPolicy {
+    /// Returns `true` only when moving UP into a top-reset row (or entering from `nil`),
+    /// or when exiting to `nil` from a top-area row — never when swiping DOWN into the grid
+    /// or on transient mid-grid focus loss.
+    static func shouldScrollToTop<Row: Hashable & Sendable>(
+        oldValue: TVRowFocusItem<Row>?,
+        newValue: TVRowFocusItem<Row>?,
+        orderedRows: [Row],
+        gridColumns: Int,
+        isTopResetRow: (Row) -> Bool,
+        isMultiRowGrid: (Row) -> Bool = { _ in false }
+    ) -> Bool {
+        let cols = max(1, gridColumns)
+        func isInTopArea(_ item: TVRowFocusItem<Row>) -> Bool {
+            guard isTopResetRow(item.row) else { return false }
+            if isMultiRowGrid(item.row) {
+                return item.index < cols
+            }
+            return true
+        }
+
+        guard let newValue else {
+            if let oldValue {
+                return isInTopArea(oldValue)
+            }
+            return false
+        }
+
+        guard isInTopArea(newValue) else {
+            return false
+        }
+
+        guard let oldValue else {
+            return true
+        }
+
+        if oldValue.row == newValue.row {
+            return isMultiRowGrid(newValue.row) && oldValue.index >= cols
+        }
+
+        if let oldIdx = orderedRows.firstIndex(of: oldValue.row),
+           let newIdx = orderedRows.firstIndex(of: newValue.row) {
+            return oldIdx > newIdx
+        }
+        return false
+    }
+}
+
 /// Identifies a focusable item inside a multi-row tvOS screen so Up/Down row transitions
 /// consistently land on the row's selected item (or leftmost item when none is selected).
 struct TVRowFocusItem<Row: Hashable & Sendable>: Hashable, Sendable {
@@ -95,6 +215,7 @@ struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
     var focusBinding: FocusState<TVRowFocusItem<Row>?>.Binding
     let orderedRows: [Row]
     let isMultiRowGrid: @MainActor (Row) -> Bool
+    let gridColumns: Int?
     let preferredItem: @MainActor (Row) -> TVRowFocusItem<Row>?
 
     @State private var activeRedirectTask: Task<Void, Never>?
@@ -103,7 +224,11 @@ struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: focusBinding.wrappedValue) { oldValue, newValue in
-                guard let newValue else { return }
+                guard let newValue else {
+                    activeRedirectTask?.cancel()
+                    activeRedirectTask = nil
+                    return
+                }
 
                 if suppressedRedirectTarget == newValue {
                     suppressedRedirectTarget = nil
@@ -113,6 +238,8 @@ struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
                 // Same row (horizontal Left/Right or vertical travel within a single multi-row grid):
                 // leave native tvOS Focus Engine handling intact.
                 if let oldValue, oldValue.row == newValue.row {
+                    activeRedirectTask?.cancel()
+                    activeRedirectTask = nil
                     return
                 }
 
@@ -137,13 +264,25 @@ struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
                     targetRow = newValue.row
                 }
 
-                // Returning Up from below into a multi-row LazyVGrid should stay on the bottom row
+                // Returning Up from below into a multi-row grid should stay on the bottom row
                 // rather than scrolling all the way back to the first item.
                 if let oldValue,
                    let oldIdx = orderedRows.firstIndex(of: oldValue.row),
                    let targetIdx = orderedRows.firstIndex(of: targetRow),
                    oldIdx > targetIdx,
                    isMultiRowGrid(targetRow) {
+                    return
+                }
+
+                // During a fast downward swipe into row 1+ of a multi-row grid, never pull focus back up to index 0.
+                if let oldValue,
+                   let oldIdx = orderedRows.firstIndex(of: oldValue.row),
+                   let targetIdx = orderedRows.firstIndex(of: targetRow),
+                   oldIdx < targetIdx,
+                   targetRow == newValue.row,
+                   isMultiRowGrid(targetRow),
+                   let gridColumns,
+                   newValue.index >= max(1, gridColumns) {
                     return
                 }
 
@@ -160,10 +299,11 @@ struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
                     return
                 }
 
+                let expectedFocus = newValue
                 activeRedirectTask?.cancel()
                 activeRedirectTask = Task { @MainActor in
                     await Task.yield()
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, focusBinding.wrappedValue == expectedFocus else { return }
                     suppressedRedirectTarget = preferred
                     focusBinding.wrappedValue = preferred
                 }
@@ -182,6 +322,7 @@ extension View {
         focus: FocusState<TVRowFocusItem<Row>?>.Binding,
         orderedRows: [Row],
         isMultiRowGrid: @escaping @MainActor (Row) -> Bool = { _ in false },
+        gridColumns: Int? = nil,
         preferredItem: @escaping @MainActor (Row) -> TVRowFocusItem<Row>?
     ) -> some View {
         modifier(
@@ -189,6 +330,7 @@ extension View {
                 focusBinding: focus,
                 orderedRows: orderedRows,
                 isMultiRowGrid: isMultiRowGrid,
+                gridColumns: gridColumns,
                 preferredItem: preferredItem
             )
         )

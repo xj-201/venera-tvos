@@ -64,6 +64,7 @@ struct RootTabView: View {
                 ToastBannerView(message: toast)
                     .padding(.bottom, 60)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .allowsHitTesting(false)
                     .task(id: toast) {
                         try? await Task.sleep(nanoseconds: 3_000_000_000)
                         if appViewModel.toastMessage == toast {
@@ -84,9 +85,9 @@ struct RootTabView: View {
                 .padding(.vertical, 14)
                 .background(.ultraThinMaterial, in: Capsule())
                 .padding(.bottom, 120)
+                .allowsHitTesting(false)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: appViewModel.toastMessage)
         .sheet(isPresented: Binding(
             get: { appViewModel.isLANCompanionPresented },
             set: { isPresented in

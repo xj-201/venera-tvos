@@ -233,15 +233,15 @@ struct AggregatedSearchContentView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 32) {
+            VStack(alignment: .leading, spacing: 32) {
                 if let headerTitle, !headerTitle.isEmpty {
-                    HStack(spacing: 18) {
-                        Text(headerTitle)
-                            .font(.title3.weight(.bold))
+                    if let tag = tagFilterKeyword, !tag.isEmpty {
+                        HStack(spacing: 18) {
+                            Text(headerTitle)
+                                .font(.title3.weight(.bold))
 
-                        Spacer()
+                            Spacer()
 
-                        if let tag = tagFilterKeyword, !tag.isEmpty {
                             Button {
                                 onlyShowExactTagMatches.toggle()
                             } label: {
@@ -253,9 +253,13 @@ struct AggregatedSearchContentView: View {
                             .buttonStyle(TVPillButtonStyle(isSelected: onlyShowExactTagMatches, tint: .teal))
                             .focused($focusedItem, equals: SearchContentFocusID(row: .tagHeader, index: 0, id: "tag-filter"))
                         }
+                        .padding(.horizontal, TVLayout.horizontalPadding)
+                        .tvFullWidthFocusSection()
+                    } else {
+                        Text(headerTitle)
+                            .font(.title3.weight(.bold))
+                            .padding(.horizontal, TVLayout.horizontalPadding)
                     }
-                    .padding(.horizontal, TVLayout.horizontalPadding)
-                    .tvFullWidthFocusSection()
                 }
 
                 searchInputSection
@@ -491,7 +495,7 @@ struct AggregatedSearchContentView: View {
             )
             .padding(.top, 24)
         } else {
-            LazyVStack(alignment: .leading, spacing: 40) {
+            VStack(alignment: .leading, spacing: 40) {
                 ForEach(Array(viewModel.groups.enumerated()), id: \.element.id) { idx, group in
                     searchGroupShelf(group, groupIndex: idx)
                 }

@@ -7,9 +7,10 @@ enum SettingsRoute: Hashable {
     case sourceDetail(sourceKey: String)
 }
 
-private enum SettingsFocusRow: Hashable {
+private enum SettingsFocusRow: Hashable, CaseIterable {
     case sourcesAndCompanion
     case listColumns
+    case listSourceSelector
     case listFieldsGrid
     case listReset
     case readingMode
@@ -17,8 +18,11 @@ private enum SettingsFocusRow: Hashable {
     case webtoonStep
     case webtoonPresets
     case jogWheel
+    case arcTimelinePreview
     case cacheActions
+    case cacheAutoToggle
     case cachePresets
+    case cacheRetentionPresets
 }
 
 /// Tab 5: Settings screen for source management, LAN QR companion, reading defaults,
@@ -30,10 +34,10 @@ struct SettingsView: View {
 
     @State private var navPath: [SettingsRoute] = []
     @State private var isClearCacheAlertPresented = false
+    @State private var selectedDisplaySourceKey: String? = nil
+    @AppStorage(ReaderPreferenceKeys.arcTimelinePreviewEnabled) private var isArcTimelinePreviewEnabled = false
     private typealias SettingsFocusID = TVRowFocusItem<SettingsFocusRow>
     @FocusState private var focusedItem: SettingsFocusID?
-
-    private let cachePresetsMB = [256, 512, 1024, 2048]
 
     var body: some View {
         NavigationStack(path: $navPath) {
@@ -90,6 +94,11 @@ struct SettingsView: View {
             }
             .task {
                 await viewModel.refreshCacheUsage()
+            }
+            .onChange(of: viewModel.sources.map(\.key)) { _, keys in
+                if let selected = selectedDisplaySourceKey, !keys.contains(selected) {
+                    selectedDisplaySourceKey = nil
+                }
             }
             .alert("确认清理在线图片缓存？", isPresented: $isClearCacheAlertPresented) {
                 Button("取消", role: .cancel) {}
@@ -158,6 +167,7 @@ struct SettingsView: View {
     private var listDisplaySection: some View {
         let columnOptions = Array(ComicListDisplayPreferences.allowedColumnsRange)
         let fieldColumns = Array(repeating: GridItem(.flexible(), spacing: 18, alignment: .top), count: 3)
+        let activeFields = viewModel.listDisplayFields(for: selectedDisplaySourceKey)
 
         return VStack(alignment: .leading, spacing: 18) {
             Text("列表与卡片展示")
@@ -181,52 +191,155 @@ struct SettingsView: View {
                 }
                 .tvFullWidthFocusSection()
 
+                listSourceSelectorView
+
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text("卡片标题下方展示字段（最多选择 \(ComicListDisplayPreferences.maxSelectedFields) 项，已选 \(viewModel.listDisplayFields.count)/\(ComicListDisplayPreferences.maxSelectedFields)）")
+                        Text("卡片标题下方展示字段（最多选择 \(ComicListDisplayPreferences.maxSelectedFields) 项，已选 \(activeFields.count)/\(ComicListDisplayPreferences.maxSelectedFields)）")
                             .font(.headline)
                         Spacer()
                     }
 
+                    Text("说明：「列表直出」零额外请求；带有「需额外加载详情 / 可能触发风控」的字段会逐卡请求详情接口（拷贝/热辣漫画已自动跳过后台补全）。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
                     LazyVGrid(columns: fieldColumns, spacing: 18) {
                         let fields = Array(ComicListDisplayField.allCases.enumerated())
                         ForEach(fields, id: \.element.id) { idx, field in
-                            listDisplayFieldCard(idx: idx, field: field)
+                            listDisplayFieldCard(idx: idx, field: field, activeFields: activeFields)
                         }
                     }
                 }
                 .tvFullWidthFocusSection()
 
-                HStack {
-                    Button {
-                        viewModel.resetListDisplayDefaults()
-                    } label: {
-                        Label("恢复默认列表展示（5 本 / 行 · 副标题 + 标签）", systemImage: "arrow.counterclockwise")
-                    }
-                    .buttonStyle(TVPillButtonStyle())
-                    .focused($focusedItem, equals: SettingsFocusID(row: .listReset, index: 0, id: "list-reset"))
-
-                    Spacer()
-                }
-                .tvFullWidthFocusSection()
+                listResetRow
             }
             .padding(28)
             .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
         }
     }
 
-    private func listDisplayFieldCard(idx: Int, field: ComicListDisplayField) -> some View {
-        let selectedIndex = viewModel.listDisplayFields.firstIndex(of: field)
+    private var listSourceSelectorView: some View {
+        let selectedSourceName: String? = selectedDisplaySourceKey.flatMap { key in
+            viewModel.sources.first(where: { $0.key == key })?.name ?? key
+        }
+        let hasCustomSelected: Bool = {
+            guard let key = selectedDisplaySourceKey else { return false }
+            return viewModel.hasCustomListDisplayFields(for: key)
+        }()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("按漫画源定制展示字段")
+                .font(.headline)
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        let globalItem = SettingsFocusID(row: .listSourceSelector, index: 0, id: "__global__")
+                        Button("全局默认") {
+                            selectedDisplaySourceKey = nil
+                        }
+                        .buttonStyle(TVPillButtonStyle(isSelected: selectedDisplaySourceKey == nil, tint: .teal))
+                        .focused($focusedItem, equals: globalItem)
+                        .id(globalItem)
+
+                        ForEach(Array(viewModel.sources.enumerated()), id: \.element.key) { idx, source in
+                            let isCustomized = viewModel.hasCustomListDisplayFields(for: source.key)
+                            let isSelected = selectedDisplaySourceKey == source.key
+                            let item = SettingsFocusID(row: .listSourceSelector, index: idx + 1, id: "src-\(source.key)")
+
+                            Button(isCustomized ? "\(source.name) · 已定制" : source.name) {
+                                selectedDisplaySourceKey = source.key
+                            }
+                            .buttonStyle(TVPillButtonStyle(isSelected: isSelected, tint: isCustomized ? .indigo : .blue))
+                            .focused($focusedItem, equals: item)
+                            .id(item)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .onChange(of: focusedItem) { _, newValue in
+                    if let newValue, newValue.row == .listSourceSelector {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                        }
+                    }
+                }
+            }
+
+            if let selectedSourceName {
+                Text(hasCustomSelected
+                    ? "当前编辑：「\(selectedSourceName)」专属字段配置（已覆盖全局默认）"
+                    : "当前编辑：「\(selectedSourceName)」· 尚未定制，当前沿用全局默认；点选下方字段即可为其单独保存")
+                    .font(.caption)
+                    .foregroundStyle(hasCustomSelected ? .teal : .secondary)
+            } else {
+                Text("当前编辑：全局默认（未单独定制的漫画源将沿用此配置）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .tvFullWidthFocusSection()
+    }
+
+    private var listResetRow: some View {
+        let customSourceKey: String? = {
+            guard let key = selectedDisplaySourceKey,
+                  viewModel.hasCustomListDisplayFields(for: key) else {
+                return nil
+            }
+            return key
+        }()
+        let customSourceName: String = customSourceKey.flatMap { key in
+            viewModel.sources.first(where: { $0.key == key })?.name ?? key
+        } ?? ""
+
+        return HStack(spacing: 16) {
+            if let customSourceKey {
+                Button {
+                    viewModel.resetListDisplayFields(for: customSourceKey)
+                    focusedItem = SettingsFocusID(row: .listReset, index: 0, id: "list-reset")
+                } label: {
+                    Label("清除「\(customSourceName)」定制（跟随全局）", systemImage: "arrow.uturn.backward")
+                }
+                .buttonStyle(TVPillButtonStyle(tint: .orange))
+                .focused($focusedItem, equals: SettingsFocusID(row: .listReset, index: 0, id: "list-reset-source"))
+            }
+
+            Button {
+                viewModel.resetListDisplayDefaults()
+            } label: {
+                Label("恢复全局默认（5 本 / 行 · 副标题 + 标签）", systemImage: "arrow.counterclockwise")
+            }
+            .buttonStyle(TVPillButtonStyle())
+            .focused($focusedItem, equals: SettingsFocusID(
+                row: .listReset,
+                index: customSourceKey == nil ? 0 : 1,
+                id: "list-reset"
+            ))
+
+            Spacer()
+        }
+        .tvFullWidthFocusSection()
+    }
+
+    private func listDisplayFieldCard(
+        idx: Int,
+        field: ComicListDisplayField,
+        activeFields: [ComicListDisplayField]
+    ) -> some View {
+        let selectedIndex = activeFields.firstIndex(of: field)
         let isSelected = selectedIndex != nil
         let focusItem = SettingsFocusID(row: .listFieldsGrid, index: idx, id: field.rawValue)
 
         return Button {
-            let changed = viewModel.toggleListDisplayField(field)
+            let changed = viewModel.toggleListDisplayField(field, for: selectedDisplaySourceKey)
             if !changed {
                 appViewModel.showToast("最多只能选择 \(ComicListDisplayPreferences.maxSelectedFields) 个卡片展示字段")
             }
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text(field.displayName)
                         .font(.callout.weight(.semibold))
@@ -235,6 +348,29 @@ struct SettingsView: View {
                     if let order = selectedIndex {
                         Label("#\(order + 1)", systemImage: "checkmark.circle.fill")
                             .font(.caption.weight(.semibold))
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Text(field.costBadgeText)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            (field.isZeroCostListField ? Color.teal : Color.orange).opacity(0.88),
+                            in: Capsule()
+                        )
+
+                    if let riskText = field.riskBadgeText {
+                        Text(riskText)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.red.opacity(0.85), in: Capsule())
                     }
                 }
 
@@ -373,12 +509,39 @@ struct SettingsView: View {
                 }
                 .tvFullWidthFocusSection()
             }
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text("圆环时间线悬浮预览（默认）")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 16) {
+                    Button {
+                        isArcTimelinePreviewEnabled.toggle()
+                    } label: {
+                        Label(
+                            isArcTimelinePreviewEnabled ? "已开启：滑动显示悬浮预览，单击确认跳转" : "已关闭：滑动圆环直接翻页",
+                            systemImage: isArcTimelinePreviewEnabled ? "rectangle.stack.fill" : "rectangle.stack"
+                        )
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: isArcTimelinePreviewEnabled, tint: .teal))
+                    .focused($focusedItem, equals: SettingsFocusID(row: .arcTimelinePreview, index: 0, id: "arc-preview"))
+                }
+                .tvFullWidthFocusSection()
+
+                Text("开启后单页/双页显示悬浮预览图，条漫显示竖列预览；按返回键取消跳转。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
     private var cacheManagementSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("在线图片缓存")
+        let sizePresets = SettingsViewModel.allowedCacheMaxSizeMBPresets
+        let agePresets = SettingsViewModel.allowedCacheMaxAgeDaysPresets
+
+        return VStack(alignment: .leading, spacing: 18) {
+            Text("在线图片缓存与自动清理")
                 .font(.title3.weight(.bold))
 
             VStack(alignment: .leading, spacing: 20) {
@@ -386,7 +549,8 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("当前缓存占用：\(viewModel.formattedCacheUsage)")
                             .font(.headline)
-                        Text("缓存上限：\(viewModel.maxCacheSizeMB) MB（仅用于在线阅读加速，不保存离线下载）")
+                        let cleanupSuffix = viewModel.formattedLastCacheCleanup.map { " · 上次清理 \($0)" } ?? ""
+                        Text("策略：\(viewModel.autoClearCacheEnabled ? "自动清理已开启" : "仅手动清理") · 上限 \(viewModel.maxCacheSizeMB) MB · 保留 \(viewModel.cacheMaxAgeDays) 天\(cleanupSuffix)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -401,13 +565,47 @@ struct SettingsView: View {
                     .buttonStyle(TVPillButtonStyle())
                     .focused($focusedItem, equals: SettingsFocusID(row: .cacheActions, index: 0, id: "refresh-cache"))
 
+                    Button {
+                        Task {
+                            let report = await viewModel.performAutomaticCacheCleanup(force: true)
+                            let freedText = ByteCountFormatter.string(fromByteCount: report.freedBytes, countStyle: .file)
+                            appViewModel.showToast("已清理 \(report.removedFilesCount) 个过期/超限缓存文件（释放 \(freedText)）")
+                        }
+                    } label: {
+                        Label("立即自动清理", systemImage: "sparkles")
+                    }
+                    .buttonStyle(TVPillButtonStyle(tint: .teal))
+                    .focused($focusedItem, equals: SettingsFocusID(row: .cacheActions, index: 1, id: "auto-cleanup-now"))
+
                     Button(role: .destructive) {
                         isClearCacheAlertPresented = true
                     } label: {
-                        Label("清除图片缓存", systemImage: "trash")
+                        Label("清空全部缓存", systemImage: "trash")
                     }
                     .buttonStyle(TVPillButtonStyle(tint: .red))
-                    .focused($focusedItem, equals: SettingsFocusID(row: .cacheActions, index: 1, id: "clear-cache"))
+                    .focused($focusedItem, equals: SettingsFocusID(row: .cacheActions, index: 2, id: "clear-cache"))
+                }
+                .tvFullWidthFocusSection()
+
+                HStack(spacing: 16) {
+                    Text("自动清除缓存：")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+
+                    Button {
+                        Task {
+                            await viewModel.setAutoClearCacheEnabled(!viewModel.autoClearCacheEnabled)
+                        }
+                    } label: {
+                        Label(
+                            viewModel.autoClearCacheEnabled ? "已开启（启动/写入超限/过期自动清理）" : "已关闭（仅手动清理）",
+                            systemImage: viewModel.autoClearCacheEnabled ? "checkmark.circle.fill" : "pause.circle"
+                        )
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: viewModel.autoClearCacheEnabled, tint: .green))
+                    .focused($focusedItem, equals: SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle"))
+
+                    Spacer()
                 }
                 .tvFullWidthFocusSection()
 
@@ -416,12 +614,27 @@ struct SettingsView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
 
-                    ForEach(Array(cachePresetsMB.enumerated()), id: \.element) { idx, mb in
+                    ForEach(Array(sizePresets.enumerated()), id: \.element) { idx, mb in
                         Button("\(mb) MB") {
                             Task { await viewModel.setMaxCacheSizeMB(mb) }
                         }
                         .buttonStyle(TVPillButtonStyle(isSelected: viewModel.maxCacheSizeMB == mb))
                         .focused($focusedItem, equals: SettingsFocusID(row: .cachePresets, index: idx, id: "\(mb)"))
+                    }
+                }
+                .tvFullWidthFocusSection()
+
+                HStack(spacing: 16) {
+                    Text("过期保留：")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+
+                    ForEach(Array(agePresets.enumerated()), id: \.element) { idx, days in
+                        Button("\(days) 天") {
+                            Task { await viewModel.setCacheMaxAgeDays(days) }
+                        }
+                        .buttonStyle(TVPillButtonStyle(isSelected: viewModel.cacheMaxAgeDays == days, tint: .indigo))
+                        .focused($focusedItem, equals: SettingsFocusID(row: .cacheRetentionPresets, index: idx, id: "\(days)"))
                     }
                 }
                 .tvFullWidthFocusSection()
@@ -471,14 +684,25 @@ struct SettingsView: View {
                 return SettingsFocusID(row: .listColumns, index: idx, id: "\(columnOptions[idx])")
             }
             return SettingsFocusID(row: .listColumns, index: 0, id: "\(columnOptions[0])")
+        case .listSourceSelector:
+            if let selectedKey = selectedDisplaySourceKey,
+               let idx = viewModel.sources.firstIndex(where: { $0.key == selectedKey }) {
+                return SettingsFocusID(row: .listSourceSelector, index: idx + 1, id: "src-\(selectedKey)")
+            }
+            return SettingsFocusID(row: .listSourceSelector, index: 0, id: "__global__")
         case .listFieldsGrid:
             let fields = ComicListDisplayField.allCases
-            if let selected = viewModel.listDisplayFields.first,
+            let activeFields = viewModel.listDisplayFields(for: selectedDisplaySourceKey)
+            if let selected = activeFields.first,
                let idx = fields.firstIndex(of: selected) {
                 return SettingsFocusID(row: .listFieldsGrid, index: idx, id: selected.rawValue)
             }
             return SettingsFocusID(row: .listFieldsGrid, index: 0, id: fields[0].rawValue)
         case .listReset:
+            if let selectedKey = selectedDisplaySourceKey,
+               viewModel.hasCustomListDisplayFields(for: selectedKey) {
+                return SettingsFocusID(row: .listReset, index: 0, id: "list-reset-source")
+            }
             return SettingsFocusID(row: .listReset, index: 0, id: "list-reset")
         case .readingMode:
             let modes = ReadingMode.allCases
@@ -505,15 +729,24 @@ struct SettingsView: View {
             return SettingsFocusID(row: .webtoonPresets, index: 0, id: "\(presets[0].rawValue)")
         case .jogWheel:
             return SettingsFocusID(row: .jogWheel, index: 0, id: "jog")
+        case .arcTimelinePreview:
+            return SettingsFocusID(row: .arcTimelinePreview, index: 0, id: "arc-preview")
         case .cacheActions:
             return SettingsFocusID(row: .cacheActions, index: 0, id: "refresh-cache")
+        case .cacheAutoToggle:
+            return SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle")
         case .cachePresets:
-            if let idx = cachePresetsMB.firstIndex(of: viewModel.maxCacheSizeMB) {
-                return SettingsFocusID(row: .cachePresets, index: idx, id: "\(cachePresetsMB[idx])")
+            let sizePresets = SettingsViewModel.allowedCacheMaxSizeMBPresets
+            if let idx = sizePresets.firstIndex(of: viewModel.maxCacheSizeMB) {
+                return SettingsFocusID(row: .cachePresets, index: idx, id: "\(sizePresets[idx])")
             }
-            return SettingsFocusID(row: .cachePresets, index: 0, id: "\(cachePresetsMB[0])")
+            return SettingsFocusID(row: .cachePresets, index: 0, id: "\(sizePresets[0])")
+        case .cacheRetentionPresets:
+            let agePresets = SettingsViewModel.allowedCacheMaxAgeDaysPresets
+            if let idx = agePresets.firstIndex(of: viewModel.cacheMaxAgeDays) {
+                return SettingsFocusID(row: .cacheRetentionPresets, index: idx, id: "\(agePresets[idx])")
+            }
+            return SettingsFocusID(row: .cacheRetentionPresets, index: 0, id: "\(agePresets[0])")
         }
     }
 }
-
-extension SettingsFocusRow: CaseIterable {}

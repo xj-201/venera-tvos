@@ -83,6 +83,7 @@ final class ReaderPresenter {
 
 @main
 struct VeneraTVApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var appViewModel = AppViewModel()
 
     var body: some Scene {
@@ -91,6 +92,12 @@ struct VeneraTVApp: App {
                 .preferredColorScheme(.dark)
                 .task {
                     await appViewModel.initialize()
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    guard newPhase == .active else { return }
+                    Task {
+                        await appViewModel.handleSceneDidBecomeActive()
+                    }
                 }
         }
     }

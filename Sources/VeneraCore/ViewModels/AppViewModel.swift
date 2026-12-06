@@ -118,14 +118,25 @@ public final class AppViewModel {
             uiDelegate: uiBridge
         )
         let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
-        let storedCacheMB = defaults.integer(forKey: "venera.tvos.maxCacheSizeMB")
-        let initialCacheMB = storedCacheMB > 0 ? storedCacheMB : 512
+        let storedCacheMB = defaults.integer(forKey: ImageCachePreferences.maxCacheSizeMBKey)
+        let initialCacheMB = storedCacheMB > 0
+            ? ImageCachePreferences.clampedMaxSizeMB(storedCacheMB)
+            : ImageCachePreferences.defaultMaxCacheSizeMB
+        let initialAutoClear = defaults.object(forKey: ImageCachePreferences.autoClearEnabledKey) != nil
+            ? defaults.bool(forKey: ImageCachePreferences.autoClearEnabledKey)
+            : ImageCachePreferences.defaultAutoClearEnabled
+        let storedAgeDays = defaults.integer(forKey: ImageCachePreferences.maxAgeDaysKey)
+        let initialMaxAgeDays = storedAgeDays > 0
+            ? ImageCachePreferences.clampedMaxAgeDays(storedAgeDays)
+            : ImageCachePreferences.defaultMaxAgeDays
 
         let imageCache = ImageCacheService(
             networkClient: networkClient,
             sourceManager: sourceManager,
             cacheDirectory: imageCacheDirectory,
-            maxDiskSizeMB: initialCacheMB
+            maxDiskSizeMB: initialCacheMB,
+            autoCleanupEnabled: initialAutoClear,
+            maxDiskAgeDays: initialMaxAgeDays
         )
         let historyStore = HistoryStore(storageURL: historyStorageURL)
         let searchService = AggregatedSearchService(sourceManager: sourceManager)
@@ -287,7 +298,14 @@ public final class AppViewModel {
 
         await refreshSources()
         await historyViewModel.load()
-        await settingsViewModel.refreshCacheUsage()
+        await settingsViewModel.performAutomaticCacheCleanup(force: false)
+    }
+
+    /// Runs lightweight foreground housekeeping (such as automatic expired/oversized cache pruning)
+    /// when returning from tvOS background suspension.
+    public func handleSceneDidBecomeActive() async {
+        guard isInitialized, settingsViewModel.autoClearCacheEnabled else { return }
+        _ = await settingsViewModel.performAutomaticCacheCleanup(force: false)
     }
 
     /// Synchronizes source descriptors and capabilities across all tab ViewModels.
@@ -462,6 +480,10 @@ public final class AppViewModel {
 
     public var listDisplayFields: [ComicListDisplayField] {
         settingsViewModel.listDisplayFields
+    }
+
+    public func listDisplayFields(for sourceKey: String?) -> [ComicListDisplayField] {
+        settingsViewModel.listDisplayFields(for: sourceKey)
     }
 
     public func sourceDisplayName(for sourceKey: String) -> String? {

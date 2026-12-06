@@ -135,7 +135,7 @@ struct DiscoverView: View {
     private var discoverContent: some View {
         ScrollViewReader { verticalProxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 36) {
+                VStack(alignment: .leading, spacing: 36) {
                     Color.clear
                         .frame(height: 1)
                         .id("discover-scroll-top")
@@ -152,23 +152,32 @@ struct DiscoverView: View {
                 .padding(.vertical, TVLayout.verticalPadding)
             }
             .onChange(of: focusedItem) { oldValue, newValue in
+                guard navPath.isEmpty, !isSourceOrderPresented else { return }
                 let cols = appViewModel.listColumnsPerRow
-                if let newValue {
-                    let shouldResetToTop: Bool
-                    switch newValue.row {
-                    case .sources, .headerActions, .exploreSubpages, .emptyCategoryAction, .partHeader(0), .partShelf(0):
-                        shouldResetToTop = true
-                    case .mixedGrid(0), .exploreGrid:
-                        shouldResetToTop = newValue.index < cols
-                    default:
-                        shouldResetToTop = false
-                    }
-                    if shouldResetToTop {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            verticalProxy.scrollTo("discover-scroll-top", anchor: .top)
+                let shouldReset = TVScrollResetPolicy.shouldScrollToTop(
+                    oldValue: oldValue,
+                    newValue: newValue,
+                    orderedRows: orderedFocusRows,
+                    gridColumns: cols,
+                    isTopResetRow: { row in
+                        switch row {
+                        case .sources, .headerActions, .exploreSubpages, .emptyCategoryAction,
+                             .partHeader(0), .partShelf(0), .mixedGrid(0), .exploreGrid:
+                            return true
+                        default:
+                            return false
+                        }
+                    },
+                    isMultiRowGrid: { row in
+                        switch row {
+                        case .exploreGrid, .mixedGrid:
+                            return true
+                        default:
+                            return false
                         }
                     }
-                } else if oldValue != nil, navPath.isEmpty, !isSourceOrderPresented {
+                )
+                if shouldReset {
                     withAnimation(.easeOut(duration: 0.2)) {
                         verticalProxy.scrollTo("discover-scroll-top", anchor: .top)
                     }
@@ -186,6 +195,7 @@ struct DiscoverView: View {
                     return false
                 }
             },
+            gridColumns: appViewModel.listColumnsPerRow,
             preferredItem: preferredFocusItem(for:)
         )
     }
@@ -387,32 +397,28 @@ struct DiscoverView: View {
     }
 
     private var multiPartExploreList: some View {
-        LazyVStack(alignment: .leading, spacing: 42) {
-            ForEach(Array(viewModel.exploreParts.enumerated()), id: \.element.id) { idx, part in
+        VStack(alignment: .leading, spacing: 42) {
+            ForEach(Array(viewModel.exploreParts.enumerated()), id: \.offset) { idx, part in
                 explorePartShelf(part, partIndex: idx)
             }
         }
     }
 
     private var mixedExploreList: some View {
-        LazyVStack(alignment: .leading, spacing: 42) {
+        VStack(alignment: .leading, spacing: 42) {
             ForEach(Array(viewModel.exploreMixedItems.enumerated()), id: \.offset) { idx, item in
                 switch item {
                 case .part(let part):
                     explorePartShelf(part, partIndex: idx)
                 case .comics(let comics):
                     let cols = appViewModel.listColumnsPerRow
-                    LazyVGrid(
-                        columns: TVLayout.posterGridColumns(forColumns: cols),
-                        spacing: TVLayout.gridSpacing(forColumns: cols)
-                    ) {
-                        ForEach(TVLayout.indexedComics(comics)) { entry in
-                            discoverComicCard(entry.comic)
-                                .focused($focusedItem, equals: DiscoverFocusID(row: .mixedGrid(idx), index: entry.index, id: entry.id))
-                        }
+                    TVComicGrid(
+                        items: TVLayout.indexedComics(comics),
+                        columns: cols
+                    ) { entry in
+                        discoverComicCard(entry.comic)
+                            .focused($focusedItem, equals: DiscoverFocusID(row: .mixedGrid(idx), index: entry.index, id: entry.id))
                     }
-                    .padding(.horizontal, TVLayout.horizontalPadding)
-                    .tvFullWidthFocusSection(alignment: .center)
                 }
             }
 
@@ -424,13 +430,13 @@ struct DiscoverView: View {
 
     private func explorePartShelf(_ part: ExplorePart, partIndex: Int) -> some View {
         VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 16) {
-                Text(part.title)
-                    .font(.title3.weight(.bold))
+            if let target = part.viewMore, target.action != .unknown {
+                HStack(spacing: 16) {
+                    Text(part.title)
+                        .font(.title3.weight(.bold))
 
-                Spacer()
+                    Spacer()
 
-                if let target = part.viewMore, target.action != .unknown {
                     Button {
                         Task {
                             await appViewModel.handlePageJump(target)
@@ -441,9 +447,13 @@ struct DiscoverView: View {
                     .buttonStyle(TVPillButtonStyle())
                     .focused($focusedItem, equals: DiscoverFocusID(row: .partHeader(partIndex), index: 0, id: "more-\(partIndex)"))
                 }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .tvFullWidthFocusSection()
+            } else {
+                Text(part.title)
+                    .font(.title3.weight(.bold))
+                    .padding(.horizontal, TVLayout.horizontalPadding)
             }
-            .padding(.horizontal, TVLayout.horizontalPadding)
-            .tvFullWidthFocusSection()
 
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -481,22 +491,16 @@ struct DiscoverView: View {
             } else {
                 let cols = appViewModel.listColumnsPerRow
                 let indexed = TVLayout.indexedComics(comics)
-                LazyVGrid(
-                    columns: TVLayout.posterGridColumns(forColumns: cols),
-                    spacing: TVLayout.gridSpacing(forColumns: cols)
-                ) {
-                    ForEach(indexed) { entry in
-                        discoverComicCard(entry.comic)
-                            .focused($focusedItem, equals: DiscoverFocusID(row: .exploreGrid, index: entry.index, id: entry.id))
-                            .onAppear {
-                                if entry.index == indexed.count - 1, viewModel.hasMoreExplorePages {
-                                    Task { await viewModel.loadMoreExplore() }
-                                }
-                            }
-                    }
+                TVComicGrid(
+                    items: indexed,
+                    columns: cols,
+                    onReachBottom: viewModel.hasMoreExplorePages ? {
+                        Task { await viewModel.loadMoreExplore() }
+                    } : nil
+                ) { entry in
+                    discoverComicCard(entry.comic)
+                        .focused($focusedItem, equals: DiscoverFocusID(row: .exploreGrid, index: entry.index, id: entry.id))
                 }
-                .padding(.horizontal, TVLayout.horizontalPadding)
-                .tvFullWidthFocusSection(alignment: .center)
 
                 if viewModel.hasMoreExplorePages {
                     loadMoreExploreButton
@@ -509,17 +513,20 @@ struct DiscoverView: View {
         HStack {
             Spacer()
             Button {
+                guard !viewModel.isLoadingMoreExplore else { return }
                 Task { await viewModel.loadMoreExplore() }
             } label: {
                 if viewModel.isLoadingMoreExplore {
-                    ProgressView()
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在加载…")
+                    }
                 } else {
                     Text("加载更多")
                 }
             }
             .buttonStyle(TVPillButtonStyle(isSelected: true))
             .focused($focusedItem, equals: DiscoverFocusID(row: .loadMore, index: 0, id: "load-more"))
-            .disabled(viewModel.isLoadingMoreExplore)
             Spacer()
         }
         .padding(.vertical, 24)
@@ -660,7 +667,7 @@ struct DiscoverView: View {
             return DiscoverFocusID(row: .exploreGrid, index: 0, id: first.uniqueID)
 
         case .loadMore:
-            return viewModel.isLoadingMoreExplore ? nil : DiscoverFocusID(row: .loadMore, index: 0, id: "load-more")
+            return DiscoverFocusID(row: .loadMore, index: 0, id: "load-more")
         }
     }
 }

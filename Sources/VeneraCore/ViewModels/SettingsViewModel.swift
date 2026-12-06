@@ -14,8 +14,11 @@ public final class SettingsViewModel {
     private let lanServer: LANCompanionServer
     private let userDefaultsSuiteName: String?
 
-    private static let maxCacheMBDefaultsKey = "venera.tvos.maxCacheSizeMB"
+    private static let maxCacheMBDefaultsKey = ImageCachePreferences.maxCacheSizeMBKey
     private static let readingModeDefaultsKey = ReaderPreferenceKeys.readingMode
+
+    public static let allowedCacheMaxSizeMBPresets = ImageCachePreferences.allowedMaxSizeMBPresets
+    public static let allowedCacheMaxAgeDaysPresets = ImageCachePreferences.allowedMaxAgeDaysPresets
 
     public var onSourcesChanged: (@MainActor () async -> Void)?
 
@@ -38,6 +41,9 @@ public final class SettingsViewModel {
 
     public var cacheUsageBytes: Int64 = 0
     public var maxCacheSizeMB: Int
+    public var autoClearCacheEnabled: Bool
+    public var cacheMaxAgeDays: Int
+    public var lastCacheCleanupAt: Date?
     public var defaultReadingMode: ReadingMode
     public var scrollDirection: ScrollDirectionMode
     public var webtoonWidthRatio: Double
@@ -47,9 +53,17 @@ public final class SettingsViewModel {
 
     public var listColumnsPerRow: Int
     public var listDisplayFields: [ComicListDisplayField]
+    public private(set) var perSourceListDisplayFields: [String: [ComicListDisplayField]]
 
     public var formattedCacheUsage: String {
         ByteCountFormatter.string(fromByteCount: cacheUsageBytes, countStyle: .file)
+    }
+
+    public var formattedLastCacheCleanup: String? {
+        guard let lastCacheCleanupAt else { return nil }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: lastCacheCleanupAt)
     }
 
     // MARK: - LAN QR Companion State
@@ -76,7 +90,27 @@ public final class SettingsViewModel {
 
         let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         let storedMB = defaults.integer(forKey: Self.maxCacheMBDefaultsKey)
-        self.maxCacheSizeMB = storedMB > 0 ? storedMB : 512
+        self.maxCacheSizeMB = storedMB > 0
+            ? ImageCachePreferences.clampedMaxSizeMB(storedMB)
+            : ImageCachePreferences.defaultMaxCacheSizeMB
+
+        if defaults.object(forKey: ImageCachePreferences.autoClearEnabledKey) != nil {
+            self.autoClearCacheEnabled = defaults.bool(forKey: ImageCachePreferences.autoClearEnabledKey)
+        } else {
+            self.autoClearCacheEnabled = ImageCachePreferences.defaultAutoClearEnabled
+        }
+
+        let storedAgeDays = defaults.integer(forKey: ImageCachePreferences.maxAgeDaysKey)
+        self.cacheMaxAgeDays = storedAgeDays > 0
+            ? ImageCachePreferences.clampedMaxAgeDays(storedAgeDays)
+            : ImageCachePreferences.defaultMaxAgeDays
+
+        if let storedCleanupTimestamp = defaults.object(forKey: ImageCachePreferences.lastCleanupAtKey) as? Double,
+           storedCleanupTimestamp > 0 {
+            self.lastCacheCleanupAt = Date(timeIntervalSince1970: storedCleanupTimestamp)
+        } else {
+            self.lastCacheCleanupAt = nil
+        }
 
         if let rawMode = defaults.string(forKey: Self.readingModeDefaultsKey),
            let mode = ReadingMode(rawValue: rawMode) {
@@ -111,6 +145,13 @@ public final class SettingsViewModel {
             self.listDisplayFields = ComicListDisplayPreferences.sanitizedDisplayFields(decodedFields)
         } else {
             self.listDisplayFields = ComicListDisplayPreferences.defaultDisplayFields
+        }
+
+        if let perSourceData = defaults.data(forKey: ComicListDisplayPreferences.perSourceDisplayFieldsKey),
+           let decodedMap = try? JSONDecoder().decode([String: [ComicListDisplayField]].self, from: perSourceData) {
+            self.perSourceListDisplayFields = ComicListDisplayPreferences.sanitizedPerSourceDisplayFields(decodedMap)
+        } else {
+            self.perSourceListDisplayFields = [:]
         }
     }
 
@@ -351,17 +392,68 @@ public final class SettingsViewModel {
     }
 
     public func setMaxCacheSizeMB(_ mb: Int) async {
-        let clamped = max(64, mb)
+        let clamped = ImageCachePreferences.clampedMaxSizeMB(mb)
         maxCacheSizeMB = clamped
         defaults.set(clamped, forKey: Self.maxCacheMBDefaultsKey)
+        await imageCache.configureAutomaticCleanup(
+            enabled: autoClearCacheEnabled,
+            maxDiskSizeMB: clamped,
+            maxAgeDays: cacheMaxAgeDays
+        )
         await imageCache.setMaxDiskSizeMB(clamped)
         await refreshCacheUsage()
+    }
+
+    public func setAutoClearCacheEnabled(_ enabled: Bool) async {
+        autoClearCacheEnabled = enabled
+        defaults.set(enabled, forKey: ImageCachePreferences.autoClearEnabledKey)
+        await imageCache.configureAutomaticCleanup(
+            enabled: enabled,
+            maxDiskSizeMB: maxCacheSizeMB,
+            maxAgeDays: cacheMaxAgeDays
+        )
+        if enabled {
+            _ = await performAutomaticCacheCleanup(force: false)
+        }
+    }
+
+    public func setCacheMaxAgeDays(_ days: Int) async {
+        let clamped = ImageCachePreferences.clampedMaxAgeDays(days)
+        cacheMaxAgeDays = clamped
+        defaults.set(clamped, forKey: ImageCachePreferences.maxAgeDaysKey)
+        await imageCache.configureAutomaticCleanup(
+            enabled: autoClearCacheEnabled,
+            maxDiskSizeMB: maxCacheSizeMB,
+            maxAgeDays: clamped
+        )
+        await imageCache.setMaxDiskAgeDays(clamped)
+        await refreshCacheUsage()
+    }
+
+    @discardableResult
+    public func performAutomaticCacheCleanup(force: Bool = false) async -> ImageCacheCleanupReport {
+        await imageCache.configureAutomaticCleanup(
+            enabled: autoClearCacheEnabled,
+            maxDiskSizeMB: maxCacheSizeMB,
+            maxAgeDays: cacheMaxAgeDays
+        )
+        let report = await imageCache.performAutomaticCleanupIfNeeded(force: force)
+        cacheUsageBytes = report.remainingBytes
+        if force || autoClearCacheEnabled {
+            let now = Date()
+            lastCacheCleanupAt = now
+            defaults.set(now.timeIntervalSince1970, forKey: ImageCachePreferences.lastCleanupAtKey)
+        }
+        return report
     }
 
     public func clearImageCache() async {
         errorMessage = nil
         do {
             try await imageCache.clearCache()
+            let now = Date()
+            lastCacheCleanupAt = now
+            defaults.set(now.timeIntervalSince1970, forKey: ImageCachePreferences.lastCleanupAtKey)
             await refreshCacheUsage()
             statusMessage = "已清理在线图片缓存"
         } catch {
@@ -396,6 +488,23 @@ public final class SettingsViewModel {
         listDisplayFields.count < ComicListDisplayPreferences.maxSelectedFields
     }
 
+    public func listDisplayFields(for sourceKey: String?) -> [ComicListDisplayField] {
+        guard let trimmed = normalizedSourceKey(sourceKey),
+              let custom = perSourceListDisplayFields[trimmed] else {
+            return listDisplayFields
+        }
+        return custom
+    }
+
+    public func hasCustomListDisplayFields(for sourceKey: String) -> Bool {
+        guard let trimmed = normalizedSourceKey(sourceKey) else { return false }
+        return perSourceListDisplayFields[trimmed] != nil
+    }
+
+    public func canSelectMoreListDisplayFields(for sourceKey: String?) -> Bool {
+        listDisplayFields(for: sourceKey).count < ComicListDisplayPreferences.maxSelectedFields
+    }
+
     public func setListColumnsPerRow(_ columns: Int) {
         let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
         listColumnsPerRow = clamped
@@ -403,33 +512,72 @@ public final class SettingsViewModel {
     }
 
     public func setListDisplayFields(_ fields: [ComicListDisplayField]) {
+        setListDisplayFields(fields, for: nil)
+    }
+
+    public func setListDisplayFields(_ fields: [ComicListDisplayField], for sourceKey: String?) {
         let sanitized = ComicListDisplayPreferences.sanitizedDisplayFields(fields)
-        listDisplayFields = sanitized
-        if let data = try? JSONEncoder().encode(sanitized) {
-            defaults.set(data, forKey: ComicListDisplayPreferences.displayFieldsKey)
+        if let trimmed = normalizedSourceKey(sourceKey) {
+            perSourceListDisplayFields[trimmed] = sanitized
+            persistPerSourceListDisplayFields()
+        } else {
+            listDisplayFields = sanitized
+            if let data = try? JSONEncoder().encode(sanitized) {
+                defaults.set(data, forKey: ComicListDisplayPreferences.displayFieldsKey)
+            }
         }
     }
 
     @discardableResult
     public func toggleListDisplayField(_ field: ComicListDisplayField) -> Bool {
-        if let index = listDisplayFields.firstIndex(of: field) {
-            var updated = listDisplayFields
+        toggleListDisplayField(field, for: nil)
+    }
+
+    @discardableResult
+    public func toggleListDisplayField(_ field: ComicListDisplayField, for sourceKey: String?) -> Bool {
+        let current = listDisplayFields(for: sourceKey)
+        if let index = current.firstIndex(of: field) {
+            var updated = current
             updated.remove(at: index)
-            setListDisplayFields(updated)
+            setListDisplayFields(updated, for: sourceKey)
             return true
         }
-        guard listDisplayFields.count < ComicListDisplayPreferences.maxSelectedFields else {
+        guard current.count < ComicListDisplayPreferences.maxSelectedFields else {
             return false
         }
-        var updated = listDisplayFields
+        var updated = current
         updated.append(field)
-        setListDisplayFields(updated)
+        setListDisplayFields(updated, for: sourceKey)
         return true
+    }
+
+    public func resetListDisplayFields(for sourceKey: String) {
+        guard let trimmed = normalizedSourceKey(sourceKey) else { return }
+        guard perSourceListDisplayFields.removeValue(forKey: trimmed) != nil else { return }
+        persistPerSourceListDisplayFields()
+    }
+
+    public func resetAllPerSourceListDisplayFields() {
+        guard !perSourceListDisplayFields.isEmpty else { return }
+        perSourceListDisplayFields = [:]
+        persistPerSourceListDisplayFields()
     }
 
     public func resetListDisplayDefaults() {
         setListColumnsPerRow(ComicListDisplayPreferences.defaultColumnsPerRow)
         setListDisplayFields(ComicListDisplayPreferences.defaultDisplayFields)
+    }
+
+    private func normalizedSourceKey(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func persistPerSourceListDisplayFields() {
+        if let data = try? JSONEncoder().encode(perSourceListDisplayFields) {
+            defaults.set(data, forKey: ComicListDisplayPreferences.perSourceDisplayFieldsKey)
+        }
     }
 
     // MARK: - LAN QR Companion Server
