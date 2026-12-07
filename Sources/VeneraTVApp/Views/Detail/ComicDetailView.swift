@@ -21,6 +21,7 @@ struct ComicDetailView: View {
     var onSearchTag: ((String) -> Void)? = nil
 
     @Environment(ReaderPresenter.self) private var readerPresenter
+    @Environment(\.dismiss) private var dismiss
     @State private var viewModel: ComicDetailViewModel
 
     @State private var isCommentsPresented = false
@@ -54,8 +55,8 @@ struct ComicDetailView: View {
         Group {
             if viewModel.isLoading && viewModel.details == nil {
                 VStack(spacing: 22) {
-                    if let title = viewModel.initialComic?.title, !title.isEmpty {
-                        Text(title)
+                    if !viewModel.displayTitle.isEmpty {
+                        Text(viewModel.displayTitle)
                             .font(.title2.weight(.bold))
                             .lineLimit(2)
                             .multilineTextAlignment(.center)
