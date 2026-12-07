@@ -214,7 +214,7 @@ private struct TVWheelPillRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: TVWheelPillUIView, context: Context) {
-        applyState(to: viewOrSelf: uiView)
+        applyState(to: uiView)
         if isTargetFocus && !context.coordinator.wasTargetFocus && !uiView.isFocused {
             uiView.requestFocus()
         }
@@ -234,10 +234,6 @@ private struct TVWheelPillRepresentable: UIViewRepresentable {
             tint: tint,
             isEditing: isEditing
         )
-    }
-
-    private func applyState(to viewOrSelf uiView: TVWheelPillUIView) {
-        applyState(to: uiView)
     }
 }
 
@@ -278,11 +274,6 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
 
     private func setupViews() {
         translatesAutoresizingMaskIntoConstraints = false
-        #if os(tvOS)
-        if #available(tvOS 15.0, *) {
-            focusEffect = nil
-        }
-        #endif
         layer.cornerCurve = .continuous
         layer.masksToBounds = false
 
@@ -451,8 +442,11 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: - Gesture & Remote Presses
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        isEditing
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UIPanGestureRecognizer {
+            return isEditing
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
