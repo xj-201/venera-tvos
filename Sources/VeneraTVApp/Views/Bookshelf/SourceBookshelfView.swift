@@ -446,38 +446,43 @@ struct SourceBookshelfView: View {
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 16) {
+                            HStack(spacing: 0) {
                                 Color.clear
-                                    .frame(width: 0, height: 0)
+                                    .frame(width: 14, height: 1)
                                     .id("folders-leading")
 
-                                ForEach(Array(viewModel.folders.enumerated()), id: \.element.id) { fIdx, folder in
-                                    let item = BookshelfFocusID(row: .folders, index: fIdx, id: folder.id)
-                                    Button(folder.name) {
-                                        Task {
-                                            await viewModel.selectFolder(folder)
+                                HStack(spacing: 16) {
+                                    ForEach(Array(viewModel.folders.enumerated()), id: \.element.id) { fIdx, folder in
+                                        let item = BookshelfFocusID(row: .folders, index: fIdx, id: folder.id)
+                                        Button(folder.name) {
+                                            Task {
+                                                await viewModel.selectFolder(folder)
+                                            }
                                         }
-                                    }
-                                    .buttonStyle(TVPillButtonStyle(
-                                        isSelected: viewModel.selectedFolder?.id == folder.id
-                                    ))
-                                    .focused($focusedItem, equals: item)
-                                    .id(item)
-                                    .contextMenu {
-                                        Button("加载「\(folder.name)」") {
-                                            Task { await viewModel.selectFolder(folder) }
-                                        }
-                                        if viewModel.canDeleteFolder(folder) {
-                                            Button("删除收藏夹", role: .destructive) {
-                                                Task { await viewModel.deleteFolder(folder) }
+                                        .buttonStyle(TVPillButtonStyle(
+                                            isSelected: viewModel.selectedFolder?.id == folder.id
+                                        ))
+                                        .focused($focusedItem, equals: item)
+                                        .id(item)
+                                        .contextMenu {
+                                            Button("加载「\(folder.name)」") {
+                                                Task { await viewModel.selectFolder(folder) }
+                                            }
+                                            if viewModel.canDeleteFolder(folder) {
+                                                Button("删除收藏夹", role: .destructive) {
+                                                    Task { await viewModel.deleteFolder(folder) }
+                                                }
                                             }
                                         }
                                     }
                                 }
+
+                                Color.clear
+                                    .frame(width: 14, height: 1)
                             }
-                            .padding(.horizontal, 16)
                             .padding(.vertical, 12)
                         }
+                        .padding(.horizontal, -14)
                         .onChange(of: focusedItem) { _, newValue in
                             if let newValue, newValue.row == .folders, newValue.index < viewModel.folders.count {
                                 withAnimation(.easeInOut(duration: 0.2)) {

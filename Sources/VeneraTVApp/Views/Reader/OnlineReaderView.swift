@@ -662,7 +662,7 @@ struct OnlineReaderView: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .frame(minWidth: 168, alignment: .leading)
+            .frame(minWidth: 176, alignment: .leading)
     }
 
     private var bottomHUD: some View {
@@ -677,8 +677,10 @@ struct OnlineReaderView: View {
                     Task { await viewModel.previousChapter() }
                 } label: {
                     Label("上一话", systemImage: "backward.end.fill")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(TVPillButtonStyle())
+                .buttonStyle(TVPillButtonStyle(horizontalPadding: 18, minWidth: 204, minHeight: 62))
                 .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: 0, id: "prev-ch"))
                 .disabled(!viewModel.hasPreviousChapter)
 
@@ -686,16 +688,23 @@ struct OnlineReaderView: View {
                     isChapterPickerPresented = true
                 } label: {
                     Label("章节目录", systemImage: "list.bullet")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: true))
+                .buttonStyle(TVPillButtonStyle(isSelected: true, horizontalPadding: 18, minWidth: 204, minHeight: 62))
                 .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: 1, id: "chapter-picker"))
 
                 Button {
                     Task { await viewModel.nextChapter() }
                 } label: {
-                    Label("下一话", systemImage: "forward.end.fill")
+                    HStack(spacing: 8) {
+                        Text("下一话")
+                        Image(systemName: "forward.end.fill")
+                    }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(TVPillButtonStyle())
+                .buttonStyle(TVPillButtonStyle(horizontalPadding: 18, minWidth: 204, minHeight: 62))
                 .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: 2, id: "next-ch"))
                 .disabled(!viewModel.hasNextChapter)
 
@@ -704,8 +713,10 @@ struct OnlineReaderView: View {
                         isChapterCommentsPresented = true
                     } label: {
                         Label("章评", systemImage: "bubble.right")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .buttonStyle(TVPillButtonStyle())
+                    .buttonStyle(TVPillButtonStyle(horizontalPadding: 18, minWidth: 204, minHeight: 62))
                     .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: 3, id: "ch-comments"))
                 }
 
@@ -719,7 +730,7 @@ struct OnlineReaderView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .blue))
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .blue, horizontalPadding: 16, minHeight: 62))
                 .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: jogIndex, id: "jog-toggle"))
 
                 Button {
@@ -732,23 +743,30 @@ struct OnlineReaderView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isArcTimelinePreviewEnabled, tint: .blue))
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isArcTimelinePreviewEnabled, tint: .blue, horizontalPadding: 16, minHeight: 62))
                 .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: previewIndex, id: "jog-preview-toggle"))
 
                 Spacer()
             }
             .tvFullWidthFocusSection()
 
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 hudRowLabel("阅读模式：")
 
                 ForEach(Array(ReaderModeCategory.allCases.enumerated()), id: \.element) { idx, category in
-                    Button(category.displayName) {
+                    Button {
                         viewModel.selectModeCategory(category)
+                    } label: {
+                        Text(category.displayName)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(TVPillButtonStyle(
                         isSelected: viewModel.readingModeCategory == category,
-                        tint: .blue
+                        tint: .blue,
+                        horizontalPadding: 18,
+                        minWidth: 204,
+                        minHeight: 62
                     ))
                     .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .readingModeRow, index: idx, id: category.rawValue))
                 }
@@ -757,28 +775,42 @@ struct OnlineReaderView: View {
             }
             .tvFullWidthFocusSection()
 
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 hudRowLabel("滚动方向：")
 
                 if viewModel.readingModeCategory.isPaged {
                     ForEach(Array(PagedDirectionMode.allCases.enumerated()), id: \.element) { idx, direction in
-                        Button(direction.displayName) {
+                        Button {
                             viewModel.setPagedDirection(direction)
+                        } label: {
+                            Text(direction.displayName)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .buttonStyle(TVPillButtonStyle(
                             isSelected: viewModel.pagedDirection == direction,
-                            tint: .blue
+                            tint: .blue,
+                            horizontalPadding: 18,
+                            minWidth: 204,
+                            minHeight: 62
                         ))
                         .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: idx, id: "paged-\(direction.rawValue)"))
                     }
                 } else {
                     ForEach(Array(ScrollDirectionMode.allCases.enumerated()), id: \.element) { idx, direction in
-                        Button(direction.displayName) {
+                        Button {
                             viewModel.setScrollDirection(direction)
+                        } label: {
+                            Text(direction.displayName)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .buttonStyle(TVPillButtonStyle(
                             isSelected: viewModel.scrollDirection == direction,
-                            tint: .blue
+                            tint: .blue,
+                            horizontalPadding: 18,
+                            minWidth: 204,
+                            minHeight: 62
                         ))
                         .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: idx, id: "webtoon-\(direction.rawValue)"))
                     }
@@ -789,7 +821,7 @@ struct OnlineReaderView: View {
             .tvFullWidthFocusSection()
 
             if viewModel.supportsPageWidthAdjustment {
-                HStack(spacing: 16) {
+                HStack(spacing: 14) {
                     hudRowLabel("图片宽度：")
 
                     TVWheelAdjustButton(

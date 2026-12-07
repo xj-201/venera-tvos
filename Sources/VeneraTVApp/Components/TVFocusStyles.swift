@@ -366,13 +366,16 @@ struct TVPillButtonStyle: ButtonStyle {
 
     var isSelected: Bool = false
     var tint: Color = .blue
+    var horizontalPadding: CGFloat = 22
+    var minWidth: CGFloat? = nil
+    var minHeight: CGFloat = 62
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.callout.weight(isSelected ? .semibold : .medium))
             .foregroundStyle(foregroundColor)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 12)
+            .padding(.horizontal, horizontalPadding)
+            .frame(minWidth: minWidth, minHeight: minHeight)
             .background(backgroundShape)
             .overlay(
                 Capsule()
@@ -423,7 +426,8 @@ struct TVSurfaceCardButtonStyle: ButtonStyle {
 
     var isSelected: Bool = false
     var isMuted: Bool = false
-    var cornerRadius: CGFloat = 14
+    var cornerRadius: CGFloat = 16
+    var focusScale: CGFloat = 1.02
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -436,7 +440,7 @@ struct TVSurfaceCardButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: isFocused ? 0 : 1)
             )
-            .scaleEffect(configuration.isPressed ? 0.97 : (isFocused ? 1.05 : 1.0))
+            .scaleEffect(configuration.isPressed ? 0.98 : (isFocused ? focusScale : 1.0))
             .shadow(color: isFocused ? .white.opacity(0.24) : .clear, radius: 14, y: 6)
             .focusEffectDisabled()
             .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)

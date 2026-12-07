@@ -178,7 +178,7 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
                     .font(.callout.monospacedDigit().weight(.semibold))
             }
         }
-        .buttonStyle(TVPillButtonStyle(isSelected: isEditing, tint: tint))
+        .buttonStyle(TVPillButtonStyle(isSelected: isEditing, tint: tint, minWidth: 176, minHeight: 62))
         .focusEffectDisabled()
         .focused(focusBinding, equals: focusID)
         #endif
@@ -283,14 +283,20 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentStack)
 
-        titleLabel.font = .preferredFont(forTextStyle: .callout)
+        let calloutPointSize = UIFont.preferredFont(forTextStyle: .callout).pointSize
+        let fourCharContentWidth = ("单页阅读" as NSString).size(
+            withAttributes: [.font: UIFont.systemFont(ofSize: calloutPointSize, weight: .semibold)]
+        ).width
+        let fourCharPillWidth = max(176, ceil(fourCharContentWidth) + 44)
+
+        titleLabel.font = .systemFont(ofSize: calloutPointSize, weight: .medium)
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         topChevron.contentMode = .scaleAspectFit
         topChevron.setContentHuggingPriority(.required, for: .horizontal)
 
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: 28, weight: .semibold)
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: calloutPointSize, weight: .semibold)
         valueLabel.setContentHuggingPriority(.required, for: .horizontal)
         valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -303,11 +309,12 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
         contentStack.addArrangedSubview(bottomChevron)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 50),
-            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-            contentStack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            contentStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            widthAnchor.constraint(greaterThanOrEqualToConstant: fourCharPillWidth),
+            heightAnchor.constraint(equalToConstant: 62),
+            contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),
+            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
             topChevron.widthAnchor.constraint(equalToConstant: 18),
             topChevron.heightAnchor.constraint(equalToConstant: 18),
             bottomChevron.widthAnchor.constraint(equalToConstant: 18),

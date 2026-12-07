@@ -560,33 +560,34 @@ struct SourceDetailSettingsView: View {
     }
 
     private var proxyPolicySection: some View {
-        let policy = viewModel.proxyPolicy(for: source.key)
+        let isProxied = viewModel.proxyPolicy(for: source.key) == .proxied
 
         return VStack(alignment: .leading, spacing: 18) {
             Text("网络代理策略")
                 .font(.title3.weight(.bold))
 
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 16) {
-                    Text(viewModel.effectiveProxyStatusText(for: source.key))
-                        .font(.headline)
-
-                    Spacer()
-
-                    ForEach(Array(SourceProxyPolicy.allCases.enumerated()), id: \.element.id) { idx, option in
-                        Button(option.displayName) {
-                            viewModel.setProxyPolicy(option, for: source.key)
-                        }
-                        .buttonStyle(TVPillButtonStyle(isSelected: policy == option, tint: .blue))
-                        .focused($focusedItem, equals: SourceDetailFocusID(row: .proxyPolicy, index: idx, id: option.rawValue))
+            VStack(alignment: .leading, spacing: 14) {
+                Toggle(isOn: Binding(
+                    get: { isProxied },
+                    set: { enabled in
+                        viewModel.setProxyPolicy(enabled ? .proxied : .followGlobal, for: source.key)
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("单独使用代理")
+                            .font(.headline)
+                        Text(viewModel.effectiveProxyStatusText(for: source.key))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
+                .focused($focusedItem, equals: SourceDetailFocusID(row: .proxyPolicy, index: 0, id: "proxy-toggle"))
                 .tvFullWidthFocusSection()
 
                 if appViewModel.showHelperCaptions {
-                    Text(viewModel.proxyConfig.isEffectivelyActive
-                        ? "当前全局代理：\(viewModel.proxyConfig.summaryText)；未单独设置时默认跟随全局。"
-                        : "当前全局代理未启用或未填写有效服务器，可在「设置 → 漫画源」中配置全局代理。")
+                    Text(viewModel.proxyConfig.isValidEndpoint
+                        ? "开启则强制使用代理（优先级高于全局代理设置）；关闭则跟随「设置 → 代理设置」全局开关（\(viewModel.proxyConfig.summaryText)）。"
+                        : "开启后需在「设置 → 代理设置」填写有效服务器地址与端口；关闭则跟随全局。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -675,30 +676,35 @@ struct SourceDetailSettingsView: View {
         let options = Array(item.options.enumerated())
         return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
+                HStack(spacing: 0) {
                     Color.clear
-                        .frame(width: 1, height: 1)
+                        .frame(width: 14, height: 1)
                         .id("select-leading-\(rowIndex)")
 
-                    ForEach(options, id: \.element.id) { optIdx, option in
-                        let optText = source.localizedString(option.text, localeIdentifier: Locale.current.identifier)
-                        let focusVal = SourceDetailFocusID(row: .settingItem(rowIndex), index: optIdx, id: option.value)
-                        Button(optText) {
-                            let wrapped = SourceSettingValue.string(option.value)
-                            settingValues[item.key] = wrapped
-                            Task {
-                                await viewModel.updateSetting(wrapped, forKey: item.key, sourceKey: source.key)
-                                await loadAllSettingValues()
+                    HStack(spacing: 14) {
+                        ForEach(options, id: \.element.id) { optIdx, option in
+                            let optText = source.localizedString(option.text, localeIdentifier: Locale.current.identifier)
+                            let focusVal = SourceDetailFocusID(row: .settingItem(rowIndex), index: optIdx, id: option.value)
+                            Button(optText) {
+                                let wrapped = SourceSettingValue.string(option.value)
+                                settingValues[item.key] = wrapped
+                                Task {
+                                    await viewModel.updateSetting(wrapped, forKey: item.key, sourceKey: source.key)
+                                    await loadAllSettingValues()
+                                }
                             }
+                            .buttonStyle(TVPillButtonStyle(isSelected: selectedVal == option.value))
+                            .focused($focusedItem, equals: focusVal)
+                            .id(focusVal)
                         }
-                        .buttonStyle(TVPillButtonStyle(isSelected: selectedVal == option.value))
-                        .focused($focusedItem, equals: focusVal)
-                        .id(focusVal)
                     }
+
+                    Color.clear
+                        .frame(width: 14, height: 1)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .padding(.vertical, 10)
             }
+            .padding(.horizontal, -14)
             .onChange(of: focusedItem) { _, newValue in
                 if let newValue, newValue.row == .settingItem(rowIndex) {
                     withAnimation(.easeInOut(duration: 0.2)) {
@@ -797,9 +803,7 @@ struct SourceDetailSettingsView: View {
         case .qrLogin:
             return SourceDetailFocusID(row: .qrLogin, index: 0, id: "qr-login")
         case .proxyPolicy:
-            let policy = viewModel.proxyPolicy(for: source.key)
-            let pIdx = SourceProxyPolicy.allCases.firstIndex(of: policy) ?? 0
-            return SourceDetailFocusID(row: .proxyPolicy, index: pIdx, id: policy.rawValue)
+            return SourceDetailFocusID(row: .proxyPolicy, index: 0, id: "proxy-toggle")
         case .settingItem(let idx):
             guard items.indices.contains(idx) else { return nil }
             let item = items[idx]

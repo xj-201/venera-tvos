@@ -343,10 +343,11 @@ struct AggregatedSearchContentView: View {
             HStack(spacing: 14) {
                 Image(systemName: "magnifyingglass")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(isInputFocused ? .white : .secondary)
+                    .foregroundStyle(isInputFocused ? .black : .secondary)
 
                 TextField(searchInputPrompt, text: $viewModel.keyword)
                     .textFieldStyle(.plain)
+                    .foregroundStyle(isInputFocused ? .black : .primary)
                     .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 0, id: "input"))
                     .autocorrectionDisabled(true)
                     .submitLabel(.search)
@@ -354,20 +355,24 @@ struct AggregatedSearchContentView: View {
                         submitSearch()
                     }
             }
-            .padding(.horizontal, 26)
+            .padding(.horizontal, 28)
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity)
             .background(
                 Capsule()
-                    .fill(.white.opacity(isInputFocused ? 0.16 : 0.09))
+                    .fill(isInputFocused ? Color.white : Color.white.opacity(0.09))
             )
+            .clipShape(Capsule())
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        isInputFocused ? Color.white.opacity(0.72) : Color.white.opacity(0.18),
-                        lineWidth: isInputFocused ? 2.5 : 1
+                        isInputFocused ? Color.clear : Color.white.opacity(0.18),
+                        lineWidth: 1
                     )
             )
+            .scaleEffect(isInputFocused ? 1.025 : 1.0)
+            .shadow(color: isInputFocused ? .white.opacity(0.22) : .clear, radius: 12, y: 6)
+            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isInputFocused)
 
             if viewModel.isSearching {
                 Button("取消") {
@@ -497,30 +502,34 @@ struct AggregatedSearchContentView: View {
 
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 14) {
+                    HStack(spacing: 0) {
                         Color.clear
-                            .frame(width: 0, height: 0)
+                            .frame(width: TVLayout.horizontalPadding, height: 1)
                             .id("history-leading")
 
-                        ForEach(Array(viewModel.searchHistory.enumerated()), id: \.element) { idx, term in
-                            let item = SearchContentFocusID(row: .historyChips, index: idx, id: term)
-                            Button(term) {
-                                submitSearch(overrideKeyword: term)
-                            }
-                            .buttonStyle(TVPillButtonStyle())
-                            .focused($focusedItem, equals: item)
-                            .id(item)
-                            .contextMenu {
-                                Button("搜索「\(term)」") {
+                        HStack(spacing: 14) {
+                            ForEach(Array(viewModel.searchHistory.enumerated()), id: \.element) { idx, term in
+                                let item = SearchContentFocusID(row: .historyChips, index: idx, id: term)
+                                Button(term) {
                                     submitSearch(overrideKeyword: term)
                                 }
-                                Button("删除此记录", role: .destructive) {
-                                    viewModel.removeSearchHistory(term)
+                                .buttonStyle(TVPillButtonStyle())
+                                .focused($focusedItem, equals: item)
+                                .id(item)
+                                .contextMenu {
+                                    Button("搜索「\(term)」") {
+                                        submitSearch(overrideKeyword: term)
+                                    }
+                                    Button("删除此记录", role: .destructive) {
+                                        viewModel.removeSearchHistory(term)
+                                    }
                                 }
                             }
                         }
+
+                        Color.clear
+                            .frame(width: TVLayout.horizontalPadding, height: 1)
                     }
-                    .padding(.horizontal, TVLayout.horizontalPadding)
                     .padding(.vertical, 12)
                 }
                 .onChange(of: focusedItem) { _, newValue in
@@ -624,33 +633,37 @@ struct AggregatedSearchContentView: View {
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: TVLayout.gridSpacing(forColumns: appViewModel.listColumnsPerRow)) {
+                            HStack(spacing: 0) {
                                 Color.clear
-                                    .frame(width: 0, height: 0)
+                                    .frame(width: TVLayout.horizontalPadding, height: 1)
                                     .id("group-\(groupIndex)-leading")
 
-                                ForEach(TVLayout.indexedComics(visibleComics)) { entry in
-                                    let cardItem = SearchContentFocusID(row: .groupShelf(groupIndex), index: entry.index, id: entry.id)
-                                    ComicCardView(
-                                        comic: entry.comic,
-                                        imageCache: appViewModel.imageCache,
-                                        showFavoriteBadge: true,
-                                        onSelect: {
-                                            onSelectComic(entry.comic)
+                                LazyHStack(alignment: .top, spacing: TVLayout.gridSpacing(forColumns: appViewModel.listColumnsPerRow)) {
+                                    ForEach(TVLayout.indexedComics(visibleComics)) { entry in
+                                        let cardItem = SearchContentFocusID(row: .groupShelf(groupIndex), index: entry.index, id: entry.id)
+                                        ComicCardView(
+                                            comic: entry.comic,
+                                            imageCache: appViewModel.imageCache,
+                                            showFavoriteBadge: true,
+                                            onSelect: {
+                                                onSelectComic(entry.comic)
+                                            }
+                                        ) {
+                                            Button("查看详情") {
+                                                onSelectComic(entry.comic)
+                                            }
+                                            Button("在「\(group.sourceName)」中查看更多") {
+                                                onOpenDrilldown(group.sourceKey)
+                                            }
                                         }
-                                    ) {
-                                        Button("查看详情") {
-                                            onSelectComic(entry.comic)
-                                        }
-                                        Button("在「\(group.sourceName)」中查看更多") {
-                                            onOpenDrilldown(group.sourceKey)
-                                        }
+                                        .focused($focusedItem, equals: cardItem)
+                                        .id(cardItem)
                                     }
-                                    .focused($focusedItem, equals: cardItem)
-                                    .id(cardItem)
                                 }
+
+                                Color.clear
+                                    .frame(width: TVLayout.horizontalPadding, height: 1)
                             }
-                            .padding(.horizontal, TVLayout.horizontalPadding)
                             .padding(.vertical, 22)
                         }
                         .onChange(of: focusedItem) { _, newValue in

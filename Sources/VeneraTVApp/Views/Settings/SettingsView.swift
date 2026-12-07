@@ -12,6 +12,7 @@ private enum SettingsSidebarCategory: String, CaseIterable, Identifiable, Hashab
     case listAppearance
     case reading
     case cache
+    case proxy
     case helperCaptions
     case about
 
@@ -23,6 +24,7 @@ private enum SettingsSidebarCategory: String, CaseIterable, Identifiable, Hashab
         case .listAppearance: return "列表外观"
         case .reading: return "阅读设置"
         case .cache: return "缓存管理"
+        case .proxy: return "代理设置"
         case .helperCaptions: return "说明显示"
         case .about: return "关于"
         }
@@ -34,6 +36,7 @@ private enum SettingsSidebarCategory: String, CaseIterable, Identifiable, Hashab
         case .listAppearance: return "rectangle.grid.2x2.fill"
         case .reading: return "book.pages.fill"
         case .cache: return "internaldrive.fill"
+        case .proxy: return "network"
         case .helperCaptions: return "text.bubble.fill"
         case .about: return "info.circle.fill"
         }
@@ -84,6 +87,8 @@ struct SettingsView: View {
     private typealias SettingsFocusID = TVRowFocusItem<SettingsFocusRow>
     @FocusState private var focusedSidebarCategory: SettingsSidebarCategory?
     @FocusState private var focusedItem: SettingsFocusID?
+    @State private var wasFocusedInDetailPane = false
+    @State private var suppressSidebarCategoryUpdate = false
 
     private var enabledSources: [ComicSourceDescriptor] {
         viewModel.sources.filter(\.isEnabled)
@@ -135,8 +140,35 @@ struct SettingsView: View {
                 syncProxyDraftFromViewModel()
                 await viewModel.refreshCacheUsage()
             }
-            .onChange(of: focusedSidebarCategory) { _, newCategory in
-                if let newCategory, selectedCategory != newCategory {
+            .onChange(of: focusedItem) { _, newItem in
+                if newItem != nil {
+                    wasFocusedInDetailPane = true
+                } else if wasFocusedInDetailPane {
+                    Task { @MainActor in
+                        await Task.yield()
+                        if focusedItem == nil && focusedSidebarCategory == nil {
+                            wasFocusedInDetailPane = false
+                        }
+                    }
+                }
+            }
+            .onChange(of: focusedSidebarCategory) { oldCategory, newCategory in
+                guard let newCategory else { return }
+                if suppressSidebarCategoryUpdate {
+                    suppressSidebarCategoryUpdate = false
+                    return
+                }
+                if oldCategory == nil && wasFocusedInDetailPane && newCategory != selectedCategory {
+                    wasFocusedInDetailPane = false
+                    suppressSidebarCategoryUpdate = true
+                    let targetCategory = selectedCategory
+                    Task { @MainActor in
+                        focusedSidebarCategory = targetCategory
+                    }
+                    return
+                }
+                wasFocusedInDetailPane = false
+                if selectedCategory != newCategory {
                     selectedCategory = newCategory
                 }
             }
@@ -173,14 +205,15 @@ struct SettingsView: View {
                         HStack(spacing: 16) {
                             Image(systemName: category.systemImage)
                                 .font(.title3.weight(.semibold))
-                                .frame(width: 30)
+                                .frame(width: 32, height: 32)
                             Text(category.title)
                                 .font(.headline.weight(isSelected ? .bold : .medium))
+                                .lineLimit(1)
                             Spacer()
                         }
                         .padding(.horizontal, 20)
-                        .padding(.vertical, 16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 68, alignment: .leading)
                     }
                     .buttonStyle(TVSidebarCategoryButtonStyle(isSelected: isSelected))
                     .focusEffectDisabled()
@@ -219,14 +252,16 @@ struct SettingsView: View {
                         readingDefaultsSection
                     case .cache:
                         cacheManagementSection
+                    case .proxy:
+                        proxySettingsSection
                     case .helperCaptions:
                         helperCaptionsSection
                     case .about:
                         aboutSection
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 14)
                 .padding(.bottom, 48)
             }
             .onChange(of: selectedCategory) { _, _ in
@@ -262,15 +297,7 @@ struct SettingsView: View {
     private func orderedRows(for category: SettingsSidebarCategory) -> [SettingsFocusRow] {
         switch category {
         case .sources:
-            var rows: [SettingsFocusRow] = [
-                .sourcesAndCompanion,
-                .proxyToggle,
-                .proxyType,
-                .proxyEndpoint,
-                .proxyAuth
-            ]
-            rows.append(contentsOf: enabledSources.indices.map { .sourceProxyPolicy($0) })
-            return rows
+            return [.sourcesAndCompanion]
         case .listAppearance:
             var rows: [SettingsFocusRow] = [.listColumns, .listSourceSelector]
             if selectedDisplaySourceKey == nil || viewModel.hasCustomListDisplayFields(for: selectedDisplaySourceKey ?? "") {
@@ -290,6 +317,15 @@ struct SettingsView: View {
                 return [.cacheActions, .cacheAutoToggle, .cachePresets, .cacheRetentionPresets]
             }
             return [.cacheActions, .cacheAutoToggle, .cachePresets]
+        case .proxy:
+            var rows: [SettingsFocusRow] = [
+                .proxyToggle,
+                .proxyType,
+                .proxyEndpoint,
+                .proxyAuth
+            ]
+            rows.append(contentsOf: enabledSources.indices.map { .sourceProxyPolicy($0) })
+            return rows
         case .helperCaptions:
             return [.helperCaptionsToggle]
         case .about:
@@ -300,52 +336,56 @@ struct SettingsView: View {
     // MARK: - Category 1: 漫画源
 
     private var sourcesAndCompanionSection: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 18) {
-                Button {
-                    navPath.append(.sourceManagement)
-                } label: {
-                    HStack(spacing: 16) {
-                        Image(systemName: "puzzlepiece.extension.fill")
-                            .font(.title2)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("漫画源管理")
-                                .font(.headline)
-                            Text("已安装 \(viewModel.sources.count) 个源 · 已启用 \(enabledSources.count) 个")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
+        VStack(alignment: .leading, spacing: 18) {
+            Button {
+                navPath.append(.sourceManagement)
+            } label: {
+                HStack(spacing: 16) {
+                    Image(systemName: "puzzlepiece.extension.fill")
+                        .font(.title2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("漫画源管理")
+                            .font(.headline)
+                        Text("已安装 \(viewModel.sources.count) 个源 · 已启用 \(enabledSources.count) 个")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(24)
+                    Spacer()
+                    Image(systemName: "chevron.right")
                 }
-                .buttonStyle(TVSurfaceCardButtonStyle())
-                .focused($focusedItem, equals: SettingsFocusID(row: .sourcesAndCompanion, index: 0, id: "sources"))
-
-                Button {
-                    Task { await appViewModel.presentLANCompanion() }
-                } label: {
-                    HStack(spacing: 16) {
-                        Image(systemName: "qrcode.viewfinder")
-                            .font(.title2)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("局域网扫码助手")
-                                .font(.headline)
-                            Text("手机扫码导入 Cookie/Session 或上传 .js 漫画源")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                    }
-                    .padding(24)
-                }
-                .buttonStyle(TVSurfaceCardButtonStyle())
-                .focused($focusedItem, equals: SettingsFocusID(row: .sourcesAndCompanion, index: 1, id: "lan"))
+                .padding(24)
             }
-            .tvFullWidthFocusSection()
+            .buttonStyle(TVSurfaceCardButtonStyle(cornerRadius: 16, focusScale: 1.02))
+            .focused($focusedItem, equals: SettingsFocusID(row: .sourcesAndCompanion, index: 0, id: "sources"))
 
+            Button {
+                Task { await appViewModel.presentLANCompanion() }
+            } label: {
+                HStack(spacing: 16) {
+                    Image(systemName: "qrcode.viewfinder")
+                        .font(.title2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("局域网扫码助手")
+                            .font(.headline)
+                        Text("手机扫码导入 Cookie/Session 或上传 .js 漫画源")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }
+                .padding(24)
+            }
+            .buttonStyle(TVSurfaceCardButtonStyle(cornerRadius: 16, focusScale: 1.02))
+            .focused($focusedItem, equals: SettingsFocusID(row: .sourcesAndCompanion, index: 1, id: "lan"))
+        }
+        .tvFullWidthFocusSection()
+    }
+
+    // MARK: - Category 5: 代理设置
+
+    private var proxySettingsSection: some View {
+        VStack(alignment: .leading, spacing: 22) {
             globalProxySection
 
             if !enabledSources.isEmpty {
@@ -444,12 +484,17 @@ struct SettingsView: View {
 
     private var enabledSourcesProxySection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("已启用漫画源代理策略")
+            Text("已启用漫画源代理（开启则强制使用代理，关闭则跟随全局）")
                 .font(.headline)
 
             ForEach(Array(enabledSources.enumerated()), id: \.element.key) { idx, source in
-                let policy = viewModel.proxyPolicy(for: source.key)
-                HStack(spacing: 16) {
+                let isProxied = viewModel.proxyPolicy(for: source.key) == .proxied
+                Toggle(isOn: Binding(
+                    get: { isProxied },
+                    set: { enabled in
+                        viewModel.setProxyPolicy(enabled ? .proxied : .followGlobal, for: source.key)
+                    }
+                )) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(source.name)
                             .font(.callout.weight(.semibold))
@@ -458,22 +503,13 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-
-                    Spacer()
-
-                    ForEach(Array(SourceProxyPolicy.allCases.enumerated()), id: \.element.id) { pIdx, option in
-                        Button(option.displayName) {
-                            viewModel.setProxyPolicy(option, for: source.key)
-                        }
-                        .buttonStyle(TVPillButtonStyle(isSelected: policy == option, tint: .blue))
-                        .focused($focusedItem, equals: SettingsFocusID(
-                            row: .sourceProxyPolicy(idx),
-                            index: pIdx,
-                            id: "\(source.key)-\(option.rawValue)"
-                        ))
-                    }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 4)
+                .focused($focusedItem, equals: SettingsFocusID(
+                    row: .sourceProxyPolicy(idx),
+                    index: 0,
+                    id: "\(source.key)-proxy-toggle"
+                ))
                 .tvFullWidthFocusSection()
             }
         }
@@ -575,43 +611,48 @@ struct SettingsView: View {
         return VStack(alignment: .leading, spacing: 10) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 0) {
                         Color.clear
-                            .frame(width: 1, height: 1)
+                            .frame(width: 14, height: 1)
                             .id("list-sources-leading")
 
-                        let globalItem = SettingsFocusID(row: .listSourceSelector, index: 0, id: "__global__")
-                        Button("全局") {
-                            selectedDisplaySourceKey = nil
-                        }
-                        .buttonStyle(TVPillButtonStyle(isSelected: selectedDisplaySourceKey == nil, tint: .blue))
-                        .focused($focusedItem, equals: globalItem)
-                        .id(globalItem)
+                        HStack(spacing: 12) {
+                            let globalItem = SettingsFocusID(row: .listSourceSelector, index: 0, id: "__global__")
+                            Button("全局") {
+                                selectedDisplaySourceKey = nil
+                            }
+                            .buttonStyle(TVPillButtonStyle(isSelected: selectedDisplaySourceKey == nil, tint: .blue))
+                            .focused($focusedItem, equals: globalItem)
+                            .id(globalItem)
 
-                        ForEach(Array(sources.enumerated()), id: \.element.key) { idx, source in
-                            let isCustomized = viewModel.hasCustomListDisplayFields(for: source.key)
-                            let isSelected = selectedDisplaySourceKey == source.key
-                            let item = SettingsFocusID(row: .listSourceSelector, index: idx + 1, id: "src-\(source.key)")
+                            ForEach(Array(sources.enumerated()), id: \.element.key) { idx, source in
+                                let isCustomized = viewModel.hasCustomListDisplayFields(for: source.key)
+                                let isSelected = selectedDisplaySourceKey == source.key
+                                let item = SettingsFocusID(row: .listSourceSelector, index: idx + 1, id: "src-\(source.key)")
 
-                            Button {
-                                selectedDisplaySourceKey = source.key
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(source.name)
-                                    if isCustomized {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.caption.weight(.bold))
+                                Button {
+                                    selectedDisplaySourceKey = source.key
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(source.name)
+                                        if isCustomized {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.caption.weight(.bold))
+                                        }
                                     }
                                 }
+                                .buttonStyle(TVPillButtonStyle(isSelected: isSelected, tint: .blue))
+                                .focused($focusedItem, equals: item)
+                                .id(item)
                             }
-                            .buttonStyle(TVPillButtonStyle(isSelected: isSelected, tint: .blue))
-                            .focused($focusedItem, equals: item)
-                            .id(item)
                         }
+
+                        Color.clear
+                            .frame(width: 14, height: 1)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 12)
                 }
+                .padding(.horizontal, -14)
                 .onChange(of: focusedItem) { _, newValue in
                     guard let newValue, newValue.row == .listSourceSelector else { return }
                     if newValue.index == 0 {
@@ -841,26 +882,28 @@ struct SettingsView: View {
             }
 
             if viewModel.defaultReadingMode.supportsPageWidthAdjustment {
-                HStack(spacing: 18) {
-                    Text("图片宽度：")
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("图片宽度")
                         .font(.headline)
                         .foregroundStyle(.secondary)
 
-                    TVWheelAdjustButton(
-                        title: nil,
-                        valueText: "\(currentPercent)%",
-                        canDecrement: viewModel.webtoonWidthRatio > 0.301,
-                        canIncrement: viewModel.webtoonWidthRatio < 0.999,
-                        tint: .blue,
-                        focusBinding: $focusedItem,
-                        focusID: SettingsFocusID(row: .webtoonStep, index: 0, id: "webtoon-width-wheel")
-                    ) { delta in
-                        viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio + Double(delta) * 0.05)
-                    }
+                    HStack(spacing: 16) {
+                        TVWheelAdjustButton(
+                            title: nil,
+                            valueText: "\(currentPercent)%",
+                            canDecrement: viewModel.webtoonWidthRatio > 0.301,
+                            canIncrement: viewModel.webtoonWidthRatio < 0.999,
+                            tint: .blue,
+                            focusBinding: $focusedItem,
+                            focusID: SettingsFocusID(row: .webtoonStep, index: 0, id: "webtoon-width-wheel")
+                        ) { delta in
+                            viewModel.setWebtoonWidthRatio(viewModel.webtoonWidthRatio + Double(delta) * 0.05)
+                        }
 
-                    Spacer()
+                        Spacer()
+                    }
+                    .tvFullWidthFocusSection()
                 }
-                .tvFullWidthFocusSection()
             }
 
             VStack(alignment: .leading, spacing: 14) {
@@ -934,13 +977,13 @@ struct SettingsView: View {
             }
             .tvFullWidthFocusSection()
 
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Text("自动清理缓存：")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 168, alignment: .leading)
+                    .frame(minWidth: 228, alignment: .leading)
 
                 Button {
                     Task {
@@ -959,19 +1002,27 @@ struct SettingsView: View {
             }
             .tvFullWidthFocusSection()
 
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Text("自动清理上限：")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 168, alignment: .leading)
+                    .frame(minWidth: 228, alignment: .leading)
 
                 ForEach(Array(sizePresets.enumerated()), id: \.element) { idx, mb in
-                    Button("\(mb) MB") {
+                    Button {
                         Task { await viewModel.setMaxCacheSizeMB(mb) }
+                    } label: {
+                        Text("\(mb) MB")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .buttonStyle(TVPillButtonStyle(isSelected: viewModel.maxCacheSizeMB == mb, tint: .blue))
+                    .buttonStyle(TVPillButtonStyle(
+                        isSelected: viewModel.maxCacheSizeMB == mb,
+                        tint: .blue,
+                        horizontalPadding: 18
+                    ))
                     .focused($focusedItem, equals: SettingsFocusID(row: .cachePresets, index: idx, id: "\(mb)"))
                 }
 
@@ -980,17 +1031,21 @@ struct SettingsView: View {
             .tvFullWidthFocusSection()
 
             if viewModel.autoClearCacheEnabled {
-                HStack(spacing: 16) {
+                HStack(spacing: 12) {
                     Text("自动清理间隔：")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .frame(minWidth: 168, alignment: .leading)
+                        .frame(minWidth: 228, alignment: .leading)
 
                     ForEach(Array(agePresets.enumerated()), id: \.element) { idx, days in
-                        Button("\(days) 天") {
+                        Button {
                             Task { await viewModel.setCacheMaxAgeDays(days) }
+                        } label: {
+                            Text("\(days) 天")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .buttonStyle(TVPillButtonStyle(isSelected: viewModel.cacheMaxAgeDays == days, tint: .blue))
                         .focused($focusedItem, equals: SettingsFocusID(row: .cacheRetentionPresets, index: idx, id: "\(days)"))
@@ -1085,12 +1140,10 @@ struct SettingsView: View {
         case .sourceProxyPolicy(let idx):
             guard enabledSources.indices.contains(idx) else { return nil }
             let source = enabledSources[idx]
-            let policy = viewModel.proxyPolicy(for: source.key)
-            let pIdx = SourceProxyPolicy.allCases.firstIndex(of: policy) ?? 0
             return SettingsFocusID(
                 row: .sourceProxyPolicy(idx),
-                index: pIdx,
-                id: "\(source.key)-\(policy.rawValue)"
+                index: 0,
+                id: "\(source.key)-proxy-toggle"
             )
         case .listColumns:
             return SettingsFocusID(row: .listColumns, index: 0, id: "columns-wheel")

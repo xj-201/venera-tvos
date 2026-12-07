@@ -166,11 +166,6 @@ struct RootTabView: View {
         .focusSection()
         .focusScope(tabBarFocusScope)
         .defaultFocus($focusedTab, appViewModel.selectedTab)
-        .onChange(of: focusedTab) { _, newTab in
-            if let newTab, appViewModel.selectedTab != newTab {
-                appViewModel.selectedTab = newTab
-            }
-        }
     }
 
     @ViewBuilder
@@ -206,21 +201,24 @@ private struct TVTabBarItemButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.callout.weight(isSelected ? .semibold : .medium))
-            .foregroundStyle(isFocused ? Color.black : (isSelected ? Color.white : Color.white.opacity(0.8)))
+            .foregroundStyle(isFocused ? Color.black : (isSelected ? Color.white : Color.white.opacity(0.76)))
             .padding(.horizontal, 24)
             .padding(.vertical, 10)
             .background {
                 if isFocused {
                     Capsule().fill(Color.white)
                 } else if isSelected {
-                    Capsule().fill(Color.blue.opacity(0.85))
+                    Capsule().fill(Color.white.opacity(0.22))
                 } else {
                     Capsule().fill(Color.clear)
                 }
             }
             .overlay(
                 Capsule()
-                    .strokeBorder(isFocused && isSelected ? Color.blue : Color.clear, lineWidth: 3)
+                    .strokeBorder(
+                        isFocused ? Color.clear : (isSelected ? Color.white.opacity(0.32) : Color.clear),
+                        lineWidth: 1
+                    )
             )
             .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
             .shadow(color: isFocused ? .white.opacity(0.22) : .clear, radius: 10, y: 4)

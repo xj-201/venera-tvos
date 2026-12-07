@@ -241,43 +241,47 @@ struct DiscoverView: View {
     private var sourcesChipsRow: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 18) {
+                HStack(spacing: 0) {
                     Color.clear
-                        .frame(width: 0, height: 0)
+                        .frame(width: TVLayout.horizontalPadding, height: 1)
                         .id("sources-leading")
 
-                    let subsetKeys = viewModel.availableSources.map(\.key)
-                    ForEach(Array(viewModel.availableSources.enumerated()), id: \.element.key) { index, source in
-                        let item = DiscoverFocusID(row: .sources, index: index, id: source.key)
-                        Button(source.name) {
-                            Task {
-                                await viewModel.selectSource(source.key)
-                            }
-                        }
-                        .buttonStyle(TVPillButtonStyle(isSelected: viewModel.selectedSourceKey == source.key))
-                        .focused($focusedItem, equals: item)
-                        .id(item)
-                        .contextMenu {
-                            if index > 0 {
-                                Button("置顶") {
-                                    Task { await appViewModel.moveSourceToFirst(key: source.key) }
-                                }
-                                Button("前移一位") {
-                                    Task { await appViewModel.moveSource(key: source.key, step: -1, withinSubsetKeys: subsetKeys) }
+                    HStack(spacing: 18) {
+                        let subsetKeys = viewModel.availableSources.map(\.key)
+                        ForEach(Array(viewModel.availableSources.enumerated()), id: \.element.key) { index, source in
+                            let item = DiscoverFocusID(row: .sources, index: index, id: source.key)
+                            Button(source.name) {
+                                Task {
+                                    await viewModel.selectSource(source.key)
                                 }
                             }
-                            if index < viewModel.availableSources.count - 1 {
-                                Button("后移一位") {
-                                    Task { await appViewModel.moveSource(key: source.key, step: 1, withinSubsetKeys: subsetKeys) }
+                            .buttonStyle(TVPillButtonStyle(isSelected: viewModel.selectedSourceKey == source.key))
+                            .focused($focusedItem, equals: item)
+                            .id(item)
+                            .contextMenu {
+                                if index > 0 {
+                                    Button("置顶") {
+                                        Task { await appViewModel.moveSourceToFirst(key: source.key) }
+                                    }
+                                    Button("前移一位") {
+                                        Task { await appViewModel.moveSource(key: source.key, step: -1, withinSubsetKeys: subsetKeys) }
+                                    }
                                 }
-                            }
-                            Button("打开源排序管理") {
-                                isSourceOrderPresented = true
+                                if index < viewModel.availableSources.count - 1 {
+                                    Button("后移一位") {
+                                        Task { await appViewModel.moveSource(key: source.key, step: 1, withinSubsetKeys: subsetKeys) }
+                                    }
+                                }
+                                Button("打开源排序管理") {
+                                    isSourceOrderPresented = true
+                                }
                             }
                         }
                     }
+
+                    Color.clear
+                        .frame(width: TVLayout.horizontalPadding, height: 1)
                 }
-                .padding(.horizontal, TVLayout.horizontalPadding)
                 .padding(.vertical, 12)
             }
             .onChange(of: focusedItem) { _, newValue in
@@ -298,31 +302,35 @@ struct DiscoverView: View {
     private var exploreSubpageBar: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 16) {
+                HStack(spacing: 0) {
                     Color.clear
-                        .frame(width: 0, height: 0)
+                        .frame(width: TVLayout.horizontalPadding, height: 1)
                         .id("explore-subpages-leading")
 
-                    ForEach(Array(viewModel.explorePages.enumerated()), id: \.element.id) { index, page in
-                        let localizedTitle = viewModel.selectedSource?.localizedString(
-                            page.title,
-                            localeIdentifier: Locale.current.identifier
-                        ) ?? page.title
-                        let item = DiscoverFocusID(row: .exploreSubpages, index: index, id: "\(index)")
+                    HStack(spacing: 16) {
+                        ForEach(Array(viewModel.explorePages.enumerated()), id: \.element.id) { index, page in
+                            let localizedTitle = viewModel.selectedSource?.localizedString(
+                                page.title,
+                                localeIdentifier: Locale.current.identifier
+                            ) ?? page.title
+                            let item = DiscoverFocusID(row: .exploreSubpages, index: index, id: "\(index)")
 
-                        Button(localizedTitle) {
-                            Task {
-                                await viewModel.selectExplorePage(index: index)
+                            Button(localizedTitle) {
+                                Task {
+                                    await viewModel.selectExplorePage(index: index)
+                                }
                             }
+                            .buttonStyle(TVPillButtonStyle(
+                                isSelected: viewModel.selectedExploreIndex == index
+                            ))
+                            .focused($focusedItem, equals: item)
+                            .id(item)
                         }
-                        .buttonStyle(TVPillButtonStyle(
-                            isSelected: viewModel.selectedExploreIndex == index
-                        ))
-                        .focused($focusedItem, equals: item)
-                        .id(item)
                     }
+
+                    Color.clear
+                        .frame(width: TVLayout.horizontalPadding, height: 1)
                 }
-                .padding(.horizontal, TVLayout.horizontalPadding)
                 .padding(.vertical, 12)
             }
             .onChange(of: focusedItem) { _, newValue in
@@ -475,19 +483,23 @@ struct DiscoverView: View {
 
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: TVLayout.gridSpacing(forColumns: appViewModel.listColumnsPerRow)) {
+                    HStack(spacing: 0) {
                         Color.clear
-                            .frame(width: 0, height: 0)
+                            .frame(width: TVLayout.horizontalPadding, height: 1)
                             .id("shelf-\(partIndex)-leading")
 
-                        ForEach(TVLayout.indexedComics(part.comics)) { entry in
-                            let cardItem = DiscoverFocusID(row: .partShelf(partIndex), index: entry.index, id: entry.id)
-                            discoverComicCard(entry.comic)
-                                .focused($focusedItem, equals: cardItem)
-                                .id(cardItem)
+                        LazyHStack(alignment: .top, spacing: TVLayout.gridSpacing(forColumns: appViewModel.listColumnsPerRow)) {
+                            ForEach(TVLayout.indexedComics(part.comics)) { entry in
+                                let cardItem = DiscoverFocusID(row: .partShelf(partIndex), index: entry.index, id: entry.id)
+                                discoverComicCard(entry.comic)
+                                    .focused($focusedItem, equals: cardItem)
+                                    .id(cardItem)
+                            }
                         }
+
+                        Color.clear
+                            .frame(width: TVLayout.horizontalPadding, height: 1)
                     }
-                    .padding(.horizontal, TVLayout.horizontalPadding)
                     .padding(.vertical, 22)
                 }
                 .onChange(of: focusedItem) { _, newValue in

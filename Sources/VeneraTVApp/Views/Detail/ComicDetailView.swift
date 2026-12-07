@@ -53,8 +53,23 @@ struct ComicDetailView: View {
     var body: some View {
         Group {
             if viewModel.isLoading && viewModel.details == nil {
-                ProgressView("正在加载漫画详情…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 22) {
+                    if let title = viewModel.initialComic?.title, !title.isEmpty {
+                        Text(title)
+                            .font(.title2.weight(.bold))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                    }
+                    ProgressView("正在加载漫画详情…")
+                    Button("返回上一页") {
+                        dismiss()
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+                    .opacity(0.75)
+                }
+                .padding(48)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .focusSection()
             } else if let error = viewModel.errorMessage, viewModel.details == nil {
                 TVErrorRetryView(message: error) {
                     Task { await viewModel.load() }
