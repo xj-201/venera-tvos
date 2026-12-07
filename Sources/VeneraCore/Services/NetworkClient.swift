@@ -444,7 +444,7 @@ private final class RedirectCookieDelegate: NSObject, URLSessionTaskDelegate, @u
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        if challenge.protectionSpace.isProxy,
+        if challenge.protectionSpace.isProxy(),
            challenge.previousFailureCount == 0,
            let creds = currentProxyCredentials() {
             completionHandler(
