@@ -1,14 +1,13 @@
 import SwiftUI
 import VeneraCore
 
-private struct TVReturnToTabBarActionKey: EnvironmentKey {
-    static let defaultValue: (() -> Void)? = nil
-}
+@MainActor
+@Observable
+final class TVTabBarNavigator {
+    @ObservationIgnored var onReturnToTabBar: (() -> Void)?
 
-extension EnvironmentValues {
-    var tvReturnToTabBar: (() -> Void)? {
-        get { self[TVReturnToTabBarActionKey.self] }
-        set { self[TVReturnToTabBarActionKey.self] = newValue }
+    func returnToTabBar() {
+        onReturnToTabBar?()
     }
 }
 
@@ -19,6 +18,7 @@ extension EnvironmentValues {
 struct RootTabView: View {
     @Bindable var appViewModel: AppViewModel
     @State private var readerPresenter = ReaderPresenter()
+    @State private var tabBarNavigator = TVTabBarNavigator()
     @Namespace private var tabBarFocusScope
     @FocusState private var focusedTab: AppTab?
     @State private var suppressNextTabFocusSwitch = false
@@ -85,7 +85,10 @@ struct RootTabView: View {
             .environment(appViewModel.settingsViewModel)
             .environment(appViewModel.favoriteStatusStore)
             .environment(appViewModel.metadataEnricher)
-            .environment(\.tvReturnToTabBar, returnFocusToTabBar)
+            .environment(tabBarNavigator)
+            .onAppear {
+                tabBarNavigator.onReturnToTabBar = returnFocusToTabBar
+            }
 
             if let toast = appViewModel.toastMessage {
                 ToastBannerView(message: toast)

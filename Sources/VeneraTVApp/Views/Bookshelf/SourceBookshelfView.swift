@@ -23,7 +23,7 @@ struct SourceBookshelfView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: BookshelfViewModel
 
-    @Environment(\.tvReturnToTabBar) private var returnToTabBar
+    @Environment(TVTabBarNavigator.self) private var tabBarNavigator: TVTabBarNavigator?
     @State private var detailNavPath: [BookshelfDetailRoute] = []
     @State private var isAddFolderSheetPresented = false
     @State private var newFolderName = ""
@@ -49,7 +49,7 @@ struct SourceBookshelfView: View {
                     }
                     .toolbar(.hidden, for: .navigationBar)
                     .onExitCommand {
-                        returnToTabBar?()
+                        tabBarNavigator?.returnToTabBar()
                     }
                 }
             } else {
@@ -61,7 +61,7 @@ struct SourceBookshelfView: View {
                                       !isSourceSidebarPresented,
                                       !isSourceOrderPresented,
                                       !isAddFolderSheetPresented else { return }
-                                returnToTabBar?()
+                                tabBarNavigator?.returnToTabBar()
                             }
                             .navigationDestination(for: BookshelfDetailRoute.self) { route in
                                 switch route {
