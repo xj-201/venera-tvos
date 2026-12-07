@@ -210,6 +210,7 @@ final class Wave7ProxyCacheAndReaderModeTests: XCTestCase {
         let settings = appVM.settingsViewModel
 
         // Display units must match binary MiB ceiling (`maxCacheSizeMB * 1024 * 1024`).
+        await settings.setMaxCacheSizeMB(256)
         settings.cacheUsageBytes = 256 * 1024 * 1024
         XCTAssertEqual(settings.maxCacheSizeBytes, 256 * 1024 * 1024)
         XCTAssertEqual(settings.formattedCacheUsage, "256 MB")
