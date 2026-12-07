@@ -15,6 +15,7 @@ struct AggregatedSearchView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: SearchViewModel
 
+    @Environment(\.tvReturnToTabBar) private var returnToTabBar
     @State private var navPath: [SearchRoute] = []
 
     var body: some View {
@@ -38,6 +39,10 @@ struct AggregatedSearchView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .onExitCommand {
+                guard navPath.isEmpty else { return }
+                returnToTabBar?()
+            }
             .navigationDestination(for: SearchRoute.self) { route in
                 switch route {
                 case .drilldown:
@@ -337,42 +342,16 @@ struct AggregatedSearchContentView: View {
     }
 
     private var searchInputSection: some View {
-        let isInputFocused = focusedItem?.row == .searchInput && focusedItem?.index == 0
-
-        return HStack(spacing: 16) {
-            HStack(spacing: 14) {
-                Image(systemName: "magnifyingglass")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(isInputFocused ? .black : .secondary)
-
-                TextField(searchInputPrompt, text: $viewModel.keyword)
-                    .textFieldStyle(.plain)
-                    .foregroundStyle(isInputFocused ? .black : .primary)
-                    .focused($focusedItem, equals: SearchContentFocusID(row: .searchInput, index: 0, id: "input"))
-                    .autocorrectionDisabled(true)
-                    .submitLabel(.search)
-                    .onSubmit {
-                        submitSearch()
-                    }
-            }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity)
-            .background(
-                Capsule()
-                    .fill(isInputFocused ? Color.white : Color.white.opacity(0.09))
+        HStack(spacing: 16) {
+            TVPillSearchField(
+                text: $viewModel.keyword,
+                prompt: searchInputPrompt,
+                focusBinding: $focusedItem,
+                focusID: SearchContentFocusID(row: .searchInput, index: 0, id: "input"),
+                onSubmit: {
+                    submitSearch()
+                }
             )
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        isInputFocused ? Color.clear : Color.white.opacity(0.18),
-                        lineWidth: 1
-                    )
-            )
-            .scaleEffect(isInputFocused ? 1.025 : 1.0)
-            .shadow(color: isInputFocused ? .white.opacity(0.22) : .clear, radius: 12, y: 6)
-            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isInputFocused)
 
             if viewModel.isSearching {
                 Button("取消") {

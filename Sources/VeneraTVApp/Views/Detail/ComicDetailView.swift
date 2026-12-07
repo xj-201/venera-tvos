@@ -53,25 +53,7 @@ struct ComicDetailView: View {
 
     var body: some View {
         Group {
-            if viewModel.isLoading && viewModel.details == nil {
-                VStack(spacing: 22) {
-                    if !viewModel.displayTitle.isEmpty {
-                        Text(viewModel.displayTitle)
-                            .font(.title2.weight(.bold))
-                            .lineLimit(2)
-                            .multilineTextAlignment(.center)
-                    }
-                    ProgressView("正在加载漫画详情…")
-                    Button("返回上一页") {
-                        dismiss()
-                    }
-                    .buttonStyle(TVPillButtonStyle())
-                    .opacity(0.75)
-                }
-                .padding(48)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .focusSection()
-            } else if let error = viewModel.errorMessage, viewModel.details == nil {
+            if let error = viewModel.errorMessage, viewModel.details == nil {
                 TVErrorRetryView(message: error) {
                     Task { await viewModel.load() }
                 }
@@ -88,16 +70,18 @@ struct ComicDetailView: View {
             }
             if let details = viewModel.details {
                 appViewModel.metadataEnricher.recordLoadedDetails(details)
-                focusPrimaryReadButton()
+                if focusedItem == nil {
+                    focusPrimaryReadButton()
+                }
             }
         }
         .onAppear {
-            if viewModel.details != nil {
+            if focusedItem == nil {
                 focusPrimaryReadButton()
             }
         }
         .onChange(of: viewModel.details != nil) { _, hasDetails in
-            if hasDetails {
+            if hasDetails && focusedItem == nil {
                 focusPrimaryReadButton()
             }
         }
@@ -173,6 +157,14 @@ struct ComicDetailView: View {
                         if let recommend = details.recommend, !recommend.isEmpty {
                             recommendSection(recommend)
                         }
+                    } else if viewModel.isLoading {
+                        HStack(spacing: 14) {
+                            ProgressView()
+                            Text("正在加载简介与章节列表…")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, TVLayout.horizontalPadding)
                     }
                 }
                 .padding(.vertical, TVLayout.verticalPadding)
@@ -296,13 +288,16 @@ struct ComicDetailView: View {
     private var actionButtonsBar: some View {
         HStack(spacing: 18) {
             Button {
+                guard viewModel.details != nil else { return }
                 openPrimaryReader()
             } label: {
-                Label(primaryReadButtonTitle, systemImage: "book.fill")
+                Label(
+                    viewModel.details == nil && viewModel.isLoading ? "加载章节中…" : primaryReadButtonTitle,
+                    systemImage: "book.fill"
+                )
             }
             .buttonStyle(TVPillButtonStyle(isSelected: true))
             .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 0, id: "read"))
-            .disabled(viewModel.details == nil)
 
             if viewModel.supportsFavorites {
                 Button {

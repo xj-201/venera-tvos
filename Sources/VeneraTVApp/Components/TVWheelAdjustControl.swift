@@ -150,7 +150,7 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
                 }
             }
         )
-        .fixedSize()
+        .frame(height: 62)
         .onChange(of: focusBinding.wrappedValue) { _, newFocus in
             if isEditing && newFocus != nil && newFocus != focusID {
                 isEditing = false
@@ -221,6 +221,13 @@ private struct TVWheelPillRepresentable: UIViewRepresentable {
         context.coordinator.wasTargetFocus = isTargetFocus
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TVWheelPillUIView, context: Context) -> CGSize? {
+        let intrinsic = uiView.intrinsicContentSize
+        let width = max(176, intrinsic.width)
+        let height = intrinsic.height > 0 ? intrinsic.height : 62
+        return CGSize(width: width, height: height)
+    }
+
     private func applyState(to uiView: TVWheelPillUIView) {
         uiView.onEnterEditing = onEnterEditing
         uiView.onExitEditing = onExitEditing
@@ -259,6 +266,7 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
     private var accumulatedDeltaY: CGFloat = 0
     private let stepThreshold: CGFloat = 28
     private var pendingSuppressedEndPressTypes: Set<UIPress.PressType> = []
+    private var preferredMinWidth: CGFloat = 176
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -271,6 +279,11 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     override var canBecomeFocused: Bool { true }
+
+    override var intrinsicContentSize: CGSize {
+        let contentSize = contentStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        return CGSize(width: max(preferredMinWidth, ceil(contentSize.width) + 40), height: 62)
+    }
 
     private func setupViews() {
         translatesAutoresizingMaskIntoConstraints = false
@@ -288,6 +301,7 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
             withAttributes: [.font: UIFont.systemFont(ofSize: calloutPointSize, weight: .semibold)]
         ).width
         let fourCharPillWidth = max(176, ceil(fourCharContentWidth) + 44)
+        preferredMinWidth = fourCharPillWidth
 
         titleLabel.font = .systemFont(ofSize: calloutPointSize, weight: .medium)
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)

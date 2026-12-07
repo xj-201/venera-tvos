@@ -31,6 +31,7 @@ struct DiscoverView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: DiscoverViewModel
 
+    @Environment(\.tvReturnToTabBar) private var returnToTabBar
     @State private var navPath: [DiscoverRoute] = []
     @State private var isSourceOrderPresented = false
     @FocusState private var focusedItem: DiscoverFocusID?
@@ -45,6 +46,10 @@ struct DiscoverView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .onExitCommand {
+                guard navPath.isEmpty, !isSourceOrderPresented else { return }
+                returnToTabBar?()
+            }
             .navigationDestination(for: DiscoverRoute.self) { route in
                 switch route {
                 case .categories:

@@ -1,6 +1,17 @@
 import SwiftUI
 import VeneraCore
 
+private struct TVReturnToTabBarActionKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var tvReturnToTabBar: (() -> Void)? {
+        get { self[TVReturnToTabBarActionKey.self] }
+        set { self[TVReturnToTabBarActionKey.self] = newValue }
+    }
+}
+
 /// Top-level tvOS 5-tab navigation shell (`发现` / `搜索` / `书架` / `历史` / `设置`).
 /// Uses a persistent frosted-glass top TabBar above the kept-alive tab `NavigationStack`s so
 /// swiping up from row 0 on any screen (including Settings split-view and pushed detail pages)
@@ -10,6 +21,20 @@ struct RootTabView: View {
     @State private var readerPresenter = ReaderPresenter()
     @Namespace private var tabBarFocusScope
     @FocusState private var focusedTab: AppTab?
+    @State private var suppressNextTabFocusSwitch = false
+
+    private var hasBlockingGlobalOverlay: Bool {
+        appViewModel.isLANCompanionPresented
+            || appViewModel.activeDialog != nil
+            || appViewModel.alertErrorMessage != nil
+            || readerPresenter.activeTarget != nil
+    }
+
+    private func returnFocusToTabBar() {
+        guard !hasBlockingGlobalOverlay, focusedTab == nil else { return }
+        suppressNextTabFocusSwitch = true
+        focusedTab = appViewModel.selectedTab
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -60,6 +85,7 @@ struct RootTabView: View {
             .environment(appViewModel.settingsViewModel)
             .environment(appViewModel.favoriteStatusStore)
             .environment(appViewModel.metadataEnricher)
+            .environment(\.tvReturnToTabBar, returnFocusToTabBar)
 
             if let toast = appViewModel.toastMessage {
                 ToastBannerView(message: toast)
@@ -166,6 +192,34 @@ struct RootTabView: View {
         .focusSection()
         .focusScope(tabBarFocusScope)
         .defaultFocus($focusedTab, appViewModel.selectedTab)
+        .onChange(of: focusedTab) { oldTab, newTab in
+            if suppressNextTabFocusSwitch {
+                suppressNextTabFocusSwitch = false
+                return
+            }
+            guard let newTab else { return }
+            if oldTab == nil {
+                // Focus entered the TabBar from tab content below (e.g. Up-swipe).
+                // Never switch tabs on vertical entry; keep focus aligned with the current active tab.
+                let targetTab = appViewModel.selectedTab
+                if newTab != targetTab {
+                    suppressNextTabFocusSwitch = true
+                    Task { @MainActor in
+                        await Task.yield()
+                        if focusedTab != nil && focusedTab != targetTab {
+                            focusedTab = targetTab
+                        } else {
+                            suppressNextTabFocusSwitch = false
+                        }
+                    }
+                }
+                return
+            }
+            // Sliding horizontally inside the TabBar switches tabs immediately without clicking.
+            if appViewModel.selectedTab != newTab {
+                appViewModel.selectedTab = newTab
+            }
+        }
     }
 
     @ViewBuilder
@@ -181,6 +235,7 @@ struct RootTabView: View {
             .disabled(!isSelected)
             .accessibilityHidden(!isSelected)
             .zIndex(isSelected ? 1 : 0)
+            .transaction { $0.animation = nil }
     }
 
     private func tabMeta(for tab: AppTab) -> (title: String, systemImage: String) {

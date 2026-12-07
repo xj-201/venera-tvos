@@ -72,6 +72,7 @@ struct SettingsView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: SettingsViewModel
 
+    @Environment(\.tvReturnToTabBar) private var returnToTabBar
     @State private var navPath: [SettingsRoute] = []
     @State private var selectedCategory: SettingsSidebarCategory = .sources
     @State private var isClearCacheAlertPresented = false
@@ -110,6 +111,10 @@ struct SettingsView: View {
             .padding(.horizontal, TVLayout.horizontalPadding)
             .padding(.bottom, TVLayout.verticalPadding)
             .toolbar(.hidden, for: .navigationBar)
+            .onExitCommand {
+                guard navPath.isEmpty, !isClearCacheAlertPresented else { return }
+                returnToTabBar?()
+            }
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
                 case .sourceManagement:
@@ -550,9 +555,9 @@ struct SettingsView: View {
         let activeFields = viewModel.listDisplayFields(for: selectedDisplaySourceKey)
         let range = ComicListDisplayPreferences.allowedColumnsRange
 
-        return VStack(alignment: .leading, spacing: 22) {
-            HStack(spacing: 18) {
-                Text("每行显示漫画数量：")
+        return VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("每行显示漫画数量")
                     .font(.headline)
 
                 TVWheelAdjustButton(
@@ -566,8 +571,6 @@ struct SettingsView: View {
                 ) { delta in
                     viewModel.setListColumnsPerRow(viewModel.listColumnsPerRow + delta)
                 }
-
-                Spacer()
             }
             .tvFullWidthFocusSection()
 
