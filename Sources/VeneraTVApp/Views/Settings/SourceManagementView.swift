@@ -254,6 +254,20 @@ struct SourceManagementView: View {
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 3)
                                             .background(.gray.opacity(0.3), in: Capsule())
+                                    } else if viewModel.isProxyEffectivelyActive(for: source.key) {
+                                        Text("代理")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.blue)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 3)
+                                            .background(Color.blue.opacity(0.18), in: Capsule())
+                                    } else if viewModel.proxyPolicy(for: source.key) == .direct {
+                                        Text("直连")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 3)
+                                            .background(.gray.opacity(0.24), in: Capsule())
                                     }
                                 }
 
@@ -377,6 +391,7 @@ private enum SourceDetailFocusRow: Hashable {
     case cookieField(Int)
     case cookieSubmit
     case qrLogin
+    case proxyPolicy
     case settingItem(Int)
 }
 
@@ -408,6 +423,8 @@ struct SourceDetailSettingsView: View {
                 if source.account != nil {
                     accountSection
                 }
+
+                proxyPolicySection
 
                 settingsItemsSection
             }
@@ -542,6 +559,43 @@ struct SourceDetailSettingsView: View {
         }
     }
 
+    private var proxyPolicySection: some View {
+        let policy = viewModel.proxyPolicy(for: source.key)
+
+        return VStack(alignment: .leading, spacing: 18) {
+            Text("网络代理策略")
+                .font(.title3.weight(.bold))
+
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 16) {
+                    Text(viewModel.effectiveProxyStatusText(for: source.key))
+                        .font(.headline)
+
+                    Spacer()
+
+                    ForEach(Array(SourceProxyPolicy.allCases.enumerated()), id: \.element.id) { idx, option in
+                        Button(option.displayName) {
+                            viewModel.setProxyPolicy(option, for: source.key)
+                        }
+                        .buttonStyle(TVPillButtonStyle(isSelected: policy == option, tint: .blue))
+                        .focused($focusedItem, equals: SourceDetailFocusID(row: .proxyPolicy, index: idx, id: option.rawValue))
+                    }
+                }
+                .tvFullWidthFocusSection()
+
+                if appViewModel.showHelperCaptions {
+                    Text(viewModel.proxyConfig.isEffectivelyActive
+                        ? "当前全局代理：\(viewModel.proxyConfig.summaryText)；未单独设置时默认跟随全局。"
+                        : "当前全局代理未启用或未填写有效服务器，可在「设置 → 漫画源」中配置全局代理。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(28)
+            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+        }
+    }
+
     private var settingsItemsSection: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("源参数设置")
@@ -622,6 +676,10 @@ struct SourceDetailSettingsView: View {
         return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .id("select-leading-\(rowIndex)")
+
                     ForEach(options, id: \.element.id) { optIdx, option in
                         let optText = source.localizedString(option.text, localeIdentifier: Locale.current.identifier)
                         let focusVal = SourceDetailFocusID(row: .settingItem(rowIndex), index: optIdx, id: option.value)
@@ -638,12 +696,17 @@ struct SourceDetailSettingsView: View {
                         .id(focusVal)
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
             }
             .onChange(of: focusedItem) { _, newValue in
                 if let newValue, newValue.row == .settingItem(rowIndex) {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                        if newValue.index == 0 {
+                            proxy.scrollTo("select-leading-\(rowIndex)", anchor: .leading)
+                        } else {
+                            proxy.scrollTo(newValue, anchor: .center)
+                        }
                     }
                 }
             }
@@ -711,6 +774,7 @@ struct SourceDetailSettingsView: View {
                 }
             }
         }
+        rows.append(.proxyPolicy)
         rows.append(contentsOf: items.indices.map { .settingItem($0) })
         return rows
     }
@@ -732,6 +796,10 @@ struct SourceDetailSettingsView: View {
             return SourceDetailFocusID(row: .cookieSubmit, index: 0, id: "cookie-submit")
         case .qrLogin:
             return SourceDetailFocusID(row: .qrLogin, index: 0, id: "qr-login")
+        case .proxyPolicy:
+            let policy = viewModel.proxyPolicy(for: source.key)
+            let pIdx = SourceProxyPolicy.allCases.firstIndex(of: policy) ?? 0
+            return SourceDetailFocusID(row: .proxyPolicy, index: pIdx, id: policy.rawValue)
         case .settingItem(let idx):
             guard items.indices.contains(idx) else { return nil }
             let item = items[idx]

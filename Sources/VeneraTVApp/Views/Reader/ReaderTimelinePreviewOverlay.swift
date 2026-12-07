@@ -26,7 +26,7 @@ struct ReaderTimelinePreviewOverlay: View {
     private var pagedHorizontalStripPreview: some View {
         let total = max(1, viewModel.totalPages)
         let previewIdx = max(0, min(total - 1, viewModel.timelinePreviewPageIndex))
-        let baseOffsets = viewModel.readingMode.isRightToLeft
+        let baseOffsets = viewModel.isPagedTurnRightToLeft
             ? [2, 1, 0, -1, -2]
             : [-2, -1, 0, 1, 2]
         let visibleIndices = baseOffsets
@@ -91,14 +91,14 @@ struct ReaderTimelinePreviewOverlay: View {
                     .foregroundStyle(.white)
                 if isCurrentPage {
                     Circle()
-                        .fill(Color.teal)
+                        .fill(Color.blue)
                         .frame(width: 6, height: 6)
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(
-                isSelected ? Color.teal.opacity(0.92) : Color.black.opacity(0.72),
+                isSelected ? Color.blue.opacity(0.92) : Color.black.opacity(0.72),
                 in: Capsule()
             )
             .padding(.bottom, 7)
@@ -189,14 +189,14 @@ struct ReaderTimelinePreviewOverlay: View {
                     .foregroundStyle(.white)
                 if isCurrentPage {
                     Circle()
-                        .fill(Color.teal)
+                        .fill(Color.blue)
                         .frame(width: 6, height: 6)
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(
-                isSelected ? Color.teal.opacity(0.92) : Color.black.opacity(0.72),
+                isSelected ? Color.blue.opacity(0.92) : Color.black.opacity(0.72),
                 in: Capsule()
             )
             .padding(8)

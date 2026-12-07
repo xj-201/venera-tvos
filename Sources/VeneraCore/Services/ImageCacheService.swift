@@ -68,6 +68,7 @@ public actor ImageCacheService {
     private var recentActivePageFileNames: [String: Date] = [:]
     private var writesSinceLastCleanup: Int = 0
     private var lastAutomaticCleanupDate: Date = .distantPast
+    private var estimatedDiskBytes: Int64?
     private var fileManager: FileManager { .default }
 
     public init(
@@ -408,10 +409,12 @@ public actor ImageCacheService {
             }
         }
 
+        let remaining = max(0, totalSize)
+        estimatedDiskBytes = remaining
         return ImageCacheCleanupReport(
             removedFilesCount: removedCount,
             freedBytes: freedBytes,
-            remainingBytes: max(0, totalSize)
+            remainingBytes: remaining
         )
     }
 
@@ -422,6 +425,7 @@ public actor ImageCacheService {
             includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
             options: [.skipsHiddenFiles]
         ) else {
+            estimatedDiskBytes = 0
             return 0
         }
         var total: Int64 = 0
@@ -433,6 +437,7 @@ public actor ImageCacheService {
             }
             total += Int64(size)
         }
+        estimatedDiskBytes = total
         return total
     }
 
@@ -451,6 +456,7 @@ public actor ImageCacheService {
             try fileManager.removeItem(at: cacheDirectory)
         }
         try fileManager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        estimatedDiskBytes = 0
     }
 
     // MARK: - Cache Keys
@@ -534,7 +540,8 @@ public actor ImageCacheService {
                     method: config.method ?? "GET",
                     headers: config.headers,
                     bodyData: config.bodyData,
-                    bodyString: config.bodyString
+                    bodyString: config.bodyString,
+                    sourceKey: sourceKey
                 )
                 guard (200..<300).contains(response.statusCode) else {
                     throw AppError.httpError(statusCode: response.statusCode, message: "Image fetch failed")
@@ -610,7 +617,8 @@ public actor ImageCacheService {
             method: config.method ?? "GET",
             headers: config.headers,
             bodyData: config.bodyData,
-            bodyString: config.bodyString
+            bodyString: config.bodyString,
+            sourceKey: sourceKey
         )
         guard (200..<300).contains(response.statusCode) else {
             throw AppError.httpError(statusCode: response.statusCode, message: "Thumbnail fetch failed")
@@ -633,6 +641,8 @@ public actor ImageCacheService {
         let diskURL = diskFileURL(forKey: cacheKey)
         try? fileManager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
         try? data.write(to: diskURL, options: [.atomic])
+        let baseUsage = estimatedDiskBytes ?? currentDiskUsageBytes()
+        estimatedDiskBytes = baseUsage + Int64(data.count)
         enforceDiskLimitIfNeeded()
     }
 
@@ -657,7 +667,8 @@ public actor ImageCacheService {
         guard autoCleanupEnabled else { return }
         writesSinceLastCleanup += 1
         let elapsed = Date().timeIntervalSince(lastAutomaticCleanupDate)
-        guard writesSinceLastCleanup >= 20 || elapsed >= 60 else { return }
+        let overEstimatedBudget = (estimatedDiskBytes ?? 0) > maxDiskSizeBytes
+        guard overEstimatedBudget || writesSinceLastCleanup >= 20 || elapsed >= 60 else { return }
         _ = pruneCache(maxBytes: maxDiskSizeBytes, maxAgeDays: maxDiskAgeDays)
     }
 

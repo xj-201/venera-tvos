@@ -1,5 +1,84 @@
 import Foundation
 
+/// Page-turning direction for paged reader modes (`单页阅读`, `左右双页`, `右左双页`).
+public enum PagedDirectionMode: String, CaseIterable, Hashable, Codable, Sendable {
+    case leftToRight
+    case rightToLeft
+
+    public var displayName: String {
+        switch self {
+        case .leftToRight:
+            return "从左到右"
+        case .rightToLeft:
+            return "从右到左"
+        }
+    }
+
+    /// Resolves persisted `pagedDirection` value, falling back to `fallbackMode.defaultPagedDirection`
+    /// when no explicit override has been stored yet.
+    public static func resolve(storedRaw: String?, fallbackMode: ReadingMode) -> PagedDirectionMode {
+        if let storedRaw, let parsed = PagedDirectionMode(rawValue: storedRaw) {
+            return parsed
+        }
+        return fallbackMode.defaultPagedDirection
+    }
+}
+
+/// Top-level 4-button reading mode categories shown in Settings and Reader HUD.
+public enum ReaderModeCategory: String, CaseIterable, Hashable, Codable, Sendable {
+    case singlePage
+    case doublePageLeftToRight
+    case doublePageRightToLeft
+    case webtoon
+
+    public var displayName: String {
+        switch self {
+        case .singlePage:
+            return "单页阅读"
+        case .doublePageLeftToRight:
+            return "左右双页"
+        case .doublePageRightToLeft:
+            return "右左双页"
+        case .webtoon:
+            return "纵向滚动"
+        }
+    }
+
+    public var isPaged: Bool {
+        self != .webtoon
+    }
+
+    public var supportsPageWidthAdjustment: Bool {
+        self == .singlePage || self == .webtoon
+    }
+
+    /// Default page-turning direction when switching into this reading mode category.
+    public var defaultPagedDirection: PagedDirectionMode? {
+        switch self {
+        case .singlePage, .doublePageLeftToRight:
+            return .leftToRight
+        case .doublePageRightToLeft:
+            return .rightToLeft
+        case .webtoon:
+            return nil
+        }
+    }
+
+    /// Canonical persisted `ReadingMode` for this category.
+    public func readingMode(pagedDirection: PagedDirectionMode) -> ReadingMode {
+        switch self {
+        case .singlePage:
+            return pagedDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        case .doublePageLeftToRight:
+            return .doublePageLeftToRight
+        case .doublePageRightToLeft:
+            return .doublePageRightToLeft
+        case .webtoon:
+            return .webtoon
+        }
+    }
+}
+
 /// Online reader layout and paging direction modes supported on tvOS.
 public enum ReadingMode: String, CaseIterable, Hashable, Codable, Sendable {
     case leftToRight = "galleryLeftToRight"
@@ -8,19 +87,21 @@ public enum ReadingMode: String, CaseIterable, Hashable, Codable, Sendable {
     case doublePageRightToLeft = "doublePageRightToLeft"
     case webtoon = "continuousTopToBottom"
 
-    public var displayName: String {
+    public var category: ReaderModeCategory {
         switch self {
-        case .leftToRight:
-            return "单页 · 从左到右"
-        case .rightToLeft:
-            return "单页 · 从右到左"
+        case .leftToRight, .rightToLeft:
+            return .singlePage
         case .doublePageLeftToRight:
-            return "双页 · 从左到右"
+            return .doublePageLeftToRight
         case .doublePageRightToLeft:
-            return "双页 · 从右到左"
+            return .doublePageRightToLeft
         case .webtoon:
-            return "纵向滚动"
+            return .webtoon
         }
+    }
+
+    public var displayName: String {
+        category.displayName
     }
 
     public var isPaged: Bool {
@@ -35,8 +116,21 @@ public enum ReadingMode: String, CaseIterable, Hashable, Codable, Sendable {
         self == .doublePageLeftToRight || self == .doublePageRightToLeft
     }
 
+    /// Whether the smaller page number sits on the right side in a double-page spread (`右左双页`).
+    public var isSpreadRightToLeft: Bool {
+        self == .doublePageRightToLeft
+    }
+
     public var isRightToLeft: Bool {
         self == .rightToLeft || self == .doublePageRightToLeft
+    }
+
+    public var defaultPagedDirection: PagedDirectionMode {
+        isRightToLeft ? .rightToLeft : .leftToRight
+    }
+
+    public var supportsPageWidthAdjustment: Bool {
+        isSinglePage || self == .webtoon
     }
 
     public var directionFlipped: ReadingMode {
@@ -74,7 +168,7 @@ public enum ReadingMode: String, CaseIterable, Hashable, Codable, Sendable {
         isDoublePage ? directionFlipped : Self.doublePage(rightToLeft: isRightToLeft)
     }
 
-    /// Compact pill label with directional arrow for Settings mode buttons.
+    /// Compact pill label with directional arrow.
     public var compactArrowLabel: String {
         switch self {
         case .leftToRight:
@@ -91,7 +185,7 @@ public enum ReadingMode: String, CaseIterable, Hashable, Codable, Sendable {
     }
 }
 
-/// Scrolling & swipe polarity preference for tvOS Siri Remote navigation.
+/// Scrolling & swipe polarity preference for tvOS Siri Remote navigation in Webtoon mode.
 public enum ScrollDirectionMode: String, CaseIterable, Hashable, Codable, Sendable {
     case natural
     case traditional
@@ -106,7 +200,7 @@ public enum ScrollDirectionMode: String, CaseIterable, Hashable, Codable, Sendab
     }
 }
 
-/// Preset screen-width ratios for vertical webtoon images on 16:9 TV screens (30%–100%).
+/// Preset screen-width ratios for single-page & vertical webtoon images on 16:9 TV screens (30%–100%).
 public enum WebtoonWidthPreset: Double, CaseIterable, Hashable, Sendable {
     case narrow = 0.30
     case compact = 0.45
@@ -132,9 +226,10 @@ public enum WebtoonWidthPreset: Double, CaseIterable, Hashable, Sendable {
     }
 }
 
-/// Shared `UserDefaults` keys for reader preferences synchronized between `SettingsViewModel` and `ReaderViewModel`.
+/// Shared `UserDefaults` keys for reader preferences synchronized between `SettingsViewModel`, `SettingsView`, and `ReaderViewModel`.
 public enum ReaderPreferenceKeys {
     public static let readingMode = "venera.tvos.readingMode"
+    public static let pagedDirection = "venera.tvos.pagedDirection"
     public static let scrollDirection = "venera.tvos.scrollDirection"
     public static let webtoonWidthRatio = "venera.tvos.webtoonWidthRatio"
     public static let jogWheelEnabled = "venera.tvos.jogWheelEnabled"

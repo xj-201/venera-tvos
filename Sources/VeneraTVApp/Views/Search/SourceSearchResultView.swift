@@ -19,33 +19,53 @@ struct SourceSearchResultView: View {
     @FocusState private var focusedItem: SourceSearchFocusID?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                keywordHeaderBar
+        ScrollViewReader { verticalProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 30) {
+                    Color.clear
+                        .frame(height: 1)
+                        .id("source-search-scroll-top")
 
-                if !viewModel.drilldownOptionGroups.isEmpty {
-                    searchOptionsSection
-                }
+                    keywordHeaderBar
 
-                if viewModel.isLoadingDrilldown && viewModel.drilldownComics.isEmpty {
-                    ProgressView("正在搜索…")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 120)
-                } else if let error = viewModel.drilldownErrorMessage, viewModel.drilldownComics.isEmpty {
-                    TVErrorRetryView(message: error) {
-                        Task { await viewModel.reloadDrilldown() }
+                    if !viewModel.drilldownOptionGroups.isEmpty {
+                        searchOptionsSection
                     }
-                } else if viewModel.drilldownComics.isEmpty {
-                    TVEmptyStateView(
-                        systemImage: "magnifyingglass",
-                        title: "暂无结果",
-                        message: appViewModel.showHelperCaptions ? "尝试调整关键词或筛选选项后再试。" : ""
-                    )
-                } else {
-                    comicsGridSection
+
+                    if viewModel.isLoadingDrilldown && viewModel.drilldownComics.isEmpty {
+                        ProgressView("正在搜索…")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 120)
+                    } else if let error = viewModel.drilldownErrorMessage, viewModel.drilldownComics.isEmpty {
+                        TVErrorRetryView(message: error) {
+                            Task { await viewModel.reloadDrilldown() }
+                        }
+                    } else if viewModel.drilldownComics.isEmpty {
+                        TVEmptyStateView(
+                            systemImage: "magnifyingglass",
+                            title: "暂无结果",
+                            message: appViewModel.showHelperCaptions ? "尝试调整关键词或筛选选项后再试。" : ""
+                        )
+                    } else {
+                        comicsGridSection
+                    }
+                }
+                .padding(.vertical, TVLayout.verticalPadding)
+            }
+            .onChange(of: focusedItem) { oldValue, newValue in
+                let shouldReset = TVScrollResetPolicy.shouldScrollToTop(
+                    oldValue: oldValue,
+                    newValue: newValue,
+                    orderedRows: orderedRows,
+                    gridColumns: appViewModel.listColumnsPerRow,
+                    isTopResetRow: { $0 == .keywordHeader }
+                )
+                if shouldReset {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        verticalProxy.scrollTo("source-search-scroll-top", anchor: .top)
+                    }
                 }
             }
-            .padding(.vertical, TVLayout.verticalPadding)
         }
         .toolbar(.hidden, for: .navigationBar)
         .tvRowFocusNavigation(
@@ -149,6 +169,10 @@ struct SourceSearchResultView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 14) {
+                        Color.clear
+                            .frame(width: 0, height: 0)
+                            .id("opt-\(groupIndex)-leading")
+
                         ForEach(Array(group.options.enumerated()), id: \.element.id) { optIdx, option in
                             let item = SourceSearchFocusID(row: .optionGroup(groupIndex), index: optIdx, id: option.value)
                             Button(option.label) {
@@ -165,12 +189,16 @@ struct SourceSearchResultView: View {
                         }
                     }
                     .padding(.horizontal, TVLayout.horizontalPadding)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 12)
                 }
                 .onChange(of: focusedItem) { _, newValue in
                     if let newValue, newValue.row == .optionGroup(groupIndex) {
                         withAnimation(.easeInOut(duration: 0.2)) {
-                            proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                            if newValue.index == 0 {
+                                proxy.scrollTo("opt-\(groupIndex)-leading", anchor: .leading)
+                            } else {
+                                proxy.scrollTo(newValue, anchor: .center)
+                            }
                         }
                     }
                 }

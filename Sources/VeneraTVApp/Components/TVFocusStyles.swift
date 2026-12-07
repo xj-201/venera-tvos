@@ -142,6 +142,7 @@ struct TVComicGrid<Item: Identifiable, CardContent: View>: View {
             }
         }
         .padding(.horizontal, TVLayout.horizontalPadding)
+        .padding(.vertical, 10)
     }
 }
 
@@ -353,6 +354,7 @@ struct TVPosterCardButtonStyle: ButtonStyle {
                 x: 0,
                 y: isFocused ? 10 : 4
             )
+            .focusEffectDisabled()
             .animation(.spring(response: 0.25, dampingFraction: 0.78), value: isFocused)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
@@ -374,10 +376,11 @@ struct TVPillButtonStyle: ButtonStyle {
             .background(backgroundShape)
             .overlay(
                 Capsule()
-                    .strokeBorder(borderColor, lineWidth: isFocused ? (isSelected ? 4 : 3) : 1)
+                    .strokeBorder(borderColor, lineWidth: borderLineWidth)
             )
             .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
             .shadow(color: isFocused ? .white.opacity(0.22) : .clear, radius: 12, y: 6)
+            .focusEffectDisabled()
             .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
     }
 
@@ -399,9 +402,16 @@ struct TVPillButtonStyle: ButtonStyle {
         }
     }
 
+    private var borderLineWidth: CGFloat {
+        if isFocused {
+            return isSelected ? 3.5 : 0
+        }
+        return 1
+    }
+
     private var borderColor: Color {
         if isFocused {
-            return isSelected ? tint : .white
+            return isSelected ? tint : .clear
         }
         return isSelected ? tint : .white.opacity(0.18)
     }
@@ -424,10 +434,11 @@ struct TVSurfaceCardButtonStyle: ButtonStyle {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: isFocused ? 3 : 1)
+                    .strokeBorder(borderColor, lineWidth: isFocused ? 0 : 1)
             )
             .scaleEffect(configuration.isPressed ? 0.97 : (isFocused ? 1.05 : 1.0))
             .shadow(color: isFocused ? .white.opacity(0.24) : .clear, radius: 14, y: 6)
+            .focusEffectDisabled()
             .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
     }
 
@@ -436,16 +447,16 @@ struct TVSurfaceCardButtonStyle: ButtonStyle {
             return .white
         }
         if isSelected {
-            return Color.accentColor.opacity(0.32)
+            return Color.blue.opacity(0.32)
         }
         return Color.white.opacity(isMuted ? 0.06 : 0.11)
     }
 
     private var borderColor: Color {
         if isFocused {
-            return .white
+            return .clear
         }
-        return isSelected ? Color.accentColor : Color.white.opacity(0.14)
+        return isSelected ? Color.blue : Color.white.opacity(0.14)
     }
 }
 

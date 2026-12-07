@@ -214,8 +214,8 @@ struct OnlineReaderView: View {
             ZStack {
                 Group {
                     if indices.count == 2 {
-                        let leftIndex = viewModel.readingMode.isRightToLeft ? indices[1] : indices[0]
-                        let rightIndex = viewModel.readingMode.isRightToLeft ? indices[0] : indices[1]
+                        let leftIndex = viewModel.readingMode.isSpreadRightToLeft ? indices[1] : indices[0]
+                        let rightIndex = viewModel.readingMode.isSpreadRightToLeft ? indices[0] : indices[1]
                         HStack(spacing: 0) {
                             ReaderPageImageView(
                                 viewModel: viewModel,
@@ -231,12 +231,17 @@ struct OnlineReaderView: View {
                             )
                         }
                     } else if let singleIndex = indices.first {
+                        let targetWidth = viewModel.readingMode.isSinglePage
+                            ? min(canvasSize.width, max(240, floor(canvasSize.width * CGFloat(viewModel.webtoonWidthRatio))))
+                            : canvasSize.width
                         ReaderPageImageView(
                             viewModel: viewModel,
                             pageIndex: singleIndex,
                             maxPixelSize: 3840,
                             alignment: .center
                         )
+                        .frame(width: targetWidth, height: canvasSize.height)
+                        .frame(width: canvasSize.width, height: canvasSize.height, alignment: .center)
                     }
                 }
                 .frame(width: canvasSize.width, height: canvasSize.height)
@@ -247,7 +252,7 @@ struct OnlineReaderView: View {
 
                 #if canImport(UIKit)
                 PagedReaderControlOverlay(
-                    readingMode: viewModel.readingMode,
+                    isPagedTurnRightToLeft: viewModel.isPagedTurnRightToLeft,
                     scrollDirection: viewModel.scrollDirection,
                     isJogWheelEnabled: viewModel.isJogWheelEnabled,
                     isControlsLocked: isControlsLocked,
@@ -340,7 +345,7 @@ struct OnlineReaderView: View {
                         .foregroundStyle(.white.opacity(0.92))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
-                        .background(Color.teal.opacity(0.75), in: Capsule())
+                        .background(Color.blue.opacity(0.75), in: Capsule())
                 }
                 Text(label)
                     .font(.caption.monospacedDigit().weight(.semibold))
@@ -476,8 +481,8 @@ struct OnlineReaderView: View {
         guard canvasSize.width > 0, canvasSize.height > 0 else { return .zero }
 
         if indices.count == 2 {
-            let leftIndex = viewModel.readingMode.isRightToLeft ? indices[1] : indices[0]
-            let rightIndex = viewModel.readingMode.isRightToLeft ? indices[0] : indices[1]
+            let leftIndex = viewModel.readingMode.isSpreadRightToLeft ? indices[1] : indices[0]
+            let rightIndex = viewModel.readingMode.isSpreadRightToLeft ? indices[0] : indices[1]
             let slotSize = CGSize(width: canvasSize.width / 2, height: canvasSize.height)
             let leftSize = fittedImageSize(forPageAt: leftIndex, in: slotSize)
             let rightSize = fittedImageSize(forPageAt: rightIndex, in: slotSize)
@@ -494,7 +499,13 @@ struct OnlineReaderView: View {
         }
 
         if let singleIndex = indices.first {
-            let fitted = fittedImageSize(forPageAt: singleIndex, in: canvasSize)
+            let singleContainerWidth = viewModel.readingMode.isSinglePage
+                ? min(canvasSize.width, max(240, floor(canvasSize.width * CGFloat(viewModel.webtoonWidthRatio))))
+                : canvasSize.width
+            let fitted = fittedImageSize(
+                forPageAt: singleIndex,
+                in: CGSize(width: singleContainerWidth, height: canvasSize.height)
+            )
             let maxX = max(0, (fitted.width * zoomedScale - canvasSize.width) / 2)
             let maxY = max(0, (fitted.height * zoomedScale - canvasSize.height) / 2)
             return CGSize(
@@ -542,7 +553,7 @@ struct OnlineReaderView: View {
                         Capsule()
                             .fill(Color.white.opacity(0.22))
                         Capsule()
-                            .fill(Color.teal)
+                            .fill(Color.blue)
                             .frame(width: max(12, proxy.size.width * CGFloat(progress)))
                     }
                 }
@@ -657,12 +668,6 @@ struct OnlineReaderView: View {
     private var bottomHUD: some View {
         let jogIndex = canOpenChapterComments ? 4 : 3
         let previewIndex = jogIndex + 1
-        let activeSingleMode = viewModel.readingMode.isSinglePage
-            ? viewModel.readingMode
-            : ReadingMode.singlePage(rightToLeft: viewModel.readingMode.isRightToLeft)
-        let activeDoubleMode = viewModel.readingMode.isDoublePage
-            ? viewModel.readingMode
-            : ReadingMode.doublePage(rightToLeft: viewModel.readingMode.isRightToLeft)
 
         return VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 14) {
@@ -704,8 +709,6 @@ struct OnlineReaderView: View {
                     .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: 3, id: "ch-comments"))
                 }
 
-                Spacer()
-
                 Button {
                     viewModel.setJogWheelEnabled(!viewModel.isJogWheelEnabled)
                 } label: {
@@ -713,8 +716,10 @@ struct OnlineReaderView: View {
                         viewModel.isJogWheelEnabled ? "圆环时间线：开启" : "圆环时间线：关闭",
                         systemImage: "dial.medium"
                     )
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .mint))
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .blue))
                 .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: jogIndex, id: "jog-toggle"))
 
                 Button {
@@ -724,65 +729,66 @@ struct OnlineReaderView: View {
                         viewModel.isArcTimelinePreviewEnabled ? "时间线预览：开启" : "时间线预览：关闭",
                         systemImage: "photo.on.rectangle.angled"
                     )
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isArcTimelinePreviewEnabled, tint: .cyan))
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isArcTimelinePreviewEnabled, tint: .blue))
                 .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: previewIndex, id: "jog-preview-toggle"))
+
+                Spacer()
             }
             .tvFullWidthFocusSection()
 
             HStack(spacing: 16) {
                 hudRowLabel("阅读模式：")
 
-                Button(activeSingleMode.compactArrowLabel) {
-                    viewModel.setReadingMode(viewModel.readingMode.togglingSinglePage())
+                ForEach(Array(ReaderModeCategory.allCases.enumerated()), id: \.element) { idx, category in
+                    Button(category.displayName) {
+                        viewModel.selectModeCategory(category)
+                    }
+                    .buttonStyle(TVPillButtonStyle(
+                        isSelected: viewModel.readingModeCategory == category,
+                        tint: .blue
+                    ))
+                    .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .readingModeRow, index: idx, id: category.rawValue))
                 }
-                .buttonStyle(TVPillButtonStyle(
-                    isSelected: viewModel.readingMode.isSinglePage,
-                    tint: .teal
-                ))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .readingModeRow, index: 0, id: "single-page"))
-
-                Button(activeDoubleMode.compactArrowLabel) {
-                    viewModel.setReadingMode(viewModel.readingMode.togglingDoublePage())
-                }
-                .buttonStyle(TVPillButtonStyle(
-                    isSelected: viewModel.readingMode.isDoublePage,
-                    tint: .teal
-                ))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .readingModeRow, index: 1, id: "double-page"))
-
-                Button(ReadingMode.webtoon.displayName) {
-                    viewModel.setReadingMode(.webtoon)
-                }
-                .buttonStyle(TVPillButtonStyle(
-                    isSelected: viewModel.readingMode == .webtoon,
-                    tint: .teal
-                ))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .readingModeRow, index: 2, id: ReadingMode.webtoon.rawValue))
 
                 Spacer()
             }
             .tvFullWidthFocusSection()
 
-            if viewModel.readingMode == .webtoon {
-                HStack(spacing: 16) {
-                    hudRowLabel("滚动方向：")
+            HStack(spacing: 16) {
+                hudRowLabel("滚动方向：")
 
+                if viewModel.readingModeCategory.isPaged {
+                    ForEach(Array(PagedDirectionMode.allCases.enumerated()), id: \.element) { idx, direction in
+                        Button(direction.displayName) {
+                            viewModel.setPagedDirection(direction)
+                        }
+                        .buttonStyle(TVPillButtonStyle(
+                            isSelected: viewModel.pagedDirection == direction,
+                            tint: .blue
+                        ))
+                        .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: idx, id: "paged-\(direction.rawValue)"))
+                    }
+                } else {
                     ForEach(Array(ScrollDirectionMode.allCases.enumerated()), id: \.element) { idx, direction in
                         Button(direction.displayName) {
                             viewModel.setScrollDirection(direction)
                         }
                         .buttonStyle(TVPillButtonStyle(
                             isSelected: viewModel.scrollDirection == direction,
-                            tint: .indigo
+                            tint: .blue
                         ))
-                        .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: idx, id: direction.rawValue))
+                        .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .scrollDirectionRow, index: idx, id: "webtoon-\(direction.rawValue)"))
                     }
-
-                    Spacer()
                 }
-                .tvFullWidthFocusSection()
 
+                Spacer()
+            }
+            .tvFullWidthFocusSection()
+
+            if viewModel.supportsPageWidthAdjustment {
                 HStack(spacing: 16) {
                     hudRowLabel("图片宽度：")
 
@@ -791,7 +797,7 @@ struct OnlineReaderView: View {
                         valueText: "\(Int((viewModel.webtoonWidthRatio * 100).rounded()))%",
                         canDecrement: viewModel.webtoonWidthRatio > 0.301,
                         canIncrement: viewModel.webtoonWidthRatio < 0.999,
-                        tint: .orange,
+                        tint: .blue,
                         focusBinding: $focusedOverlayItem,
                         focusID: ReaderHUDFocusID(row: .webtoonWidthRow, index: 0, id: "webtoon-width-wheel")
                     ) { delta in
@@ -812,9 +818,8 @@ struct OnlineReaderView: View {
     }
 
     private var orderedHUDRows: [ReaderHUDFocusRow] {
-        var rows: [ReaderHUDFocusRow] = [.topHUD, .jumpRow, .readingModeRow]
-        if viewModel.readingMode == .webtoon {
-            rows.append(.scrollDirectionRow)
+        var rows: [ReaderHUDFocusRow] = [.topHUD, .jumpRow, .readingModeRow, .scrollDirectionRow]
+        if viewModel.supportsPageWidthAdjustment {
             rows.append(.webtoonWidthRow)
         }
         return rows
@@ -827,19 +832,25 @@ struct OnlineReaderView: View {
         case .jumpRow:
             return ReaderHUDFocusID(row: .jumpRow, index: 1, id: "chapter-picker")
         case .readingModeRow:
-            if viewModel.readingMode.isSinglePage {
-                return ReaderHUDFocusID(row: .readingModeRow, index: 0, id: "single-page")
+            let categories = ReaderModeCategory.allCases
+            if let idx = categories.firstIndex(of: viewModel.readingModeCategory) {
+                return ReaderHUDFocusID(row: .readingModeRow, index: idx, id: categories[idx].rawValue)
             }
-            if viewModel.readingMode.isDoublePage {
-                return ReaderHUDFocusID(row: .readingModeRow, index: 1, id: "double-page")
-            }
-            return ReaderHUDFocusID(row: .readingModeRow, index: 2, id: ReadingMode.webtoon.rawValue)
+            return ReaderHUDFocusID(row: .readingModeRow, index: 0, id: categories[0].rawValue)
         case .scrollDirectionRow:
-            let dirs = ScrollDirectionMode.allCases
-            if let idx = dirs.firstIndex(of: viewModel.scrollDirection) {
-                return ReaderHUDFocusID(row: .scrollDirectionRow, index: idx, id: dirs[idx].rawValue)
+            if viewModel.readingModeCategory.isPaged {
+                let dirs = PagedDirectionMode.allCases
+                if let idx = dirs.firstIndex(of: viewModel.pagedDirection) {
+                    return ReaderHUDFocusID(row: .scrollDirectionRow, index: idx, id: "paged-\(dirs[idx].rawValue)")
+                }
+                return ReaderHUDFocusID(row: .scrollDirectionRow, index: 0, id: "paged-\(dirs[0].rawValue)")
+            } else {
+                let dirs = ScrollDirectionMode.allCases
+                if let idx = dirs.firstIndex(of: viewModel.scrollDirection) {
+                    return ReaderHUDFocusID(row: .scrollDirectionRow, index: idx, id: "webtoon-\(dirs[idx].rawValue)")
+                }
+                return ReaderHUDFocusID(row: .scrollDirectionRow, index: 0, id: "webtoon-\(dirs[0].rawValue)")
             }
-            return ReaderHUDFocusID(row: .scrollDirectionRow, index: 0, id: dirs[0].rawValue)
         case .webtoonWidthRow:
             return ReaderHUDFocusID(row: .webtoonWidthRow, index: 0, id: "webtoon-width-wheel")
         }

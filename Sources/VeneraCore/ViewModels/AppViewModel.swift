@@ -491,6 +491,10 @@ public final class AppViewModel {
         settingsViewModel.supportedListDisplayFields(for: sourceKey)
     }
 
+    public func isProxyActive(for sourceKey: String? = nil) -> Bool {
+        settingsViewModel.isProxyEffectivelyActive(for: sourceKey)
+    }
+
     public func listDisplayFields(for sourceKey: String?) -> [ComicListDisplayField] {
         settingsViewModel.listDisplayFields(for: sourceKey)
     }

@@ -133,6 +133,11 @@ struct SourceBookshelfView: View {
                 sources: viewModel.favoriteSources
             )
         }
+        .onChange(of: appViewModel.selectedTab) { _, newTab in
+            if newTab != .bookshelf && isSourceSidebarPresented {
+                closeSourceDrawer(restoreFocus: false)
+            }
+        }
     }
 
     // MARK: - Play/Pause Slide-Over Source Drawer
@@ -240,7 +245,8 @@ struct SourceBookshelfView: View {
                         }
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
             }
 
             if appViewModel.showHelperCaptions {
@@ -441,6 +447,10 @@ struct SourceBookshelfView: View {
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 16) {
+                                Color.clear
+                                    .frame(width: 0, height: 0)
+                                    .id("folders-leading")
+
                                 ForEach(Array(viewModel.folders.enumerated()), id: \.element.id) { fIdx, folder in
                                     let item = BookshelfFocusID(row: .folders, index: fIdx, id: folder.id)
                                     Button(folder.name) {
@@ -465,12 +475,17 @@ struct SourceBookshelfView: View {
                                     }
                                 }
                             }
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
                         }
                         .onChange(of: focusedItem) { _, newValue in
                             if let newValue, newValue.row == .folders, newValue.index < viewModel.folders.count {
                                 withAnimation(.easeInOut(duration: 0.2)) {
-                                    proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                                    if newValue.index == 0 {
+                                        proxy.scrollTo("folders-leading", anchor: .leading)
+                                    } else {
+                                        proxy.scrollTo(newValue, anchor: .center)
+                                    }
                                 }
                             }
                         }
@@ -790,17 +805,18 @@ private struct BookshelfDrawerRowButtonStyle: ButtonStyle {
                     .fill(
                         isFocused
                             ? Color.white
-                            : (isSelected ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.08))
+                            : (isSelected ? Color.blue.opacity(0.32) : Color.white.opacity(0.08))
                     )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(
-                        isSelected && !isFocused ? Color.accentColor.opacity(0.75) : Color.clear,
+                        isSelected && !isFocused ? Color.blue.opacity(0.75) : Color.clear,
                         lineWidth: 2
                     )
             )
             .scaleEffect(scale)
+            .focusEffectDisabled()
             .animation(.easeOut(duration: 0.14), value: isFocused)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }

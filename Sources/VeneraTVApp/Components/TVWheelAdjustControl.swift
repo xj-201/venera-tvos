@@ -98,14 +98,16 @@ final class TVWheelSoundPlayer {
 }
 
 /// Interactive tvOS click-to-enter, swipe-up/down-to-adjust numeric wheel pill button.
-/// Press Select to enter lock-scroll adjustment mode; swipe up/down (or D-pad up/down) to step with
-/// mechanical tick sound; press Menu (Back) or Select again to exit and return focus to the button.
+/// Implemented as a single unified focusable `UIViewRepresentable` pill (`canBecomeFocused = true`)
+/// so there is no nested SwiftUI `Button` competing with Siri Remote pan/press focus.
+/// Press Select to enter editing mode; swipe up/down or press Up/Down arrows to step with
+/// mechanical tick sound; press Menu (Back) or Select again to exit and stay focused on the pill.
 struct TVWheelAdjustButton<FocusID: Hashable>: View {
     let title: String?
     let valueText: String
     let canDecrement: Bool
     let canIncrement: Bool
-    var tint: Color = .teal
+    var tint: Color = .blue
     let focusBinding: FocusState<FocusID?>.Binding
     let focusID: FocusID
     let onStep: (Int) -> Void
@@ -113,72 +115,42 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
     @State private var isEditing = false
 
     var body: some View {
-        Button {
-            if !isEditing {
+        #if canImport(UIKit)
+        TVWheelPillRepresentable(
+            title: title,
+            valueText: valueText,
+            canDecrement: canDecrement,
+            canIncrement: canIncrement,
+            tint: UIColor(tint),
+            isEditing: isEditing,
+            isTargetFocus: focusBinding.wrappedValue == focusID,
+            onEnterEditing: {
+                guard !isEditing else { return }
                 isEditing = true
                 TVWheelSoundPlayer.shared.playStepTick()
-            }
-        } label: {
-            HStack(spacing: 12) {
-                if let title, !title.isEmpty {
-                    Text(title)
-                        .font(.callout.weight(.medium))
-                }
-
-                HStack(spacing: 8) {
-                    Image(systemName: isEditing ? "chevron.up" : "chevron.up.chevron.down")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(isEditing ? (canIncrement ? Color.white : Color.white.opacity(0.35)) : Color.secondary)
-
-                    Text(valueText)
-                        .font(.headline.monospacedDigit().weight(.bold))
-                        .foregroundStyle(.white)
-
-                    if isEditing {
-                        Image(systemName: "chevron.down")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(canDecrement ? Color.white : Color.white.opacity(0.35))
-                    }
-                }
-                .padding(.horizontal, isEditing ? 12 : 4)
-                .padding(.vertical, isEditing ? 4 : 0)
-                .background(
-                    isEditing ? tint.opacity(0.36) : Color.clear,
-                    in: Capsule()
-                )
-
-                if isEditing {
-                    Text("上下滑动调节 · 确定/返回完成")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
-                }
-            }
-        }
-        .buttonStyle(TVPillButtonStyle(isSelected: isEditing, tint: tint))
-        .focused(focusBinding, equals: focusID)
-        .overlay {
-            #if canImport(UIKit)
-            if isEditing {
-                TVWheelCaptureOverlay(
-                    onStep: { delta in
-                        guard (delta > 0 && canIncrement) || (delta < 0 && canDecrement) else { return }
-                        onStep(delta)
-                        TVWheelSoundPlayer.shared.playStepTick()
-                    },
-                    onExitEditing: {
-                        TVWheelSoundPlayer.shared.playStepTick()
-                        isEditing = false
+            },
+            onExitEditing: {
+                guard isEditing else { return }
+                isEditing = false
+                TVWheelSoundPlayer.shared.playStepTick()
+                focusBinding.wrappedValue = focusID
+            },
+            onStep: { delta in
+                guard (delta > 0 && canIncrement) || (delta < 0 && canDecrement) else { return }
+                onStep(delta)
+                TVWheelSoundPlayer.shared.playStepTick()
+            },
+            onFocusChanged: { focused in
+                if focused {
+                    if focusBinding.wrappedValue != focusID {
                         focusBinding.wrappedValue = focusID
-                        Task { @MainActor in
-                            await Task.yield()
-                            focusBinding.wrappedValue = focusID
-                        }
                     }
-                )
+                } else if isEditing {
+                    isEditing = false
+                }
             }
-            #endif
-        }
+        )
+        .fixedSize()
         .onChange(of: focusBinding.wrappedValue) { _, newFocus in
             if isEditing && newFocus != nil && newFocus != focusID {
                 isEditing = false
@@ -187,45 +159,114 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
         .onDisappear {
             isEditing = false
         }
+        #else
+        Button {
+            if canIncrement {
+                onStep(1)
+            } else if canDecrement {
+                onStep(-1)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if let title, !title.isEmpty {
+                    Text(title)
+                        .font(.callout.weight(.medium))
+                }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.bold))
+                Text(valueText)
+                    .font(.callout.monospacedDigit().weight(.semibold))
+            }
+        }
+        .buttonStyle(TVPillButtonStyle(isSelected: isEditing, tint: tint))
+        .focusEffectDisabled()
+        .focused(focusBinding, equals: focusID)
+        #endif
     }
 }
 
 #if canImport(UIKit)
-private struct TVWheelCaptureOverlay: UIViewRepresentable {
-    let onStep: (Int) -> Void
+private struct TVWheelPillRepresentable: UIViewRepresentable {
+    let title: String?
+    let valueText: String
+    let canDecrement: Bool
+    let canIncrement: Bool
+    let tint: UIColor
+    let isEditing: Bool
+    let isTargetFocus: Bool
+    let onEnterEditing: () -> Void
     let onExitEditing: () -> Void
+    let onStep: (Int) -> Void
+    let onFocusChanged: (Bool) -> Void
 
-    func makeUIView(context: Context) -> TVWheelCaptureUIView {
-        let view = TVWheelCaptureUIView()
-        view.onStep = onStep
-        view.onExitEditing = onExitEditing
+    final class Coordinator {
+        var wasTargetFocus = false
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> TVWheelPillUIView {
+        let view = TVWheelPillUIView()
+        applyState(to: view)
         return view
     }
 
-    func updateUIView(_ uiView: TVWheelCaptureUIView, context: Context) {
-        uiView.onStep = onStep
+    func updateUIView(_ uiView: TVWheelPillUIView, context: Context) {
+        applyState(to: viewOrSelf: uiView)
+        if isTargetFocus && !context.coordinator.wasTargetFocus && !uiView.isFocused {
+            uiView.requestFocus()
+        }
+        context.coordinator.wasTargetFocus = isTargetFocus
+    }
+
+    private func applyState(to uiView: TVWheelPillUIView) {
+        uiView.onEnterEditing = onEnterEditing
         uiView.onExitEditing = onExitEditing
-        uiView.claimFocusIfNeeded()
+        uiView.onStep = onStep
+        uiView.onFocusChanged = onFocusChanged
+        uiView.configure(
+            title: title,
+            valueText: valueText,
+            canDecrement: canDecrement,
+            canIncrement: canIncrement,
+            tint: tint,
+            isEditing: isEditing
+        )
+    }
+
+    private func applyState(to viewOrSelf uiView: TVWheelPillUIView) {
+        applyState(to: uiView)
     }
 }
 
 @MainActor
-private final class TVWheelCaptureUIView: UIView {
-    var onStep: ((Int) -> Void)?
+private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
+    var onEnterEditing: (() -> Void)?
     var onExitEditing: (() -> Void)?
+    var onStep: ((Int) -> Void)?
+    var onFocusChanged: ((Bool) -> Void)?
+
+    private var isEditing = false
+    private var canDecrement = true
+    private var canIncrement = true
+    private var tintColorValue: UIColor = .systemBlue
+
+    private let contentStack = UIStackView()
+    private let titleLabel = UILabel()
+    private let topChevron = UIImageView()
+    private let valueLabel = UILabel()
+    private let bottomChevron = UIImageView()
 
     private var lastPanY: CGFloat = 0
     private var accumulatedDeltaY: CGFloat = 0
     private let stepThreshold: CGFloat = 28
+    private var pendingSuppressedEndPressTypes: Set<UIPress.PressType> = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
-        isOpaque = false
-
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
-        addGestureRecognizer(pan)
+        setupViews()
     }
 
     @available(*, unavailable)
@@ -235,20 +276,118 @@ private final class TVWheelCaptureUIView: UIView {
 
     override var canBecomeFocused: Bool { true }
 
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        claimFocusIfNeeded()
+    private func setupViews() {
+        translatesAutoresizingMaskIntoConstraints = false
+        #if os(tvOS)
+        if #available(tvOS 15.0, *) {
+            focusEffect = nil
+        }
+        #endif
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = false
+
+        contentStack.axis = .horizontal
+        contentStack.alignment = .center
+        contentStack.spacing = 8
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentStack)
+
+        titleLabel.font = .preferredFont(forTextStyle: .callout)
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        topChevron.contentMode = .scaleAspectFit
+        topChevron.setContentHuggingPriority(.required, for: .horizontal)
+
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 28, weight: .semibold)
+        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
+        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        bottomChevron.contentMode = .scaleAspectFit
+        bottomChevron.setContentHuggingPriority(.required, for: .horizontal)
+
+        contentStack.addArrangedSubview(titleLabel)
+        contentStack.addArrangedSubview(topChevron)
+        contentStack.addArrangedSubview(valueLabel)
+        contentStack.addArrangedSubview(bottomChevron)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 50),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            contentStack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            contentStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            topChevron.widthAnchor.constraint(equalToConstant: 18),
+            topChevron.heightAnchor.constraint(equalToConstant: 18),
+            bottomChevron.widthAnchor.constraint(equalToConstant: 18),
+            bottomChevron.heightAnchor.constraint(equalToConstant: 18)
+        ])
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+        pan.delegate = self
+        addGestureRecognizer(pan)
+
+        updateAppearance(animated: false)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2.0
+    }
+
+    func configure(
+        title: String?,
+        valueText: String,
+        canDecrement: Bool,
+        canIncrement: Bool,
+        tint: UIColor,
+        isEditing: Bool
+    ) {
+        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        titleLabel.text = trimmedTitle
+        titleLabel.isHidden = trimmedTitle.isEmpty
+        valueLabel.text = valueText
+
+        self.canDecrement = canDecrement
+        self.canIncrement = canIncrement
+        self.tintColorValue = tint
+        self.isEditing = isEditing
+
+        let config = UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)
+        if isEditing {
+            topChevron.image = UIImage(systemName: "chevron.up", withConfiguration: config)
+            bottomChevron.image = UIImage(systemName: "chevron.down", withConfiguration: config)
+            bottomChevron.isHidden = false
+        } else {
+            topChevron.image = UIImage(systemName: "chevron.up.chevron.down", withConfiguration: config)
+            bottomChevron.image = nil
+            bottomChevron.isHidden = true
+        }
+
+        updateAppearance(animated: false)
+        invalidateIntrinsicContentSize()
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        let nowFocused = isFocused
+        coordinator.addCoordinatedAnimations({
+            self.updateAppearance(animated: false)
+        }, completion: nil)
+        Task { @MainActor [weak self] in
+            self?.onFocusChanged?(nowFocused)
+        }
     }
 
     override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
-        // Lock focus inside the wheel control until Select or Menu exits editing mode.
-        if context.previouslyFocusedItem === self, context.nextFocusedItem !== self {
+        if isEditing, context.previouslyFocusedItem === self, context.nextFocusedItem !== self {
             return false
         }
         return true
     }
 
-    func claimFocusIfNeeded() {
+    func requestFocus() {
         guard window != nil else { return }
         Task { @MainActor [weak self] in
             await Task.yield()
@@ -259,7 +398,65 @@ private final class TVWheelCaptureUIView: UIView {
         }
     }
 
+    private func updateAppearance(animated: Bool) {
+        let apply = {
+            if self.isEditing {
+                self.backgroundColor = self.tintColorValue
+                self.layer.borderColor = UIColor.white.cgColor
+                self.layer.borderWidth = 3
+                self.transform = CGAffineTransform(scaleX: 1.07, y: 1.07)
+                self.layer.shadowColor = self.tintColorValue.cgColor
+                self.layer.shadowOpacity = 0.45
+                self.layer.shadowRadius = 14
+                self.layer.shadowOffset = CGSize(width: 0, height: 6)
+
+                self.titleLabel.textColor = .white
+                self.valueLabel.textColor = .white
+                self.topChevron.tintColor = self.canIncrement ? .white : UIColor.white.withAlphaComponent(0.35)
+                self.bottomChevron.tintColor = self.canDecrement ? .white : UIColor.white.withAlphaComponent(0.35)
+            } else if self.isFocused {
+                self.backgroundColor = .white
+                self.layer.borderColor = UIColor.white.cgColor
+                self.layer.borderWidth = 3
+                self.transform = CGAffineTransform(scaleX: 1.06, y: 1.06)
+                self.layer.shadowColor = UIColor.white.cgColor
+                self.layer.shadowOpacity = 0.22
+                self.layer.shadowRadius = 12
+                self.layer.shadowOffset = CGSize(width: 0, height: 6)
+
+                self.titleLabel.textColor = .black
+                self.valueLabel.textColor = .black
+                self.topChevron.tintColor = UIColor.black.withAlphaComponent(0.7)
+                self.bottomChevron.tintColor = UIColor.black.withAlphaComponent(0.7)
+            } else {
+                self.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+                self.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+                self.layer.borderWidth = 1
+                self.transform = .identity
+                self.layer.shadowOpacity = 0
+
+                self.titleLabel.textColor = .white
+                self.valueLabel.textColor = .white
+                self.topChevron.tintColor = UIColor.white.withAlphaComponent(0.72)
+                self.bottomChevron.tintColor = UIColor.white.withAlphaComponent(0.72)
+            }
+        }
+
+        if animated {
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    // MARK: - Gesture & Remote Presses
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        isEditing
+    }
+
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        guard isEditing else { return }
         let point = recognizer.translation(in: self)
         switch recognizer.state {
         case .began:
@@ -287,20 +484,27 @@ private final class TVWheelCaptureUIView: UIView {
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var handled = false
         for press in presses {
-            switch press.type {
-            case .upArrow:
-                onStep?(1)
+            if isEditing {
+                switch press.type {
+                case .upArrow:
+                    onStep?(1)
+                    handled = true
+                case .downArrow:
+                    onStep?(-1)
+                    handled = true
+                case .leftArrow, .rightArrow:
+                    handled = true
+                case .select, .menu:
+                    pendingSuppressedEndPressTypes.insert(press.type)
+                    onExitEditing?()
+                    handled = true
+                default:
+                    break
+                }
+            } else if press.type == .select {
+                pendingSuppressedEndPressTypes.insert(press.type)
+                onEnterEditing?()
                 handled = true
-            case .downArrow:
-                onStep?(-1)
-                handled = true
-            case .leftArrow, .rightArrow:
-                handled = true
-            case .select, .menu:
-                onExitEditing?()
-                handled = true
-            default:
-                break
             }
         }
         if !handled {
@@ -309,31 +513,32 @@ private final class TVWheelCaptureUIView: UIView {
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let shouldConsume = presses.contains {
-            switch $0.type {
-            case .upArrow, .downArrow, .leftArrow, .rightArrow, .select, .menu:
-                return true
-            default:
-                return false
-            }
-        }
-        if !shouldConsume {
-            super.pressesEnded(presses, with: event)
-        }
+        if consumeSuppressedOrEditingPresses(presses) { return }
+        super.pressesEnded(presses, with: event)
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let shouldConsume = presses.contains {
-            switch $0.type {
-            case .upArrow, .downArrow, .leftArrow, .rightArrow, .select, .menu:
-                return true
-            default:
-                return false
+        if consumeSuppressedOrEditingPresses(presses) { return }
+        super.pressesCancelled(presses, with: event)
+    }
+
+    private func consumeSuppressedOrEditingPresses(_ presses: Set<UIPress>) -> Bool {
+        var consumed = false
+        for press in presses {
+            if pendingSuppressedEndPressTypes.remove(press.type) != nil {
+                consumed = true
+            } else if isEditing {
+                switch press.type {
+                case .upArrow, .downArrow, .leftArrow, .rightArrow, .select, .menu:
+                    consumed = true
+                default:
+                    break
+                }
+            } else if press.type == .select {
+                consumed = true
             }
         }
-        if !shouldConsume {
-            super.pressesCancelled(presses, with: event)
-        }
+        return consumed
     }
 }
 #endif

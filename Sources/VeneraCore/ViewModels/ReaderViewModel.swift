@@ -47,6 +47,7 @@ public final class ReaderViewModel {
     public var currentPageIndex: Int = 0
 
     public var readingMode: ReadingMode
+    public var pagedDirection: PagedDirectionMode
     public var scrollDirection: ScrollDirectionMode
     public var webtoonWidthRatio: Double
     public var isJogWheelEnabled: Bool
@@ -56,6 +57,18 @@ public final class ReaderViewModel {
     public var isOverlayVisible: Bool = false
     public private(set) var pageAspectRatios: [Int: Double] = [:]
     public private(set) var webtoonJumpRequest: (pageIndex: Int, token: UUID)?
+
+    public var readingModeCategory: ReaderModeCategory {
+        readingMode.category
+    }
+
+    public var supportsPageWidthAdjustment: Bool {
+        readingMode.supportsPageWidthAdjustment
+    }
+
+    public var isPagedTurnRightToLeft: Bool {
+        pagedDirection == .rightToLeft
+    }
 
     // MARK: - Arc Timeline Preview State
 
@@ -135,11 +148,20 @@ public final class ReaderViewModel {
         self.userDefaultsSuiteName = userDefaultsSuiteName
 
         let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        let initialMode: ReadingMode
         if let rawMode = defaults.string(forKey: Self.readingModeDefaultsKey),
            let savedMode = ReadingMode(rawValue: rawMode) {
-            self.readingMode = savedMode
+            initialMode = savedMode
         } else {
-            self.readingMode = .leftToRight
+            initialMode = .leftToRight
+        }
+        self.readingMode = initialMode
+
+        if let rawPagedDirection = defaults.string(forKey: ReaderPreferenceKeys.pagedDirection),
+           let savedPagedDirection = PagedDirectionMode(rawValue: rawPagedDirection) {
+            self.pagedDirection = savedPagedDirection
+        } else {
+            self.pagedDirection = initialMode.defaultPagedDirection
         }
 
         if let rawDirection = defaults.string(forKey: ReaderPreferenceKeys.scrollDirection),
@@ -304,23 +326,41 @@ public final class ReaderViewModel {
 
     // MARK: - Page Navigation & Reading Mode
 
-    /// Returns 1 page index (single/webtoon mode or wide double-spread page) or 2 page indices
-    /// for double-page reading mode.
+    /// Returns 1 page index (single/webtoon mode, solo cover page `0`, or wide double-spread page)
+    /// or 2 page indices for double-page reading mode (`[1, 2]`, `[3, 4]`, ...).
     public var displayedPageIndices: [Int] {
         guard !pages.isEmpty else { return [] }
         let current = max(0, min(pages.count - 1, currentPageIndex))
         guard readingMode.isDoublePage else { return [current] }
+        let spreads = doublePageSpreads()
+        return spreads.first(where: { $0.contains(current) }) ?? [current]
+    }
 
-        if let currentRatio = pageAspectRatios[current], currentRatio > 1.15 {
-            return [current]
+    /// Computes canonical spread groups for double-page mode:
+    /// index `0` (cover / page 1) always displays solo `[0]`; pages `>= 1` pair `[1, 2]`, `[3, 4]`, ...
+    /// while isolating any wide landscape scan (`aspectRatio > 1.15`) on its own page.
+    private func doublePageSpreads() -> [[Int]] {
+        guard !pages.isEmpty else { return [] }
+        var spreads: [[Int]] = [[0]]
+        var idx = 1
+        while idx < pages.count {
+            if let ratio = pageAspectRatios[idx], ratio > 1.15 {
+                spreads.append([idx])
+                idx += 1
+            } else if idx + 1 < pages.count {
+                if let nextRatio = pageAspectRatios[idx + 1], nextRatio > 1.15 {
+                    spreads.append([idx])
+                    idx += 1
+                } else {
+                    spreads.append([idx, idx + 1])
+                    idx += 2
+                }
+            } else {
+                spreads.append([idx])
+                idx += 1
+            }
         }
-
-        let next = current + 1
-        guard next < pages.count else { return [current] }
-        if let nextRatio = pageAspectRatios[next], nextRatio > 1.15 {
-            return [current]
-        }
-        return [current, next]
+        return spreads
     }
 
     public func updatePageAspectRatio(_ ratio: Double, forPageAt index: Int) {
@@ -358,9 +398,23 @@ public final class ReaderViewModel {
 
     public func goToNextPage() async {
         guard !pages.isEmpty else { return }
-        let step = readingMode.isDoublePage ? max(1, displayedPageIndices.count) : 1
-        if currentPageIndex + step < pages.count {
-            goToPage(currentPageIndex + step)
+        if readingMode.isDoublePage {
+            let spreads = doublePageSpreads()
+            let current = max(0, min(pages.count - 1, currentPageIndex))
+            if let spreadIdx = spreads.firstIndex(where: { $0.contains(current) }),
+               spreadIdx + 1 < spreads.count,
+               let nextTarget = spreads[spreadIdx + 1].first {
+                goToPage(nextTarget)
+                return
+            }
+            if hasNextChapter {
+                await nextChapter()
+            }
+            return
+        }
+
+        if currentPageIndex + 1 < pages.count {
+            goToPage(currentPageIndex + 1)
         } else if hasNextChapter {
             await nextChapter()
         }
@@ -368,19 +422,23 @@ public final class ReaderViewModel {
 
     public func goToPreviousPage() async {
         guard !pages.isEmpty else { return }
-        if currentPageIndex > 0 {
-            if !readingMode.isDoublePage {
-                goToPage(currentPageIndex - 1)
-            } else {
-                let prev = currentPageIndex - 1
-                if prev == 0 {
-                    goToPage(0)
-                } else if (pageAspectRatios[prev] ?? 0) > 1.15 || (pageAspectRatios[prev - 1] ?? 0) > 1.15 {
-                    goToPage(prev)
-                } else {
-                    goToPage(max(0, currentPageIndex - 2))
-                }
+        if readingMode.isDoublePage {
+            let spreads = doublePageSpreads()
+            let current = max(0, min(pages.count - 1, currentPageIndex))
+            if let spreadIdx = spreads.firstIndex(where: { $0.contains(current) }),
+               spreadIdx > 0,
+               let prevTarget = spreads[spreadIdx - 1].first {
+                goToPage(prevTarget)
+                return
             }
+            if hasPreviousChapter {
+                await previousChapter(jumpToLastPage: true)
+            }
+            return
+        }
+
+        if currentPageIndex > 0 {
+            goToPage(currentPageIndex - 1)
         } else if hasPreviousChapter {
             await previousChapter(jumpToLastPage: true)
         }
@@ -393,11 +451,61 @@ public final class ReaderViewModel {
         readingMode = mode
         let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         defaults.set(mode.rawValue, forKey: Self.readingModeDefaultsKey)
+        if mode.isPaged {
+            let syncedDirection = mode.defaultPagedDirection
+            pagedDirection = syncedDirection
+            defaults.set(syncedDirection.rawValue, forKey: ReaderPreferenceKeys.pagedDirection)
+        }
         if mode == .webtoon {
             webtoonJumpRequest = (pageIndex: currentPageIndex, token: UUID())
         }
         if !pages.isEmpty {
             preloadWindow(around: currentPageIndex)
+        }
+    }
+
+    /// Selects one of the 4 top-level reading modes (`单页阅读`, `左右双页`, `右左双页`, `纵向滚动`).
+    /// - `singlePage`: preserves the current `pagedDirection`.
+    /// - `doublePageLeftToRight` / `doublePageRightToLeft`: updates `pagedDirection` to match the spread default (`从左到右` / `从右到左`), which can subsequently be overridden independently via `setPagedDirection(_:)`.
+    public func selectModeCategory(_ category: ReaderModeCategory) {
+        if isTimelinePreviewActive {
+            cancelTimelinePreview()
+        }
+        let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        let targetMode: ReadingMode
+        switch category {
+        case .singlePage:
+            targetMode = category.readingMode(pagedDirection: pagedDirection)
+        case .doublePageLeftToRight:
+            targetMode = .doublePageLeftToRight
+            pagedDirection = .leftToRight
+            defaults.set(PagedDirectionMode.leftToRight.rawValue, forKey: ReaderPreferenceKeys.pagedDirection)
+        case .doublePageRightToLeft:
+            targetMode = .doublePageRightToLeft
+            pagedDirection = .rightToLeft
+            defaults.set(PagedDirectionMode.rightToLeft.rawValue, forKey: ReaderPreferenceKeys.pagedDirection)
+        case .webtoon:
+            targetMode = .webtoon
+        }
+        readingMode = targetMode
+        defaults.set(targetMode.rawValue, forKey: Self.readingModeDefaultsKey)
+        if targetMode == .webtoon {
+            webtoonJumpRequest = (pageIndex: currentPageIndex, token: UUID())
+        }
+        if !pages.isEmpty {
+            preloadWindow(around: currentPageIndex)
+        }
+    }
+
+    /// Updates page-turning direction (`从左到右` / `从右到左`) for paged modes without changing double-page spread order.
+    public func setPagedDirection(_ direction: PagedDirectionMode) {
+        pagedDirection = direction
+        let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+        defaults.set(direction.rawValue, forKey: ReaderPreferenceKeys.pagedDirection)
+        if readingMode.isSinglePage {
+            let syncedMode = ReadingMode.singlePage(rightToLeft: direction == .rightToLeft)
+            readingMode = syncedMode
+            defaults.set(syncedMode.rawValue, forKey: Self.readingModeDefaultsKey)
         }
     }
 

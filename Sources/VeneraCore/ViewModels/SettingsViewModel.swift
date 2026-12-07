@@ -58,7 +58,11 @@ public final class SettingsViewModel {
     private var supportedFieldsBySourceKey: [String: [ComicListDisplayField]] = [:]
 
     public var formattedCacheUsage: String {
-        ByteCountFormatter.string(fromByteCount: cacheUsageBytes, countStyle: .file)
+        ByteCountFormatter.string(fromByteCount: cacheUsageBytes, countStyle: .memory)
+    }
+
+    public var maxCacheSizeBytes: Int64 {
+        Int64(maxCacheSizeMB) * 1024 * 1024
     }
 
     public var formattedLastCacheCleanup: String? {
@@ -67,6 +71,11 @@ public final class SettingsViewModel {
         formatter.dateFormat = "MM-dd HH:mm"
         return formatter.string(from: lastCacheCleanupAt)
     }
+
+    // MARK: - App-Level Proxy State
+
+    public var proxyConfig: GlobalProxyConfiguration
+    public private(set) var perSourceProxyPolicies: [String: SourceProxyPolicy]
 
     // MARK: - LAN QR Companion State
 
@@ -161,6 +170,22 @@ public final class SettingsViewModel {
         } else {
             self.showHelperCaptions = true
         }
+
+        if let proxyData = defaults.data(forKey: ProxyPreferences.globalConfigKey),
+           let decodedProxy = try? JSONDecoder().decode(GlobalProxyConfiguration.self, from: proxyData) {
+            self.proxyConfig = decodedProxy
+        } else {
+            self.proxyConfig = GlobalProxyConfiguration()
+        }
+
+        if let policiesData = defaults.data(forKey: ProxyPreferences.perSourcePoliciesKey),
+           let decodedPolicies = try? JSONDecoder().decode([String: SourceProxyPolicy].self, from: policiesData) {
+            self.perSourceProxyPolicies = decodedPolicies
+        } else {
+            self.perSourceProxyPolicies = [:]
+        }
+
+        syncProxyConfigurationToNetworkClient()
     }
 
     // MARK: - Source List Sync & Operations
@@ -420,7 +445,11 @@ public final class SettingsViewModel {
             maxAgeDays: cacheMaxAgeDays
         )
         await imageCache.setMaxDiskSizeMB(clamped)
-        await refreshCacheUsage()
+        if autoClearCacheEnabled {
+            _ = await performAutomaticCacheCleanup(force: false)
+        } else {
+            await refreshCacheUsage()
+        }
     }
 
     public func setAutoClearCacheEnabled(_ enabled: Bool) async {
@@ -446,7 +475,11 @@ public final class SettingsViewModel {
             maxAgeDays: clamped
         )
         await imageCache.setMaxDiskAgeDays(clamped)
-        await refreshCacheUsage()
+        if autoClearCacheEnabled {
+            _ = await performAutomaticCacheCleanup(force: false)
+        } else {
+            await refreshCacheUsage()
+        }
     }
 
     @discardableResult
@@ -629,6 +662,102 @@ public final class SettingsViewModel {
         if let data = try? JSONEncoder().encode(perSourceListDisplayFields) {
             defaults.set(data, forKey: ComicListDisplayPreferences.perSourceDisplayFieldsKey)
         }
+    }
+
+    // MARK: - App-Level Proxy Configuration
+
+    public func updateProxyConfig(_ config: GlobalProxyConfiguration) {
+        var sanitized = config
+        sanitized.host = config.trimmedHost
+        if !(1...65535).contains(sanitized.port) {
+            sanitized.port = 7890
+        }
+        sanitized.username = config.trimmedUsername
+        if sanitized.username == nil {
+            sanitized.password = nil
+        }
+        proxyConfig = sanitized
+        if let data = try? JSONEncoder().encode(sanitized) {
+            defaults.set(data, forKey: ProxyPreferences.globalConfigKey)
+        }
+        syncProxyConfigurationToNetworkClient()
+    }
+
+    public func setProxyEnabled(_ enabled: Bool) {
+        var next = proxyConfig
+        next.isEnabled = enabled
+        updateProxyConfig(next)
+    }
+
+    public func setProxyType(_ type: ProxyType) {
+        var next = proxyConfig
+        next.type = type
+        updateProxyConfig(next)
+    }
+
+    public func setProxyEndpoint(host: String, port: Int) {
+        var next = proxyConfig
+        next.host = host
+        next.port = port
+        updateProxyConfig(next)
+    }
+
+    public func setProxyCredentials(username: String?, password: String?) {
+        var next = proxyConfig
+        next.username = username
+        next.password = password
+        updateProxyConfig(next)
+    }
+
+    public func resetProxyConfig() {
+        updateProxyConfig(GlobalProxyConfiguration())
+    }
+
+    public func proxyPolicy(for sourceKey: String) -> SourceProxyPolicy {
+        guard let trimmed = normalizedSourceKey(sourceKey) else {
+            return .followGlobal
+        }
+        return perSourceProxyPolicies[trimmed] ?? .followGlobal
+    }
+
+    public func setProxyPolicy(_ policy: SourceProxyPolicy, for sourceKey: String) {
+        guard let trimmed = normalizedSourceKey(sourceKey) else { return }
+        if policy == .followGlobal {
+            perSourceProxyPolicies.removeValue(forKey: trimmed)
+        } else {
+            perSourceProxyPolicies[trimmed] = policy
+        }
+        if let data = try? JSONEncoder().encode(perSourceProxyPolicies) {
+            defaults.set(data, forKey: ProxyPreferences.perSourcePoliciesKey)
+        }
+        syncProxyConfigurationToNetworkClient()
+    }
+
+    public func isProxyEffectivelyActive(for sourceKey: String?) -> Bool {
+        networkClient.shouldUseProxy(for: sourceKey)
+    }
+
+    public func effectiveProxyStatusText(for sourceKey: String) -> String {
+        let policy = proxyPolicy(for: sourceKey)
+        switch policy {
+        case .followGlobal:
+            return proxyConfig.isEffectivelyActive
+                ? "跟随全局（已开启 · \(proxyConfig.trimmedHost):\(proxyConfig.port)）"
+                : (proxyConfig.isEnabled ? "跟随全局（未配置服务器）" : "跟随全局（已关闭）")
+        case .direct:
+            return "直连（不使用代理）"
+        case .proxied:
+            return proxyConfig.isValidEndpoint
+                ? "使用代理（\(proxyConfig.trimmedHost):\(proxyConfig.port)）"
+                : "使用代理（需先配置全局服务器）"
+        }
+    }
+
+    public func syncProxyConfigurationToNetworkClient() {
+        networkClient.configureProxy(
+            globalConfig: proxyConfig,
+            perSourcePolicies: perSourceProxyPolicies
+        )
     }
 
     // MARK: - LAN QR Companion Server

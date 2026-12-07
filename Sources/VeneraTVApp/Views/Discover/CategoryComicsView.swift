@@ -18,31 +18,52 @@ struct CategoryComicsView: View {
     @FocusState private var focusedItem: CategoryComicsFocusID?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
-                if !viewModel.categoryOptionGroups.isEmpty {
-                    filterGroupsBar
-                }
+        ScrollViewReader { verticalProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 32) {
+                    Color.clear
+                        .frame(height: 1)
+                        .id("category-comics-scroll-top")
 
-                if viewModel.isLoadingCategory && viewModel.categoryComics.isEmpty {
-                    ProgressView("正在加载分类漫画…")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 120)
-                } else if let error = viewModel.categoryErrorMessage, viewModel.categoryComics.isEmpty {
-                    TVErrorRetryView(message: error) {
-                        Task { await viewModel.reloadSelectedCategoryComics() }
+                    if !viewModel.categoryOptionGroups.isEmpty {
+                        filterGroupsBar
                     }
-                } else if viewModel.categoryComics.isEmpty {
-                    TVEmptyStateView(
-                        systemImage: "books.vertical",
-                        title: "该分类下暂无漫画",
-                        message: appViewModel.showHelperCaptions ? "尝试调整筛选条件或返回上一级重新选择。" : ""
-                    )
-                } else {
-                    comicsGridSection
+
+                    if viewModel.isLoadingCategory && viewModel.categoryComics.isEmpty {
+                        ProgressView("正在加载分类漫画…")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 120)
+                    } else if let error = viewModel.categoryErrorMessage, viewModel.categoryComics.isEmpty {
+                        TVErrorRetryView(message: error) {
+                            Task { await viewModel.reloadSelectedCategoryComics() }
+                        }
+                    } else if viewModel.categoryComics.isEmpty {
+                        TVEmptyStateView(
+                            systemImage: "books.vertical",
+                            title: "该分类下暂无漫画",
+                            message: appViewModel.showHelperCaptions ? "尝试调整筛选条件或返回上一级重新选择。" : ""
+                        )
+                    } else {
+                        comicsGridSection
+                    }
+                }
+                .padding(.vertical, TVLayout.verticalPadding)
+            }
+            .onChange(of: focusedItem) { oldValue, newValue in
+                let shouldReset = TVScrollResetPolicy.shouldScrollToTop(
+                    oldValue: oldValue,
+                    newValue: newValue,
+                    orderedRows: orderedRows,
+                    gridColumns: appViewModel.listColumnsPerRow,
+                    isTopResetRow: { $0 == orderedRows.first },
+                    isMultiRowGrid: { $0 == .comicsGrid }
+                )
+                if shouldReset {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        verticalProxy.scrollTo("category-comics-scroll-top", anchor: .top)
+                    }
                 }
             }
-            .padding(.vertical, TVLayout.verticalPadding)
         }
         .toolbar(.hidden, for: .navigationBar)
         .tvRowFocusNavigation(
@@ -125,6 +146,10 @@ struct CategoryComicsView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 14) {
+                        Color.clear
+                            .frame(width: 0, height: 0)
+                            .id("cat-opt-\(groupIndex)-leading")
+
                         ForEach(Array(group.options.enumerated()), id: \.element.id) { optIdx, option in
                             let item = CategoryComicsFocusID(row: .optionGroup(groupIndex), index: optIdx, id: option.value)
                             Button(option.label) {
@@ -138,12 +163,16 @@ struct CategoryComicsView: View {
                         }
                     }
                     .padding(.horizontal, TVLayout.horizontalPadding)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 12)
                 }
                 .onChange(of: focusedItem) { _, newValue in
                     if let newValue, newValue.row == .optionGroup(groupIndex) {
                         withAnimation(.easeInOut(duration: 0.2)) {
-                            proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                            if newValue.index == 0 {
+                                proxy.scrollTo("cat-opt-\(groupIndex)-leading", anchor: .leading)
+                            } else {
+                                proxy.scrollTo(newValue, anchor: .center)
+                            }
                         }
                     }
                 }
@@ -206,31 +235,52 @@ struct RankingComicsView: View {
     @FocusState private var focusedItem: RankingComicsFocusID?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
-                if let options = viewModel.rankingDescriptor?.options, !options.isEmpty {
-                    rankingOptionsBar(options: options)
-                }
+        ScrollViewReader { verticalProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 32) {
+                    Color.clear
+                        .frame(height: 1)
+                        .id("ranking-comics-scroll-top")
 
-                if viewModel.isLoadingRanking && viewModel.rankingComics.isEmpty {
-                    ProgressView("正在加载排行榜…")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 120)
-                } else if let error = viewModel.rankingErrorMessage, viewModel.rankingComics.isEmpty {
-                    TVErrorRetryView(message: error) {
-                        Task { await viewModel.loadRankings(refresh: true) }
+                    if let options = viewModel.rankingDescriptor?.options, !options.isEmpty {
+                        rankingOptionsBar(options: options)
                     }
-                } else if viewModel.rankingComics.isEmpty {
-                    TVEmptyStateView(
-                        systemImage: "chart.bar",
-                        title: "暂无排行数据",
-                        message: appViewModel.showHelperCaptions ? "点击上方选项重试加载排行榜。" : ""
-                    )
-                } else {
-                    rankingGridSection
+
+                    if viewModel.isLoadingRanking && viewModel.rankingComics.isEmpty {
+                        ProgressView("正在加载排行榜…")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 120)
+                    } else if let error = viewModel.rankingErrorMessage, viewModel.rankingComics.isEmpty {
+                        TVErrorRetryView(message: error) {
+                            Task { await viewModel.loadRankings(refresh: true) }
+                        }
+                    } else if viewModel.rankingComics.isEmpty {
+                        TVEmptyStateView(
+                            systemImage: "chart.bar",
+                            title: "暂无排行数据",
+                            message: appViewModel.showHelperCaptions ? "点击上方选项重试加载排行榜。" : ""
+                        )
+                    } else {
+                        rankingGridSection
+                    }
+                }
+                .padding(.vertical, TVLayout.verticalPadding)
+            }
+            .onChange(of: focusedItem) { oldValue, newValue in
+                let shouldReset = TVScrollResetPolicy.shouldScrollToTop(
+                    oldValue: oldValue,
+                    newValue: newValue,
+                    orderedRows: orderedRows,
+                    gridColumns: appViewModel.listColumnsPerRow,
+                    isTopResetRow: { $0 == orderedRows.first },
+                    isMultiRowGrid: { $0 == .comicsGrid }
+                )
+                if shouldReset {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        verticalProxy.scrollTo("ranking-comics-scroll-top", anchor: .top)
+                    }
                 }
             }
-            .padding(.vertical, TVLayout.verticalPadding)
         }
         .toolbar(.hidden, for: .navigationBar)
         .task(id: viewModel.selectedSourceKey) {
@@ -249,6 +299,10 @@ struct RankingComicsView: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
+                    Color.clear
+                        .frame(width: 0, height: 0)
+                        .id("ranking-leading")
+
                     ForEach(Array(options.enumerated()), id: \.element.id) { idx, option in
                         let item = RankingComicsFocusID(row: .options, index: idx, id: option.value)
                         Button(option.label) {
@@ -264,12 +318,16 @@ struct RankingComicsView: View {
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
-                .padding(.vertical, 6)
+                .padding(.vertical, 12)
             }
             .onChange(of: focusedItem) { _, newValue in
                 if let newValue, newValue.row == .options {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                        if newValue.index == 0 {
+                            proxy.scrollTo("ranking-leading", anchor: .leading)
+                        } else {
+                            proxy.scrollTo(newValue, anchor: .center)
+                        }
                     }
                 }
             }

@@ -242,6 +242,10 @@ struct DiscoverView: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 18) {
+                    Color.clear
+                        .frame(width: 0, height: 0)
+                        .id("sources-leading")
+
                     let subsetKeys = viewModel.availableSources.map(\.key)
                     ForEach(Array(viewModel.availableSources.enumerated()), id: \.element.key) { index, source in
                         let item = DiscoverFocusID(row: .sources, index: index, id: source.key)
@@ -274,12 +278,16 @@ struct DiscoverView: View {
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
-                .padding(.vertical, 8)
+                .padding(.vertical, 12)
             }
             .onChange(of: focusedItem) { _, newValue in
                 if let newValue, newValue.row == .sources {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                        if newValue.index == 0 {
+                            proxy.scrollTo("sources-leading", anchor: .leading)
+                        } else {
+                            proxy.scrollTo(newValue, anchor: .center)
+                        }
                     }
                 }
             }
@@ -291,6 +299,10 @@ struct DiscoverView: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
+                    Color.clear
+                        .frame(width: 0, height: 0)
+                        .id("explore-subpages-leading")
+
                     ForEach(Array(viewModel.explorePages.enumerated()), id: \.element.id) { index, page in
                         let localizedTitle = viewModel.selectedSource?.localizedString(
                             page.title,
@@ -304,20 +316,23 @@ struct DiscoverView: View {
                             }
                         }
                         .buttonStyle(TVPillButtonStyle(
-                            isSelected: viewModel.selectedExploreIndex == index,
-                            tint: .teal
+                            isSelected: viewModel.selectedExploreIndex == index
                         ))
                         .focused($focusedItem, equals: item)
                         .id(item)
                     }
                 }
                 .padding(.horizontal, TVLayout.horizontalPadding)
-                .padding(.vertical, 6)
+                .padding(.vertical, 12)
             }
             .onChange(of: focusedItem) { _, newValue in
                 if let newValue, newValue.row == .exploreSubpages {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                        if newValue.index == 0 {
+                            proxy.scrollTo("explore-subpages-leading", anchor: .leading)
+                        } else {
+                            proxy.scrollTo(newValue, anchor: .center)
+                        }
                     }
                 }
             }
@@ -461,6 +476,10 @@ struct DiscoverView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: TVLayout.gridSpacing(forColumns: appViewModel.listColumnsPerRow)) {
+                        Color.clear
+                            .frame(width: 0, height: 0)
+                            .id("shelf-\(partIndex)-leading")
+
                         ForEach(TVLayout.indexedComics(part.comics)) { entry in
                             let cardItem = DiscoverFocusID(row: .partShelf(partIndex), index: entry.index, id: entry.id)
                             discoverComicCard(entry.comic)
@@ -469,12 +488,12 @@ struct DiscoverView: View {
                         }
                     }
                     .padding(.horizontal, TVLayout.horizontalPadding)
-                    .padding(.vertical, 16)
+                    .padding(.vertical, 22)
                 }
                 .onChange(of: focusedItem) { _, newValue in
                     if let newValue, newValue.row == .partShelf(partIndex) && newValue.index == 0 {
                         withAnimation(.easeInOut(duration: 0.2)) {
-                            proxy.scrollTo(newValue, anchor: .leading)
+                            proxy.scrollTo("shelf-\(partIndex)-leading", anchor: .leading)
                         }
                     }
                 }

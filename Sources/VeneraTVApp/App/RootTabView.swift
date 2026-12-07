@@ -2,57 +2,58 @@ import SwiftUI
 import VeneraCore
 
 /// Top-level tvOS 5-tab navigation shell (`发现` / `搜索` / `书架` / `历史` / `设置`).
+/// Uses a persistent frosted-glass top TabBar above the kept-alive tab `NavigationStack`s so
+/// swiping up from row 0 on any screen (including Settings split-view and pushed detail pages)
+/// reliably reaches the TabBar without tvOS `TabView` hiding or freezing it.
 struct RootTabView: View {
     @Bindable var appViewModel: AppViewModel
     @State private var readerPresenter = ReaderPresenter()
+    @Namespace private var tabBarFocusScope
+    @FocusState private var focusedTab: AppTab?
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            TabView(selection: $appViewModel.selectedTab) {
-                DiscoverView(
-                    appViewModel: appViewModel,
-                    viewModel: appViewModel.discoverViewModel
-                )
-                .tabItem {
-                    Label("发现", systemImage: "safari")
-                }
-                .tag(AppTab.discover)
+            VStack(spacing: 0) {
+                topTabBar
 
-                AggregatedSearchView(
-                    appViewModel: appViewModel,
-                    viewModel: appViewModel.searchViewModel
-                )
-                .tabItem {
-                    Label("搜索", systemImage: "magnifyingglass")
-                }
-                .tag(AppTab.search)
+                ZStack {
+                    tabContainer(for: .discover) {
+                        DiscoverView(
+                            appViewModel: appViewModel,
+                            viewModel: appViewModel.discoverViewModel
+                        )
+                    }
 
-                SourceBookshelfView(
-                    appViewModel: appViewModel,
-                    viewModel: appViewModel.bookshelfViewModel
-                )
-                .tabItem {
-                    Label("书架", systemImage: "books.vertical")
-                }
-                .tag(AppTab.bookshelf)
+                    tabContainer(for: .search) {
+                        AggregatedSearchView(
+                            appViewModel: appViewModel,
+                            viewModel: appViewModel.searchViewModel
+                        )
+                    }
 
-                HistoryView(
-                    appViewModel: appViewModel,
-                    viewModel: appViewModel.historyViewModel
-                )
-                .tabItem {
-                    Label("历史", systemImage: "clock")
-                }
-                .tag(AppTab.history)
+                    tabContainer(for: .bookshelf) {
+                        SourceBookshelfView(
+                            appViewModel: appViewModel,
+                            viewModel: appViewModel.bookshelfViewModel
+                        )
+                    }
 
-                SettingsView(
-                    appViewModel: appViewModel,
-                    viewModel: appViewModel.settingsViewModel
-                )
-                .tabItem {
-                    Label("设置", systemImage: "gearshape")
+                    tabContainer(for: .history) {
+                        HistoryView(
+                            appViewModel: appViewModel,
+                            viewModel: appViewModel.historyViewModel
+                        )
+                    }
+
+                    tabContainer(for: .settings) {
+                        SettingsView(
+                            appViewModel: appViewModel,
+                            viewModel: appViewModel.settingsViewModel
+                        )
+                    }
                 }
-                .tag(AppTab.settings)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .focusSection()
             }
             .environment(readerPresenter)
             .environment(appViewModel)
@@ -134,6 +135,97 @@ struct RootTabView: View {
         } message: {
             Text(appViewModel.alertErrorMessage ?? "")
         }
+    }
+
+    private var topTabBar: some View {
+        HStack(spacing: 10) {
+            ForEach(AppTab.allCases, id: \.self) { tab in
+                let meta = tabMeta(for: tab)
+                let isSelected = appViewModel.selectedTab == tab
+                Button {
+                    appViewModel.selectedTab = tab
+                } label: {
+                    Label(meta.title, systemImage: meta.systemImage)
+                }
+                .buttonStyle(TVTabBarItemButtonStyle(isSelected: isSelected))
+                .focused($focusedTab, equals: tab)
+                .prefersDefaultFocus(isSelected, in: tabBarFocusScope)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+        )
+        .padding(.horizontal, 24)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .focusSection()
+        .focusScope(tabBarFocusScope)
+        .defaultFocus($focusedTab, appViewModel.selectedTab)
+        .onChange(of: focusedTab) { _, newTab in
+            if let newTab, appViewModel.selectedTab != newTab {
+                appViewModel.selectedTab = newTab
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tabContainer<Content: View>(
+        for tab: AppTab,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let isSelected = appViewModel.selectedTab == tab
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(isSelected ? 1 : 0)
+            .allowsHitTesting(isSelected)
+            .disabled(!isSelected)
+            .accessibilityHidden(!isSelected)
+            .zIndex(isSelected ? 1 : 0)
+    }
+
+    private func tabMeta(for tab: AppTab) -> (title: String, systemImage: String) {
+        switch tab {
+        case .discover: return ("发现", "safari")
+        case .search: return ("搜索", "magnifyingglass")
+        case .bookshelf: return ("书架", "books.vertical")
+        case .history: return ("历史", "clock")
+        case .settings: return ("设置", "gearshape")
+        }
+    }
+}
+
+private struct TVTabBarItemButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout.weight(isSelected ? .semibold : .medium))
+            .foregroundStyle(isFocused ? Color.black : (isSelected ? Color.white : Color.white.opacity(0.8)))
+            .padding(.horizontal, 24)
+            .padding(.vertical, 10)
+            .background {
+                if isFocused {
+                    Capsule().fill(Color.white)
+                } else if isSelected {
+                    Capsule().fill(Color.blue.opacity(0.85))
+                } else {
+                    Capsule().fill(Color.clear)
+                }
+            }
+            .overlay(
+                Capsule()
+                    .strokeBorder(isFocused && isSelected ? Color.blue : Color.clear, lineWidth: 3)
+            )
+            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
+            .shadow(color: isFocused ? .white.opacity(0.22) : .clear, radius: 10, y: 4)
+            .focusEffectDisabled()
+            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
     }
 }
 

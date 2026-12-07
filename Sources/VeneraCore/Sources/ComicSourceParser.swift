@@ -85,6 +85,7 @@ public final class ComicSourceParser: Sendable {
         let appVersion = engine.dependencies.environment.appVersion
         let currentBaseVersion = String(appVersion.split(separator: "-").first ?? Substring(appVersion))
 
+        let sourceTag = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let singleStepJS = """
         (() => {
             \(normalized)
@@ -94,7 +95,7 @@ public final class ComicSourceParser: Sendable {
 
         let descriptor = try await engine.evaluate(
             singleStepJS,
-            sourceURL: URL(string: "venera://sources/\(className).js")
+            sourceURL: URL(string: "venera://src/\(sourceTag)/\(className).js")
         ) { value, context, _ in
             guard !value.isNull, !value.isUndefined, value.isObject else {
                 throw AppError.sourceParseError("Failed to instantiate \(className)")
@@ -126,6 +127,12 @@ public final class ComicSourceParser: Sendable {
             let sourcesObj = context.evaluateScript("ComicSource.sources")
             sourcesObj?.setObject(value, forKeyedSubscript: key as NSString)
 
+            // Install idempotent Network source-key attribution hook & register this script's unique tag.
+            context.evaluateScript(Self.networkSourceHookJS)
+            if let tagMap = context.evaluateScript("globalThis.__veneraSourceTagMap") {
+                tagMap.setObject(key, forKeyedSubscript: sourceTag as NSString)
+            }
+
             return try Self.buildDescriptor(
                 from: value,
                 key: key,
@@ -150,21 +157,101 @@ public final class ComicSourceParser: Sendable {
     public func runInit(sourceKey: String) async throws {
         try await engine.evaluateVoid("""
         (() => {
-            const s = ComicSource.sources[\(Self.jsLiteral(sourceKey))];
-            if (s && typeof s.init === 'function') {
-                return s.init();
+            const key = \(Self.jsLiteral(sourceKey));
+            globalThis.__veneraActiveSourceKey = key;
+            try {
+                const s = ComicSource.sources[key];
+                if (s && typeof s.init === 'function') {
+                    return s.init();
+                }
+            } finally {
+                if (globalThis.__veneraActiveSourceKey === key) {
+                    globalThis.__veneraActiveSourceKey = null;
+                }
             }
         })();
         """)
     }
 
     public func unregisterSource(sourceKey: String) async {
-        try? await engine.evaluateVoid("delete ComicSource.sources[\(Self.jsLiteral(sourceKey))];")
+        try? await engine.evaluateVoid("""
+        (() => {
+            const key = \(Self.jsLiteral(sourceKey));
+            delete ComicSource.sources[key];
+            if (globalThis.__veneraSourceTagMap) {
+                for (const tag of Object.keys(globalThis.__veneraSourceTagMap)) {
+                    if (globalThis.__veneraSourceTagMap[tag] === key) {
+                        delete globalThis.__veneraSourceTagMap[tag];
+                    }
+                }
+            }
+        })();
+        """)
     }
 
     public func clearAllSourcesInJS() async {
-        try? await engine.evaluateVoid("ComicSource.sources = {};")
+        try? await engine.evaluateVoid("""
+        ComicSource.sources = {};
+        if (globalThis.__veneraSourceTagMap) {
+            globalThis.__veneraSourceTagMap = Object.create(null);
+        }
+        """)
     }
+
+    private static let networkSourceHookJS = """
+    (() => {
+        if (!globalThis.__veneraSourceTagMap) {
+            globalThis.__veneraSourceTagMap = Object.create(null);
+        }
+        if (globalThis.__veneraNetworkProxyHookInstalled || typeof Network === 'undefined' || !Network) {
+            return;
+        }
+        globalThis.__veneraNetworkProxyHookInstalled = true;
+        const detectSourceKey = () => {
+            try {
+                const stack = String((new Error()).stack || '');
+                const regex = /venera:\\/\\/src\\/([a-zA-Z0-9]+)\\//g;
+                let match;
+                while ((match = regex.exec(stack)) !== null) {
+                    const mapped = globalThis.__veneraSourceTagMap[match[1]];
+                    if (mapped) {
+                        return mapped;
+                    }
+                }
+            } catch (_) {}
+            return globalThis.__veneraActiveSourceKey || null;
+        };
+        const origSendRequest = Network.sendRequest.bind(Network);
+        Network.sendRequest = async function(method, url, headers, data, extra) {
+            const sourceKey = detectSourceKey();
+            if (!sourceKey) {
+                return origSendRequest(method, url, headers, data, extra);
+            }
+            const upperMethod = String(method || '').toUpperCase();
+            let nextExtra = extra;
+            if ((upperMethod === 'GET' || upperMethod === 'HEAD')
+                && !nextExtra
+                && data
+                && typeof data === 'object'
+                && !(data instanceof ArrayBuffer)
+                && !ArrayBuffer.isView(data)) {
+                nextExtra = Object.assign({}, data, { __veneraSourceKey: sourceKey });
+            } else {
+                nextExtra = Object.assign({}, nextExtra || {}, { __veneraSourceKey: sourceKey });
+            }
+            return origSendRequest(method, url, headers, data, nextExtra);
+        };
+        const origFetchBytes = Network.fetchBytes.bind(Network);
+        Network.fetchBytes = async function(method, url, headers, data, extra) {
+            const sourceKey = detectSourceKey();
+            if (!sourceKey) {
+                return origFetchBytes(method, url, headers, data, extra);
+            }
+            const nextExtra = Object.assign({}, extra || {}, { __veneraSourceKey: sourceKey });
+            return origFetchBytes(method, url, headers, data, nextExtra);
+        };
+    })();
+    """
 
     // MARK: - Account & Authentication
 

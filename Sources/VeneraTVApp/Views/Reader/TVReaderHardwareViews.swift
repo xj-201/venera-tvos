@@ -288,7 +288,7 @@ private final class DoubleSelectDetector {
 /// while handling directional clicks, swipes (`ScrollDirectionMode`), double-select zoom + pan,
 /// Play/Pause, and outer-ring jog wheel (with optional timeline preview scrubbing).
 struct PagedReaderControlOverlay: UIViewRepresentable {
-    let readingMode: ReadingMode
+    let isPagedTurnRightToLeft: Bool
     let scrollDirection: ScrollDirectionMode
     let isJogWheelEnabled: Bool
     let isControlsLocked: Bool
@@ -321,7 +321,7 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
 
     private func updateState(of view: PagedReaderControlUIView) {
         let wasLocked = view.isControlsLocked
-        view.readingMode = readingMode
+        view.isPagedTurnRightToLeft = isPagedTurnRightToLeft
         view.scrollDirection = scrollDirection
         view.isJogWheelEnabled = isJogWheelEnabled
         view.isControlsLocked = isControlsLocked
@@ -346,7 +346,7 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
 
 @MainActor
 final class PagedReaderControlUIView: UIView {
-    var readingMode: ReadingMode = .leftToRight
+    var isPagedTurnRightToLeft: Bool = false
     var scrollDirection: ScrollDirectionMode = .natural
     var isControlsLocked: Bool = false {
         didSet {
@@ -493,10 +493,10 @@ final class PagedReaderControlUIView: UIView {
                 switch press.type {
                 case .leftArrow:
                     didHandle = true
-                    onTimelinePreviewStep?(readingMode.isRightToLeft ? 1 : -1)
+                    onTimelinePreviewStep?(isPagedTurnRightToLeft ? 1 : -1)
                 case .rightArrow:
                     didHandle = true
-                    onTimelinePreviewStep?(readingMode.isRightToLeft ? -1 : 1)
+                    onTimelinePreviewStep?(isPagedTurnRightToLeft ? -1 : 1)
                 case .upArrow:
                     didHandle = true
                     onTimelinePreviewStep?(-1)
@@ -551,14 +551,14 @@ final class PagedReaderControlUIView: UIView {
             switch press.type {
             case .leftArrow:
                 didHandle = true
-                if readingMode.isRightToLeft {
+                if isPagedTurnRightToLeft {
                     onNextPage?()
                 } else {
                     onPreviousPage?()
                 }
             case .rightArrow:
                 didHandle = true
-                if readingMode.isRightToLeft {
+                if isPagedTurnRightToLeft {
                     onPreviousPage?()
                 } else {
                     onNextPage?()
@@ -622,7 +622,7 @@ final class PagedReaderControlUIView: UIView {
                 // Natural horizontal swipe: swipe left (< 0) advances right in LTR;
                 // traditional horizontal swipe: inverted.
                 let advanceVisualRight = scrollDirection == .natural ? (dx < 0) : (dx > 0)
-                if readingMode.isRightToLeft {
+                if isPagedTurnRightToLeft {
                     if advanceVisualRight { onPreviousPage?() } else { onNextPage?() }
                 } else {
                     if advanceVisualRight { onNextPage?() } else { onPreviousPage?() }
@@ -665,7 +665,7 @@ final class PagedReaderControlUIView: UIView {
             lastPanPoint = current
             // Natural swipe left (< 0) advances visually right; traditional inverted.
             let visualStepSign: CGFloat = (scrollDirection == .natural) ? -1.0 : 1.0
-            let modeSign: CGFloat = readingMode.isRightToLeft ? -1.0 : 1.0
+            let modeSign: CGFloat = isPagedTurnRightToLeft ? -1.0 : 1.0
             previewPanAccumulator += dx * visualStepSign * modeSign
             var steps = 0
             while previewPanAccumulator >= stepThreshold {

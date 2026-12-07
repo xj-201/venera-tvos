@@ -268,24 +268,34 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
         await vm.start(initialChapterNumber: 1, initialPageNumber: 1)
         XCTAssertEqual(vm.currentChapterContext?.chapterId, "ep2")
 
-        // Double-page spread pairing + wide-image fallback
+        // Double-page solo cover (page 0 alone, spreads start at [1, 2]) + wide-image fallback
         vm.setReadingMode(.doublePageLeftToRight)
-        XCTAssertEqual(vm.displayedPageIndices, [0, 1])
+        XCTAssertEqual(vm.displayedPageIndices, [0])
+
+        await vm.goToNextPage()
+        XCTAssertEqual(vm.currentPageIndex, 1)
+        XCTAssertEqual(vm.displayedPageIndices, [1, 2])
+
+        // Mark page 2 as wide (> 1.15 aspect ratio): page 1 stands alone and wide page 2 renders alone.
+        vm.updatePageAspectRatio(1.6, forPageAt: 2)
+        XCTAssertEqual(vm.displayedPageIndices, [1])
 
         await vm.goToNextPage()
         XCTAssertEqual(vm.currentPageIndex, 2)
-
-        // Mark page 2 as wide (> 1.15 aspect ratio): must render alone.
-        vm.updatePageAspectRatio(1.6, forPageAt: 2)
         XCTAssertEqual(vm.displayedPageIndices, [2])
 
         await vm.goToNextPage()
         XCTAssertEqual(vm.currentPageIndex, 3)
         XCTAssertEqual(vm.displayedPageIndices, [3, 4])
 
-        // Stepping backwards from [3, 4] past wide page 2 stops at [2] instead of [1].
+        // Stepping backwards from [3, 4] past wide page 2 stops at [2], then [1], then solo cover [0].
         await vm.goToPreviousPage()
         XCTAssertEqual(vm.currentPageIndex, 2)
+        await vm.goToPreviousPage()
+        XCTAssertEqual(vm.currentPageIndex, 1)
+        await vm.goToPreviousPage()
+        XCTAssertEqual(vm.currentPageIndex, 0)
+        XCTAssertEqual(vm.displayedPageIndices, [0])
 
         // Webtoon jump vs scroll-sync separation
         vm.setReadingMode(.webtoon)

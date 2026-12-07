@@ -133,31 +133,41 @@ struct ComicDetailView: View {
     }
 
     private var detailScrollContent: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 40) {
-                heroHeaderSection
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 40) {
+                    heroHeaderSection
+                        .id("detail-top")
 
-                if let details = viewModel.details {
-                    if let desc = details.description, !desc.isEmpty {
-                        descriptionSection(desc)
+                    if let details = viewModel.details {
+                        if let desc = details.description, !desc.isEmpty {
+                            descriptionSection(desc)
+                        }
+
+                        if !details.tagGroups.isEmpty {
+                            tagsSection(details.tagGroups)
+                        }
+
+                        chaptersSection(details: details)
+
+                        if !viewModel.thumbnails.isEmpty {
+                            thumbnailsSection
+                        }
+
+                        if let recommend = details.recommend, !recommend.isEmpty {
+                            recommendSection(recommend)
+                        }
                     }
-
-                    if !details.tagGroups.isEmpty {
-                        tagsSection(details.tagGroups)
-                    }
-
-                    chaptersSection(details: details)
-
-                    if !viewModel.thumbnails.isEmpty {
-                        thumbnailsSection
-                    }
-
-                    if let recommend = details.recommend, !recommend.isEmpty {
-                        recommendSection(recommend)
+                }
+                .padding(.vertical, TVLayout.verticalPadding)
+            }
+            .onChange(of: focusedItem) { _, newValue in
+                if let newValue, newValue.row == .actions {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        scrollProxy.scrollTo("detail-top", anchor: .top)
                     }
                 }
             }
-            .padding(.vertical, TVLayout.verticalPadding)
         }
         .tvRowFocusNavigation(
             focus: $focusedItem,
@@ -287,11 +297,11 @@ struct ComicDetailView: View {
                     }
                 } label: {
                     Label(
-                        viewModel.isFavorite ? "已收藏" : "收藏到源书架",
+                        viewModel.isFavorite ? "已收藏" : "收藏",
                         systemImage: viewModel.isFavorite ? "bookmark.fill" : "bookmark"
                     )
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isFavorite, tint: .teal))
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isFavorite, tint: .blue))
                 .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 1, id: "favorite"))
                 .disabled(viewModel.isUpdatingFavorite)
             }
@@ -305,7 +315,7 @@ struct ComicDetailView: View {
                         systemImage: viewModel.isLiked ? "heart.fill" : "heart"
                     )
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isLiked, tint: .pink))
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isLiked, tint: .blue))
                 .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 2, id: "like"))
                 .disabled(viewModel.isUpdatingLike)
             }
@@ -496,7 +506,7 @@ struct ComicDetailView: View {
                         }
                         .buttonStyle(TVPillButtonStyle(
                             isSelected: viewModel.selectedChapterGroupIndex == idx,
-                            tint: .teal
+                            tint: .blue
                         ))
                         .focused($focusedItem, equals: item)
                         .id(item)

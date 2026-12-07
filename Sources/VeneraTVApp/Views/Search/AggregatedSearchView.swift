@@ -232,46 +232,74 @@ struct AggregatedSearchContentView: View {
     @State private var isSourceOrderPresented = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
-                if let headerTitle, !headerTitle.isEmpty {
-                    if let tag = tagFilterKeyword, !tag.isEmpty {
-                        HStack(spacing: 18) {
+        ScrollViewReader { verticalProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 32) {
+                    Color.clear
+                        .frame(height: 1)
+                        .id("search-scroll-top")
+
+                    if let headerTitle, !headerTitle.isEmpty {
+                        if let tag = tagFilterKeyword, !tag.isEmpty {
+                            HStack(spacing: 18) {
+                                Text(headerTitle)
+                                    .font(.title3.weight(.bold))
+
+                                Spacer()
+
+                                Button {
+                                    onlyShowExactTagMatches.toggle()
+                                } label: {
+                                    Label(
+                                        onlyShowExactTagMatches ? "仅看含「\(tag)」标签：开" : "仅看含「\(tag)」标签：关",
+                                        systemImage: onlyShowExactTagMatches ? "tag.fill" : "tag"
+                                    )
+                                }
+                                .buttonStyle(TVPillButtonStyle(isSelected: onlyShowExactTagMatches))
+                                .focused($focusedItem, equals: SearchContentFocusID(row: .tagHeader, index: 0, id: "tag-filter"))
+                            }
+                            .padding(.horizontal, TVLayout.horizontalPadding)
+                            .tvFullWidthFocusSection()
+                        } else {
                             Text(headerTitle)
                                 .font(.title3.weight(.bold))
-
-                            Spacer()
-
-                            Button {
-                                onlyShowExactTagMatches.toggle()
-                            } label: {
-                                Label(
-                                    onlyShowExactTagMatches ? "仅看含「\(tag)」标签：开" : "仅看含「\(tag)」标签：关",
-                                    systemImage: onlyShowExactTagMatches ? "tag.fill" : "tag"
-                                )
-                            }
-                            .buttonStyle(TVPillButtonStyle(isSelected: onlyShowExactTagMatches, tint: .teal))
-                            .focused($focusedItem, equals: SearchContentFocusID(row: .tagHeader, index: 0, id: "tag-filter"))
+                                .padding(.horizontal, TVLayout.horizontalPadding)
                         }
-                        .padding(.horizontal, TVLayout.horizontalPadding)
-                        .tvFullWidthFocusSection()
-                    } else {
-                        Text(headerTitle)
-                            .font(.title3.weight(.bold))
-                            .padding(.horizontal, TVLayout.horizontalPadding)
+                    }
+
+                    searchInputSection
+                    sourceFilterSection
+
+                    if !viewModel.searchHistory.isEmpty {
+                        searchHistorySection
+                    }
+
+                    resultsSection
+                }
+                .padding(.vertical, TVLayout.verticalPadding)
+            }
+            .onChange(of: focusedItem) { oldValue, newValue in
+                guard !isSourceOrderPresented else { return }
+                let shouldReset = TVScrollResetPolicy.shouldScrollToTop(
+                    oldValue: oldValue,
+                    newValue: newValue,
+                    orderedRows: orderedFocusRows,
+                    gridColumns: 1,
+                    isTopResetRow: { row in
+                        switch row {
+                        case .tagHeader, .searchInput:
+                            return true
+                        default:
+                            return false
+                        }
+                    }
+                )
+                if shouldReset {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        verticalProxy.scrollTo("search-scroll-top", anchor: .top)
                     }
                 }
-
-                searchInputSection
-                sourceFilterSection
-
-                if !viewModel.searchHistory.isEmpty {
-                    searchHistorySection
-                }
-
-                resultsSection
             }
-            .padding(.vertical, TVLayout.verticalPadding)
         }
         .tvRowFocusNavigation(
             focus: $focusedItem,
@@ -421,7 +449,7 @@ struct AggregatedSearchContentView: View {
                             Text(source.name)
                         }
                     }
-                    .buttonStyle(TVPillButtonStyle(isSelected: selected, tint: .indigo))
+                    .buttonStyle(TVPillButtonStyle(isSelected: selected))
                     .focused($focusedItem, equals: SearchContentFocusID(row: .sourceChips, index: index, id: source.key))
                     .contextMenu {
                         if index > 0 {
@@ -470,6 +498,10 @@ struct AggregatedSearchContentView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 14) {
+                        Color.clear
+                            .frame(width: 0, height: 0)
+                            .id("history-leading")
+
                         ForEach(Array(viewModel.searchHistory.enumerated()), id: \.element) { idx, term in
                             let item = SearchContentFocusID(row: .historyChips, index: idx, id: term)
                             Button(term) {
@@ -489,12 +521,16 @@ struct AggregatedSearchContentView: View {
                         }
                     }
                     .padding(.horizontal, TVLayout.horizontalPadding)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 12)
                 }
                 .onChange(of: focusedItem) { _, newValue in
                     if let newValue, newValue.row == .historyChips {
                         withAnimation(.easeInOut(duration: 0.2)) {
-                            proxy.scrollTo(newValue, anchor: newValue.index == 0 ? .leading : .center)
+                            if newValue.index == 0 {
+                                proxy.scrollTo("history-leading", anchor: .leading)
+                            } else {
+                                proxy.scrollTo(newValue, anchor: .center)
+                            }
                         }
                     }
                 }
@@ -589,6 +625,10 @@ struct AggregatedSearchContentView: View {
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: TVLayout.gridSpacing(forColumns: appViewModel.listColumnsPerRow)) {
+                                Color.clear
+                                    .frame(width: 0, height: 0)
+                                    .id("group-\(groupIndex)-leading")
+
                                 ForEach(TVLayout.indexedComics(visibleComics)) { entry in
                                     let cardItem = SearchContentFocusID(row: .groupShelf(groupIndex), index: entry.index, id: entry.id)
                                     ComicCardView(
@@ -611,12 +651,12 @@ struct AggregatedSearchContentView: View {
                                 }
                             }
                             .padding(.horizontal, TVLayout.horizontalPadding)
-                            .padding(.vertical, 16)
+                            .padding(.vertical, 22)
                         }
                         .onChange(of: focusedItem) { _, newValue in
                             if let newValue, newValue.row == .groupShelf(groupIndex) && newValue.index == 0 {
                                 withAnimation(.easeInOut(duration: 0.2)) {
-                                    proxy.scrollTo(newValue, anchor: .leading)
+                                    proxy.scrollTo("group-\(groupIndex)-leading", anchor: .leading)
                                 }
                             }
                         }
