@@ -9,7 +9,10 @@ public enum SearchOptionType: String, Hashable, Codable, Sendable {
 
 /// Search option group parsed from `ComicSource.search.optionList`.
 public struct SearchOptionGroup: Identifiable, Hashable, Codable, Sendable {
-    public var id: String { "\(label)-\(type.rawValue)" }
+    public var id: String {
+        let optionSignature = options.map { "\($0.value):\($0.label)" }.joined(separator: ",")
+        return "\(label)-\(type.rawValue)-\(optionSignature)"
+    }
 
     public let label: String
     public let type: SearchOptionType

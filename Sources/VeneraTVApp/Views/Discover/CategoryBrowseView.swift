@@ -106,7 +106,7 @@ struct CategoryBrowseView: View {
                     columns: [GridItem(.adaptive(minimum: 180, maximum: 280), spacing: 20)],
                     spacing: 20
                 ) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { itemIdx, item in
+                    ForEach(Array(items.enumerated()), id: \.offset) { itemIdx, item in
                         Button {
                             Task {
                                 await appViewModel.handlePageJump(item.target)

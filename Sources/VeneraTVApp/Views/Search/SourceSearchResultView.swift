@@ -146,7 +146,7 @@ struct SourceSearchResultView: View {
 
     private var searchOptionsSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ForEach(Array(viewModel.drilldownOptionGroups.enumerated()), id: \.element.id) { groupIndex, group in
+            ForEach(Array(viewModel.drilldownOptionGroups.enumerated()), id: \.offset) { groupIndex, group in
                 if !group.options.isEmpty {
                     optionGroupRow(groupIndex: groupIndex, group: group)
                 }
@@ -173,7 +173,7 @@ struct SourceSearchResultView: View {
                             .frame(width: 0, height: 0)
                             .id("opt-\(groupIndex)-leading")
 
-                        ForEach(Array(group.options.enumerated()), id: \.element.id) { optIdx, option in
+                        ForEach(Array(group.options.enumerated()), id: \.offset) { optIdx, option in
                             let item = SourceSearchFocusID(row: .optionGroup(groupIndex), index: optIdx, id: option.value)
                             Button(option.label) {
                                 Task {

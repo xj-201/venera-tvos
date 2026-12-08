@@ -123,7 +123,7 @@ struct CategoryComicsView: View {
 
     private var filterGroupsBar: some View {
         VStack(alignment: .leading, spacing: 18) {
-            ForEach(Array(viewModel.categoryOptionGroups.enumerated()), id: \.element.id) { groupIndex, group in
+            ForEach(Array(viewModel.categoryOptionGroups.enumerated()), id: \.offset) { groupIndex, group in
                 if !group.options.isEmpty {
                     optionGroupRow(groupIndex: groupIndex, group: group)
                 }
@@ -150,7 +150,7 @@ struct CategoryComicsView: View {
                             .frame(width: 0, height: 0)
                             .id("cat-opt-\(groupIndex)-leading")
 
-                        ForEach(Array(group.options.enumerated()), id: \.element.id) { optIdx, option in
+                        ForEach(Array(group.options.enumerated()), id: \.offset) { optIdx, option in
                             let item = CategoryComicsFocusID(row: .optionGroup(groupIndex), index: optIdx, id: option.value)
                             Button(option.label) {
                                 Task {
@@ -303,7 +303,7 @@ struct RankingComicsView: View {
                         .frame(width: 0, height: 0)
                         .id("ranking-leading")
 
-                    ForEach(Array(options.enumerated()), id: \.element.id) { idx, option in
+                    ForEach(Array(options.enumerated()), id: \.offset) { idx, option in
                         let item = RankingComicsFocusID(row: .options, index: idx, id: option.value)
                         Button(option.label) {
                             Task {

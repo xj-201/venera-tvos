@@ -399,7 +399,7 @@ struct ComicDetailView: View {
                 .font(.title3.weight(.bold))
                 .padding(.horizontal, TVLayout.horizontalPadding)
 
-            ForEach(indexedGroups, id: \.element.id) { gIdx, group in
+            ForEach(indexedGroups, id: \.offset) { gIdx, group in
                 tagGroupRow(gIdx: gIdx, group: group)
             }
         }
@@ -418,7 +418,7 @@ struct ComicDetailView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        ForEach(indexedTags, id: \.element) { tIdx, tag in
+                        ForEach(indexedTags, id: \.offset) { tIdx, tag in
                             let item = ComicDetailFocusID(row: .tagGroup(gIdx), index: tIdx, id: tag)
                             Button(tag) {
                                 triggerTagSearch(tag)

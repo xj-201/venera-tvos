@@ -682,7 +682,7 @@ struct SourceDetailSettingsView: View {
                         .id("select-leading-\(rowIndex)")
 
                     HStack(spacing: 14) {
-                        ForEach(options, id: \.element.id) { optIdx, option in
+                        ForEach(options, id: \.offset) { optIdx, option in
                             let optText = source.localizedString(option.text, localeIdentifier: Locale.current.identifier)
                             let focusVal = SourceDetailFocusID(row: .settingItem(rowIndex), index: optIdx, id: option.value)
                             Button(optText) {
