@@ -469,26 +469,50 @@ public actor LANCompanionServer {
 
     private func handleSourceURLInstall(body: Data) async -> (Int, String, Data) {
         guard let request = try? JSONDecoder().decode(SourceURLInstallRequestDTO.self, from: body),
-              let urlString = Self.nonEmpty(request.url),
-              let url = URL(string: urlString),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
+              let urlString = Self.nonEmpty(request.url) else {
+            return Self.jsonError(status: 400, message: "请提供有效的 http/https .js 漫画源 URL。")
+        }
+        // WP-10C: reject non-http(s) schemes and unparseable URLs before any request.
+        let url: URL
+        do {
+            url = try Self.validatedDownloadURL(urlString, purpose: ".js 漫画源")
+        } catch {
             return Self.jsonError(status: 400, message: "请提供有效的 http/https .js 漫画源 URL。")
         }
 
         if Task.isCancelled { return Self.clientGoneResponse() }
         do {
+            // WP-10C: `.lanSource` (16 MiB) instead of the default `.image` (64 MiB);
+            // the budget is enforced byte-by-byte by NetworkClient, including after redirects.
             let response = try await networkClient.fetchData(
                 url: urlString,
                 method: "GET",
-                headers: ["Cache-Control": "no-cache"]
+                headers: ["Cache-Control": "no-cache"],
+                budget: .lanSource
             )
-            guard (200..<300).contains(response.statusCode),
-                  let script = String(data: response.data, encoding: .utf8),
+            guard (200..<300).contains(response.statusCode) else {
+                throw Self.downloadHTTPError(statusCode: response.statusCode, purpose: ".js 漫画源")
+            }
+            guard !Self.looksLikeHTMLErrorBody(
+                contentType: response.headers["content-type"],
+                body: response.data
+            ) else {
+                throw AppError.invalidResponse("下载内容是 HTML 错误页而非 .js 源码，已拒绝导入。")
+            }
+            guard let script = String(data: response.data, encoding: .utf8),
                   !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AppError.httpError(statusCode: response.statusCode, message: "无法从 URL 下载 .js 文件")
+                throw AppError.invalidResponse("下载内容不是有效的 UTF-8 .js 源码。")
+            }
+            // An index.json served from a .js URL is a catalog, not a single plugin.
+            guard !ComicSourceIndexParser.looksLikeIndexJSON(script) else {
+                return Self.jsonError(
+                    status: 400,
+                    message: "下载内容是 index.json 索引而非单个 .js 漫画源源码，请改用索引安装。"
+                )
             }
 
+            // Everything above is validated before importSourceScript touches disk;
+            // ComicSourceManager.importSource removes any file it wrote if parsing fails.
             let fileName = Self.nonEmpty(request.fileName)
                 ?? (url.lastPathComponent.isEmpty ? "source.js" : url.lastPathComponent)
             return await importSourceScript(script: script, fileName: fileName)
@@ -510,13 +534,23 @@ public actor LANCompanionServer {
             if let inlineJSON = Self.nonEmpty(request.indexJSON) {
                 payloadData = Data(inlineJSON.utf8)
             } else {
+                // WP-10C: only http(s) indexes may be fetched; validate before any request.
+                try Self.validatedDownloadURL(indexURL, purpose: "index.json 索引")
+                // WP-10C: `.lanIndex` (16 MiB) instead of the default `.image` (64 MiB).
                 let response = try await networkClient.fetchData(
                     url: indexURL,
                     method: "GET",
-                    headers: ["Cache-Control": "no-cache"]
+                    headers: ["Cache-Control": "no-cache"],
+                    budget: .lanIndex
                 )
                 guard (200..<300).contains(response.statusCode) else {
-                    throw AppError.httpError(statusCode: response.statusCode, message: "拉取 index.json 失败")
+                    throw Self.downloadHTTPError(statusCode: response.statusCode, purpose: "index.json 索引")
+                }
+                guard !Self.looksLikeHTMLErrorBody(
+                    contentType: response.headers["content-type"],
+                    body: response.data
+                ) else {
+                    throw AppError.invalidResponse("拉取到 HTML 错误页而非 index.json，已拒绝解析。")
                 }
                 payloadData = response.data
             }
@@ -707,6 +741,46 @@ public actor LANCompanionServer {
             return nil
         }
         return trimmed
+    }
+
+    // MARK: - Download safety (WP-10C)
+
+    /// Only these two schemes may be fetched. `file`, `ftp`, `data:`, `javascript:` and
+    /// scheme-less strings are refused before any `URLRequest` is built, so no request
+    /// ever leaves the process for a non-http(s) URL.
+    private static func isAllowedDownloadScheme(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    /// Parses and validates a download URL. Throws before any request is constructed
+    /// when the string is unparseable or uses a non-http(s) scheme.
+    @discardableResult
+    private static func validatedDownloadURL(_ rawURL: String, purpose: String) throws -> URL {
+        guard let url = URL(string: rawURL), isAllowedDownloadScheme(url) else {
+            throw AppError.invalidResponse("\(purpose) URL 仅支持 http/https，且必须是可解析的 URL。")
+        }
+        return url
+    }
+
+    /// A 2xx response can still carry an HTML error page (CDN outage, captive portal,
+    /// reverse-proxy error page). Such a body must never be imported as a plugin or index.
+    private static func looksLikeHTMLErrorBody(contentType: String?, body: Data) -> Bool {
+        if let contentType, contentType.lowercased().contains("html") { return true }
+        let prefix = String(decoding: body.prefix(64), as: UTF8.self)
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<")
+    }
+
+    /// Maps a non-2xx status to an explicit client/server error AppError so callers get
+    /// an unambiguous 4xx/5xx semantic instead of a generic "download failed" message.
+    private static func downloadHTTPError(statusCode: Int, purpose: String) -> AppError {
+        let family: String
+        switch statusCode {
+        case 400..<500: family = "客户端错误 (4xx)"
+        case 500..<600: family = "服务端错误 (5xx)"
+        default: family = "异常状态码"
+        }
+        return AppError.httpError(statusCode: statusCode, message: "\(family)：\(purpose)下载失败")
     }
 
     private static func jsonResponse<T: Encodable>(status: Int, payload: T) -> (Int, String, Data) {
