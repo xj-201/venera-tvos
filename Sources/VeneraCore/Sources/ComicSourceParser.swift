@@ -1180,20 +1180,24 @@ private extension ComicSourceParser {
         }
         return !val.isNull && !val.isUndefined
     }
+}
 
+// WP-01: internal visibility lets the boundary-safety tests exercise the hardened
+// conversion directly; no public API is changed.
+extension ComicSourceParser {
     static func intValue(_ val: JSValue?) -> Int? {
         guard let val, !val.isNull, !val.isUndefined else { return nil }
         if val.isNumber {
-            let num = val.toDouble()
-            guard num.isFinite else { return nil }
-            return Int(num)
+            return JSNumericConversion.intTruncating(from: val.toDouble())
         }
         if val.isString, let parsed = Int(val.toString()) {
             return parsed
         }
         return nil
     }
+}
 
+private extension ComicSourceParser {
     static func doubleValue(_ val: JSValue?) -> Double? {
         guard let val, !val.isNull, !val.isUndefined else { return nil }
         if val.isNumber {

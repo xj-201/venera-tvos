@@ -224,14 +224,15 @@ final class SendMessageBridge: @unchecked Sendable {
     private func handleRandom(message: JSValue, context: JSContext) -> JSValue {
         let minVal = message.forProperty("min")
         let maxVal = message.forProperty("max")
-        let minNum = (minVal?.isNumber == true) ? minVal!.toDouble() : 0.0
-        let maxNum = (maxVal?.isNumber == true) ? maxVal!.toDouble() : 1.0
+        let minNum = minVal.flatMap { $0.isNumber ? $0.toDouble() : nil } ?? 0.0
+        let maxNum = maxVal.flatMap { $0.isNumber ? $0.toDouble() : nil } ?? 1.0
         let type = ArrayBufferBridge.stringValue(message.forProperty("type")) ?? "int"
-        let sample = minNum + (maxNum - minNum) * Double.random(in: 0..<1)
+        let fraction = Double.random(in: 0..<1)
         if type == "double" {
+            let sample = JSNumericConversion.randomDoubleSample(min: minNum, max: maxNum, fraction: fraction)
             return JSValue(double: sample, in: context)
         }
-        let intResult = Int(sample)
+        let intResult = JSNumericConversion.randomIntSample(min: minNum, max: maxNum, fraction: fraction)
         if let exact = Int32(exactly: intResult) {
             return JSValue(int32: exact, in: context)
         }
@@ -664,14 +665,17 @@ final class SendMessageBridge: @unchecked Sendable {
         guard let pending = registerPromise(in: context) else {
             return JSValue(undefinedIn: context)
         }
-        let delayMs = max(0.0, message.forProperty("time")?.toDouble() ?? 0.0)
+        // A plugin can pass 1e20, NaN or a negative number. Normalize first so
+        // the nanosecond product can never trap and a zero delay cannot spin.
+        let nanoseconds = JSNumericConversion.delayNanoseconds(
+            fromMilliseconds: message.forProperty("time")?.toDouble() ?? 0
+        )
         let promiseID = pending.id
 
         Task { [weak self] in
-            if delayMs > 0 {
-                let nanoseconds = UInt64(delayMs * 1_000_000)
-                try? await Task.sleep(nanoseconds: nanoseconds)
-            }
+            // `Task.sleep` only throws on cancellation; resolving below keeps JS
+            // callers from hanging during teardown (pre-existing error policy).
+            try? await Task.sleep(nanoseconds: nanoseconds)
             self?.dispatchToQueue { [weak self] in
                 self?.resolvePromise(id: promiseID) { _ in nil }
             }
@@ -822,11 +826,12 @@ final class SendMessageBridge: @unchecked Sendable {
                 onCancel = nil
             }
             let loadingID = dependencies.uiDelegate.showLoading(onCancel: onCancel)
-            return JSValue(int32: Int32(loadingID), in: context)
+            return JSValue(int32: Int32(clamping: loadingID), in: context)
 
         case "cancelLoading":
-            if let idVal = message.forProperty("id"), idVal.isNumber {
-                dependencies.uiDelegate.cancelLoading(id: Int(idVal.toInt32()))
+            if let idVal = message.forProperty("id"), idVal.isNumber,
+               let loadingID = JSNumericConversion.intTruncating(from: idVal.toDouble()) {
+                dependencies.uiDelegate.cancelLoading(id: loadingID)
             }
             return JSValue(undefinedIn: context)
 
