@@ -6,16 +6,23 @@ import Foundation
 /// cookie specificity ordering) and backs them with both an optional `HTTPCookieStorage`
 /// and atomic JSON persistence so cookies survive tvOS app restarts.
 public final class CookieStore: JSCookieTransport, @unchecked Sendable {
+    /// Returns `true` when `domain` is a public suffix and therefore cannot carry cookies.
+    /// The default rejects only obvious suffixes; inject a complete PSL-backed closure later
+    /// without changing callers.
+    public typealias PublicSuffixValidator = @Sendable (String) -> Bool
+
     public let storageURL: URL
     public let httpCookieStorage: HTTPCookieStorage?
 
     private let lock = NSLock()
     private var cookies: [StoredCookie] = []
     private let fileManager = FileManager.default
+    private let publicSuffixValidator: PublicSuffixValidator
 
     public init(
         storageURL: URL? = nil,
-        httpCookieStorage: HTTPCookieStorage? = .shared
+        httpCookieStorage: HTTPCookieStorage? = .shared,
+        publicSuffixValidator: PublicSuffixValidator? = nil
     ) {
         if let storageURL {
             self.storageURL = storageURL
@@ -24,6 +31,7 @@ public final class CookieStore: JSCookieTransport, @unchecked Sendable {
                 .appendingPathComponent("cookies.json", isDirectory: false)
         }
         self.httpCookieStorage = httpCookieStorage
+        self.publicSuffixValidator = publicSuffixValidator ?? Self.defaultPublicSuffixValidator
         loadFromDiskLocked()
     }
 
@@ -34,14 +42,41 @@ public final class CookieStore: JSCookieTransport, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let fallbackHost = url.host?.lowercased() ?? ""
+        let fallbackHost = Self.normalizeHost(url.host ?? "")
         let now = Date()
 
         for incoming in incomingCookies {
             let trimmedName = incoming.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedName.isEmpty else { continue }
 
-            let resolvedDomain = incoming.domain.isEmpty ? fallbackHost : incoming.domain
+            // RFC 6265: an absent Domain attribute means a host-only cookie for the request host.
+            // The JS bridge pre-fills `domain` with the host, so `hostOnly` on `incoming` is the
+            // explicit signal in that path; its default (false) preserves prior plugin behavior.
+            let rawDomain = incoming.domain
+            let resolvedDomain: String
+            let resolvedHostOnly: Bool
+            if rawDomain.isEmpty {
+                resolvedDomain = fallbackHost
+                resolvedHostOnly = true
+            } else {
+                let comparableDomain = Self.stripLeadingDot(rawDomain).lowercased()
+                // Reject writes aimed at a public suffix or at a host unrelated to the request.
+                // Acceptance is silent by design, matching how user agents ignore invalid
+                // Set-Cookie Domain attributes; the observable result is that no cookie is stored.
+                guard Self.isAcceptableWriteDomain(
+                    comparableDomain,
+                    for: fallbackHost,
+                    validator: publicSuffixValidator
+                ) else { continue }
+                // A host-only cookie cannot target a different host.
+                if incoming.hostOnly && comparableDomain != fallbackHost { continue }
+                // Preserve the original spelling (including a leading dot) so host-only and
+                // Domain cookies with the same name/path remain distinct entries.
+                resolvedDomain = rawDomain
+                resolvedHostOnly = incoming.hostOnly || Self.isLocalOrIPLiteral(fallbackHost)
+            }
+            guard !resolvedDomain.isEmpty else { continue }
+
             let resolvedPath = incoming.path.isEmpty ? "/" : incoming.path
             let resolvedExpires: Date?
             if let explicit = incoming.expires {
@@ -60,7 +95,8 @@ public final class CookieStore: JSCookieTransport, @unchecked Sendable {
                 expires: resolvedExpires,
                 maxAge: incoming.maxAge,
                 isSecure: incoming.isSecure,
-                isHTTPOnly: incoming.isHTTPOnly
+                isHTTPOnly: incoming.isHTTPOnly,
+                hostOnly: resolvedHostOnly
             )
 
             // Match Venera's upsert behavior: remove existing cookie with matching name/domain/path.
@@ -86,7 +122,7 @@ public final class CookieStore: JSCookieTransport, @unchecked Sendable {
         defer { lock.unlock() }
         pruneExpiredLocked(now: Date())
 
-        let host = (url.host ?? "").lowercased()
+        let host = Self.normalizeHost(url.host ?? "")
         let path = url.path.isEmpty ? "/" : url.path
         let isHTTPS = url.scheme?.lowercased() == "https"
 
@@ -94,7 +130,7 @@ public final class CookieStore: JSCookieTransport, @unchecked Sendable {
             if cookie.isSecure && !isHTTPS {
                 return false
             }
-            return Self.domainMatches(cookieDomain: cookie.domain.lowercased(), host: host) &&
+            return Self.domainMatches(cookie: cookie, host: host) &&
                 Self.pathMatches(cookiePath: cookie.path, requestPath: path)
         }
     }
@@ -103,12 +139,12 @@ public final class CookieStore: JSCookieTransport, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let host = (url.host ?? "").lowercased()
+        let host = Self.normalizeHost(url.host ?? "")
         let removed = cookies.filter { cookie in
-            Self.domainMatches(cookieDomain: cookie.domain.lowercased(), host: host)
+            Self.domainMatches(cookie: cookie, host: host)
         }
         cookies.removeAll { cookie in
-            Self.domainMatches(cookieDomain: cookie.domain.lowercased(), host: host)
+            Self.domainMatches(cookie: cookie, host: host)
         }
         for cookie in removed {
             deleteFromSystemStorage(cookie)
@@ -126,10 +162,13 @@ public final class CookieStore: JSCookieTransport, @unchecked Sendable {
         var chosenByName: [String: StoredCookie] = [:]
         for cookie in matching {
             if let existing = chosenByName[cookie.name] {
-                let incomingHostOnly = !cookie.domain.hasPrefix(".")
-                let existingHostOnly = !existing.domain.hasPrefix(".")
-                if incomingHostOnly && !existingHostOnly {
-                    chosenByName[cookie.name] = cookie
+                let incomingHostOnly = cookie.hostOnly
+                let existingHostOnly = existing.hostOnly
+                if incomingHostOnly != existingHostOnly {
+                    // Host-only always wins, independent of insertion order.
+                    if incomingHostOnly {
+                        chosenByName[cookie.name] = cookie
+                    }
                 } else if cookie.domain.count > existing.domain.count {
                     chosenByName[cookie.name] = cookie
                 }
@@ -293,24 +332,76 @@ public final class CookieStore: JSCookieTransport, @unchecked Sendable {
         return HTTPCookie(properties: properties)
     }
 
-    private static func domainMatches(cookieDomain: String, host: String) -> Bool {
-        if cookieDomain.isEmpty || host.isEmpty {
-            return cookieDomain == host
+    /// Lowercases and removes IPv6 brackets so literal hosts normalize the same way on
+    /// write and on read, regardless of how Foundation exposes `URL.host`.
+    private static func normalizeHost(_ raw: String) -> String {
+        let trimmed = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["), trimmed.hasSuffix("]") {
+            return String(trimmed.dropFirst().dropLast())
         }
-        if cookieDomain == host {
-            return true
-        }
-        if cookieDomain.hasPrefix(".") {
-            let trimmed = String(cookieDomain.dropFirst())
-            return host == trimmed || host.hasSuffix(cookieDomain)
-        }
-        return host.hasSuffix(".\(cookieDomain)")
+        return trimmed
     }
 
-    private static func pathMatches(cookiePath: String, requestPath: String) -> Bool {
-        if cookiePath.isEmpty || cookiePath == "/" {
-            return true
+    private static func stripLeadingDot(_ domain: String) -> String {
+        domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
+    }
+
+    /// Localhost and IP literals can only carry host-only cookies for the exact literal host.
+    private static func isLocalOrIPLiteral(_ host: String) -> Bool {
+        if host == "localhost" || host.hasSuffix(".localhost") { return true }
+        if host.contains(":") {
+            let literal = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            return !literal.isEmpty && literal.utf8.allSatisfy { byte in
+                (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102) || byte == 58 || byte == 46
+            }
         }
-        return requestPath.hasPrefix(cookiePath)
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { part in
+            guard !part.isEmpty, part.count <= 3,
+                  part.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) else { return false }
+            return (Int(part) ?? 256) <= 255
+        }
+    }
+
+    /// Intentionally small: rejects single-label TLDs and a few well-known multi-label suffixes.
+    /// This is NOT a full Public Suffix List; inject one via `init(publicSuffixValidator:)`.
+    public static func defaultPublicSuffixValidator(_ domain: String) -> Bool {
+        let lowered = domain.lowercased()
+        if !lowered.contains(".") { return true }
+        return knownPublicSuffixes.contains(lowered)
+    }
+
+    private static let knownPublicSuffixes: Set<String> = [
+        "co.uk", "org.uk", "ac.uk", "com.cn", "net.cn", "org.cn", "com.au",
+        "net.au", "co.jp", "ne.jp", "co.nz", "com.br", "com.tw", "com.hk",
+    ]
+
+    private static func isAcceptableWriteDomain(
+        _ domain: String,
+        for fallbackHost: String,
+        validator: PublicSuffixValidator
+    ) -> Bool {
+        guard !domain.isEmpty, !fallbackHost.isEmpty else { return false }
+        if isLocalOrIPLiteral(fallbackHost) { return domain == fallbackHost }
+        if validator(domain) { return false }
+        return domain == fallbackHost || fallbackHost.hasSuffix(".\(domain)")
+    }
+
+    private static func domainMatches(cookie: StoredCookie, host: String) -> Bool {
+        let domain = stripLeadingDot(cookie.domain).lowercased()
+        if domain.isEmpty || host.isEmpty { return domain == host }
+        if cookie.hostOnly { return domain == host }
+        return domain == host || host.hasSuffix(".\(domain)")
+    }
+
+    /// RFC 6265 path-match: exact equality, a prefix whose next request character is `/`,
+    /// or a cookie path that itself ends in `/`.
+    private static func pathMatches(cookiePath: String, requestPath: String) -> Bool {
+        if cookiePath.isEmpty || cookiePath == "/" { return true }
+        guard requestPath.hasPrefix(cookiePath) else { return false }
+        if requestPath == cookiePath || cookiePath.hasSuffix("/") { return true }
+        let nextIndex = requestPath.index(requestPath.startIndex, offsetBy: cookiePath.count)
+        return requestPath[nextIndex] == "/"
     }
 }
