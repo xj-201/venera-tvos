@@ -607,8 +607,12 @@ public final class SettingsViewModel {
         }
         // Never read a script from disk while a SwiftUI view body is being evaluated.
         // `updateSources` precomputes this map off the main actor and installs I/O-free
-        // defaults synchronously, so a cache miss simply returns the safe default.
-        return ComicListDisplayField.selectableCases
+        // defaults synchronously. On a miss, fall back to the same I/O-free static
+        // default (`knownSupportedFields` / script-free inference) rather than the full
+        // `selectableCases` set: returning everything would let `listDisplayFields`
+        // keep fields the source cannot render (caught by
+        // Wave5DynamicSearchHistoryAndDisplayTests for "komiic"/pageCount).
+        return ComicListDisplayPreferences.supportedDisplayFields(for: trimmed)
     }
 
     public func listDisplayFields(for sourceKey: String?) -> [ComicListDisplayField] {
