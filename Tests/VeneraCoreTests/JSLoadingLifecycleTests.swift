@@ -151,6 +151,14 @@ private final class LoadingFixture: @unchecked Sendable {
 }
 
 final class JSLoadingLifecycleTests: XCTestCase {
+    /// A lost `CheckedContinuation` makes `swift test` hang until the CI runner is
+    /// killed (GitHub allows 6h). A per-test allowance turns that into a fast failure
+    /// that names the offending test instead.
+    override func setUp() {
+        super.setUp()
+        executionTimeAllowance = 30
+    }
+
     /// AppViewModel's loading IDs are tracked as a Set: duplicate cancels are no-ops
     /// and cannot corrupt the count of other active loadings.
     func testLoadingTrackerIsIdempotentAndDoesNotDrift() {

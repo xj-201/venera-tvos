@@ -284,6 +284,14 @@ private final class BridgeFixture: @unchecked Sendable {
 }
 
 final class JSBridgePromiseLifecycleTests: XCTestCase {
+    /// A lost `CheckedContinuation` makes `swift test` hang until the CI runner is
+    /// killed (GitHub allows 6h). A per-test allowance turns that into a fast failure
+    /// that names the offending test instead.
+    override func setUp() {
+        super.setUp()
+        executionTimeAllowance = 30
+    }
+
     /// HTTP completion settles the promise and releases its pending entry.
     func testHTTPCompletionReleasesPendingPromise() async throws {
         let gate = CancellableGate()

@@ -119,6 +119,14 @@ private final class ImmediateSearchTransport: JSHTTPTransport, Sendable {
 }
 
 final class AggregatedSearchCancellationTests: XCTestCase {
+    /// A lost `CheckedContinuation` makes `swift test` hang until the CI runner is
+    /// killed (GitHub allows 6h). A per-test allowance turns that into a fast failure
+    /// that names the offending test instead.
+    override func setUp() {
+        super.setUp()
+        executionTimeAllowance = 30
+    }
+
     private static func repoInitJSURL() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
