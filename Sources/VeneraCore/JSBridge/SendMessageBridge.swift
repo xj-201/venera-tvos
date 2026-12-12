@@ -2,6 +2,18 @@ import Foundation
 #if canImport(JavaScriptCore)
 import JavaScriptCore
 
+/// Queue-confined diagnostic snapshot used by lifecycle tests (`@testable import`).
+struct BridgeDiagnosticSnapshot: Sendable {
+    let pendingPromises: Int
+    let jsCallbacks: Int
+    let loadingMappings: Int
+    /// Callbacks owned by a still-pending Promise (`promiseCallbacks`), so tests can
+    /// assert that `reset()` leaves no Promise-owned callback in the registry.
+    let promiseCallbacks: Int
+    let activeHTTPOperations: Int
+    let generation: UInt64
+}
+
 /// Bridges Venera `Resources/init.js` `sendMessage({...})` calls to native Swift implementations.
 ///
 /// All methods execute synchronously on `JSEngine`'s serial runtime queue. Asynchronous operations
@@ -16,6 +28,20 @@ final class SendMessageBridge: @unchecked Sendable {
     private var pendingPromises: [UInt64: (resolve: JSValue, reject: JSValue)] = [:]
     private var nextCallbackID: UInt64 = 1
     private var jsCallbacks: [UInt64: JSValue] = [:]
+    /// loadingID <-> callbackID mapping so programmatic/user cancel can release the
+    /// JS `onCancel` callback instead of leaking it until `reset()`.
+    private var loadingCallbackIDs: [Int: UInt64] = [:]
+    private var callbackLoadingIDs: [UInt64: Int] = [:]
+    /// Callbacks owned by a Promise; released on every settle path (success/error/cancel).
+    private var promiseCallbacks: [UInt64: Set<UInt64>] = [:]
+    /// Queue-confined HTTP Task handles, keyed by operation id, so cancellation can be
+    /// forwarded into the underlying transport Task.
+    private var httpTaskHandles: [UInt64: Task<Void, Never>] = [:]
+    /// Reuses the WP-07A `JSOperationRegistry` primitive (bridge-local instance, since
+    /// `JSEngine` owns its own and this class cannot be injected with it without an
+    /// out-of-scope change). Every member is queue-confined, like `JSEngine.registry`.
+    private let operationRegistry = JSOperationRegistry()
+    private var generation: JSGeneration = 0
     private weak var runtimeContext: JSContext?
     private let queue: DispatchQueue
     private let initScriptProvider: @Sendable () -> String?
@@ -41,9 +67,48 @@ final class SendMessageBridge: @unchecked Sendable {
 
     func reset() {
         dispatchPrecondition(condition: .onQueue(queue))
+        // Settle every pending Promise FIRST, while the runtime context is still
+        // alive and `generation` is unchanged, so JS observers actually see a
+        // `rejected` result with cancel semantics. `rejectPromise` removes the
+        // entry and releases its callbacks, so each Promise settles exactly once.
+        for promiseID in Array(pendingPromises.keys) {
+            rejectPromise(id: promiseID, message: "cancelled")
+        }
+        // Only now invalidate the generation. From this point on any late settle
+        // from a cancelled transport Task is dropped by settleCancelledHTTPOperation's
+        // generation guard, which prevents a second settle of the Promise above.
+        generation += 1
+        // cancelAll cancels every in-flight HTTP Task (forwarding cancellation into
+        // the transport) and finishes its JSOperation; it cannot re-reject the
+        // Promise because the generation no longer matches.
+        operationRegistry.cancelAll()
+        httpTaskHandles.removeAll()
+        // Release loading callbacks through the delegate so its own active-ID set
+        // (and AppViewModel's derived count) cannot keep stale loadings alive.
+        for loadingID in Array(loadingCallbackIDs.keys) {
+            releaseLoadingCallback(for: loadingID)
+            dependencies.uiDelegate.cancelLoading(id: loadingID)
+        }
         htmlStore.clear()
         pendingPromises.removeAll()
         jsCallbacks.removeAll()
+        loadingCallbackIDs.removeAll()
+        callbackLoadingIDs.removeAll()
+        promiseCallbacks.removeAll()
+    }
+
+    /// Test-only queue-confined snapshot (internal for `@testable import`).
+    func diagnosticSnapshot() -> BridgeDiagnosticSnapshot {
+        queue.sync {
+            BridgeDiagnosticSnapshot(
+                pendingPromises: pendingPromises.count,
+                jsCallbacks: jsCallbacks.count,
+                loadingMappings: loadingCallbackIDs.count,
+                promiseCallbacks: promiseCallbacks.count,
+                activeHTTPOperations: operationRegistry.count,
+                generation: generation
+            )
+        }
     }
 
     func handle(message: JSValue, in context: JSContext) -> JSValue {
@@ -117,6 +182,7 @@ final class SendMessageBridge: @unchecked Sendable {
     }
 
     private func resolvePromise(id: UInt64, buildArg: (JSContext) -> JSValue?) {
+        releaseCallbacks(forPromise: id)
         guard let pair = pendingPromises.removeValue(forKey: id),
               let context = runtimeContext else {
             return
@@ -129,6 +195,7 @@ final class SendMessageBridge: @unchecked Sendable {
     }
 
     private func rejectPromise(id: UInt64, message: String) {
+        releaseCallbacks(forPromise: id)
         guard let pair = pendingPromises.removeValue(forKey: id),
               let context = runtimeContext else {
             return
@@ -192,6 +259,109 @@ final class SendMessageBridge: @unchecked Sendable {
             return false
         }
         return checker.call(withArguments: [value])?.toBool() ?? false
+    }
+
+    // MARK: - Cancellable HTTP operation lifecycle (queue-confined)
+
+    /// Enrolls an HTTP request in the shared operation primitive. The operation is
+    /// created and fully enrolled on this serial queue, so registration cannot lose
+    /// a cancellation race; cancellation is always forwarded through the registered
+    /// closure or the HTTP Task's `onCancel`.
+    private func beginHTTPOperation(promiseID: UInt64) -> (id: UInt64, generation: JSGeneration, operation: JSOperation) {
+        let operation = JSOperation()
+        let gen = generation
+        let opID = operationRegistry.allocateID()
+
+        // Invoked from an arbitrary thread by `onCancel`. Hop onto the serial queue
+        // before touching bridge state / JS, mirroring `JSEngine.beginOperation`.
+        let queueCancel: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            self.dispatchToQueue { [weak self] in
+                self?.settleCancelledHTTPOperation(
+                    opID: opID,
+                    promiseID: promiseID,
+                    operation: operation,
+                    generation: gen
+                )
+            }
+        }
+
+        // `operation` is created and enrolled entirely on this serial queue; no
+        // external holder can call `requestCancellation()` before this install, so
+        // the "cancellation arrived before registration" branch (`true` return)
+        // is unreachable here. Install the action anyway so the HTTP Task's
+        // `onCancel` reaches the same terminal path. The registration below owns
+        // the `reset().cancelAll()` path.
+        operation.installCancelAction(queueCancel)
+
+        // Queue-confined cancel used by `reset().cancelAll()`.
+        operationRegistry.register(id: opID, generation: gen) { [weak self] in
+            self?.settleCancelledHTTPOperation(
+                opID: opID,
+                promiseID: promiseID,
+                operation: operation,
+                generation: gen
+            )
+        }
+        return (opID, gen, operation)
+    }
+
+    /// Single terminal path for cancellation: cancel the underlying Task (so the
+    /// transport sees `Task.isCancelled`), drop its handle, finish the operation and
+    /// settle the promise. Idempotent via registry removal + `JSOperation` terminal flag.
+    private func settleCancelledHTTPOperation(
+        opID: UInt64,
+        promiseID: UInt64,
+        operation: JSOperation,
+        generation: JSGeneration
+    ) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        httpTaskHandles.removeValue(forKey: opID)?.cancel()
+        operationRegistry.remove(id: opID)
+        operation.markFinished()
+        // A stale (reset) generation must never touch the JS context.
+        guard self.generation == generation else { return }
+        rejectPromise(id: promiseID, message: "cancelled")
+    }
+
+    private func finishHTTPOperation(opID: UInt64, operation: JSOperation) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        operationRegistry.remove(id: opID)
+        operation.markFinished()
+    }
+
+    private func isHTTPOperationActive(opID: UInt64, generation: JSGeneration) -> Bool {
+        dispatchPrecondition(condition: .onQueue(queue))
+        return operationRegistry.isCurrent(id: opID, generation: generation) && self.generation == generation
+    }
+
+    // MARK: - Loading callback release (queue-confined)
+
+    /// Drops the loadingID <-> callbackID association and removes the JS callback
+    /// without invoking it. Safe to call repeatedly.
+    private func releaseLoadingCallback(for loadingID: Int) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let callbackID = loadingCallbackIDs.removeValue(forKey: loadingID) else { return }
+        callbackLoadingIDs.removeValue(forKey: callbackID)
+        jsCallbacks.removeValue(forKey: callbackID)
+    }
+
+    /// Associates a callback with a Promise so a failed/cancelled settle can release it.
+    private func attachCallback(_ callbackID: UInt64, toPromise promiseID: UInt64) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        promiseCallbacks[promiseID, default: []].insert(callbackID)
+    }
+
+    /// Releases every callback owned by `promiseID` (success/error/cancel paths).
+    private func releaseCallbacks(forPromise promiseID: UInt64) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let ids = promiseCallbacks.removeValue(forKey: promiseID) else { return }
+        for callbackID in ids {
+            jsCallbacks.removeValue(forKey: callbackID)
+            if let loadingID = callbackLoadingIDs.removeValue(forKey: callbackID) {
+                loadingCallbackIDs.removeValue(forKey: loadingID)
+            }
+        }
     }
 
     // MARK: - Sync Basic Handlers
@@ -740,54 +910,74 @@ final class SendMessageBridge: @unchecked Sendable {
         )
         let promiseID = pending.id
         let transport = dependencies.httpTransport
+        let started = beginHTTPOperation(promiseID: promiseID)
+        let opID = started.id
+        let gen = started.generation
+        let operation = started.operation
 
-        Task { [weak self] in
-            let response: JSHTTPResponse
-            do {
-                response = try await transport.sendRequest(request)
-            } catch {
-                response = JSHTTPResponse(error: error.localizedDescription)
-            }
-
-            self?.dispatchToQueue { [weak self] in
-                self?.resolvePromise(id: promiseID) { ctx in
-                    let result = JSValue(newObjectIn: ctx)
-                    if let status = response.statusCode {
-                        result?.setObject(status, forKeyedSubscript: "status" as NSString)
-                    } else {
-                        result?.setObject(JSValue(nullIn: ctx), forKeyedSubscript: "status" as NSString)
-                    }
-
-                    let headersObj = JSValue(newObjectIn: ctx)
-                    for (k, v) in response.headers {
-                        headersObj?.setObject(v, forKeyedSubscript: k.lowercased() as NSString)
-                    }
-                    result?.setObject(headersObj, forKeyedSubscript: "headers" as NSString)
-
-                    if expectsBytes {
-                        let data = response.bodyData ?? response.bodyText.map { Data($0.utf8) } ?? Data()
-                        result?.setObject(
-                            ArrayBufferBridge.makeArrayBuffer(from: data, in: ctx),
-                            forKeyedSubscript: "body" as NSString
-                        )
-                    } else {
-                        let text = response.bodyText ?? response.bodyData.map { CryptoBridge.decodeUTF8($0) }
-                        if let text {
-                            result?.setObject(text, forKeyedSubscript: "body" as NSString)
-                        } else {
-                            result?.setObject(JSValue(nullIn: ctx), forKeyedSubscript: "body" as NSString)
-                        }
-                    }
-
-                    if let error = response.error {
-                        result?.setObject(error, forKeyedSubscript: "error" as NSString)
-                    } else {
-                        result?.setObject(JSValue(nullIn: ctx), forKeyedSubscript: "error" as NSString)
-                    }
-                    return result
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await withTaskCancellationHandler {
+                let response: JSHTTPResponse
+                do {
+                    response = try await transport.sendRequest(request)
+                } catch is CancellationError {
+                    // The cancel path already settled the promise; nothing to do.
+                    return
+                } catch {
+                    response = JSHTTPResponse(error: error.localizedDescription)
                 }
+
+                self.dispatchToQueue { [weak self] in
+                    guard let self else { return }
+                    guard self.isHTTPOperationActive(opID: opID, generation: gen) else {
+                        // Cancelled / reset while in flight: clean up without touching JS.
+                        self.finishHTTPOperation(opID: opID, operation: operation)
+                        return
+                    }
+                    self.finishHTTPOperation(opID: opID, operation: operation)
+                    self.resolvePromise(id: promiseID) { ctx in
+                        let result = JSValue(newObjectIn: ctx)
+                        if let status = response.statusCode {
+                            result?.setObject(status, forKeyedSubscript: "status" as NSString)
+                        } else {
+                            result?.setObject(JSValue(nullIn: ctx), forKeyedSubscript: "status" as NSString)
+                        }
+
+                        let headersObj = JSValue(newObjectIn: ctx)
+                        for (k, v) in response.headers {
+                            headersObj?.setObject(v, forKeyedSubscript: k.lowercased() as NSString)
+                        }
+                        result?.setObject(headersObj, forKeyedSubscript: "headers" as NSString)
+
+                        if expectsBytes {
+                            let data = response.bodyData ?? response.bodyText.map { Data($0.utf8) } ?? Data()
+                            result?.setObject(
+                                ArrayBufferBridge.makeArrayBuffer(from: data, in: ctx),
+                                forKeyedSubscript: "body" as NSString
+                            )
+                        } else {
+                            let text = response.bodyText ?? response.bodyData.map { CryptoBridge.decodeUTF8($0) }
+                            if let text {
+                                result?.setObject(text, forKeyedSubscript: "body" as NSString)
+                            } else {
+                                result?.setObject(JSValue(nullIn: ctx), forKeyedSubscript: "body" as NSString)
+                            }
+                        }
+
+                        if let error = response.error {
+                            result?.setObject(error, forKeyedSubscript: "error" as NSString)
+                        } else {
+                            result?.setObject(JSValue(nullIn: ctx), forKeyedSubscript: "error" as NSString)
+                        }
+                        return result
+                    }
+                }
+            } onCancel: {
+                operation.requestCancellation()
             }
         }
+        httpTaskHandles[opID] = task
         return pending.promise
     }
 
@@ -819,18 +1009,31 @@ final class SendMessageBridge: @unchecked Sendable {
             if let callbackID {
                 onCancel = { [weak self] in
                     self?.dispatchToQueue { [weak self] in
-                        self?.invokeCallback(id: callbackID, arguments: [], releaseAfter: true)
+                        guard let self else { return }
+                        // Drop the mapping first so a repeated user tap cannot re-fire.
+                        guard let loadingID = self.callbackLoadingIDs.removeValue(forKey: callbackID) else {
+                            return
+                        }
+                        self.loadingCallbackIDs.removeValue(forKey: loadingID)
+                        self.invokeCallback(id: callbackID, arguments: [], releaseAfter: true)
                     }
                 }
             } else {
                 onCancel = nil
             }
             let loadingID = dependencies.uiDelegate.showLoading(onCancel: onCancel)
+            if let callbackID {
+                loadingCallbackIDs[loadingID] = callbackID
+                callbackLoadingIDs[callbackID] = loadingID
+            }
             return JSValue(int32: Int32(clamping: loadingID), in: context)
 
         case "cancelLoading":
             if let idVal = message.forProperty("id"), idVal.isNumber,
                let loadingID = JSNumericConversion.intTruncating(from: idVal.toDouble()) {
+                // Release the JS callback before notifying the delegate so a
+                // delegate-invoked onCancel cannot re-enter a released JS callback.
+                releaseLoadingCallback(for: loadingID)
                 dependencies.uiDelegate.cancelLoading(id: loadingID)
             }
             return JSValue(undefinedIn: context)
@@ -847,6 +1050,7 @@ final class SendMessageBridge: @unchecked Sendable {
                 let text = ArrayBufferBridge.stringValue(actionVal.forProperty("text")) ?? "OK"
                 let style = ArrayBufferBridge.stringValue(actionVal.forProperty("style")) ?? "text"
                 if let cbID = registerCallback(actionVal.forProperty("callback")) {
+                    attachCallback(cbID, toPromise: pending.id)
                     actions.append(
                         JSDialogAction(text: text, style: style) { [weak self] in
                             guard let self else { return }
@@ -876,6 +1080,9 @@ final class SendMessageBridge: @unchecked Sendable {
             let imageURL: String? = (imageVal?.isString == true) ? imageVal?.toString() : nil
             let imageData: Data? = ArrayBufferBridge.extractData(from: imageVal)
             let validatorID = registerCallback(message.forProperty("validator"))
+            if let validatorID {
+                attachCallback(validatorID, toPromise: pending.id)
+            }
             let validator: (@Sendable (String) async -> String?)?
             if let validatorID {
                 validator = { [weak self] input in
