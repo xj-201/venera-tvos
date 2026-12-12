@@ -1180,13 +1180,15 @@ private extension ComicSourceParser {
         }
         return !val.isNull && !val.isUndefined
     }
+}
 
+// WP-01: internal visibility lets the boundary-safety tests exercise the hardened
+// conversion directly; no public API is changed.
+extension ComicSourceParser {
     static func intValue(_ val: JSValue?) -> Int? {
         guard let val, !val.isNull, !val.isUndefined else { return nil }
         if val.isNumber {
-            let num = val.toDouble()
-            guard num.isFinite else { return nil }
-            return Int(num)
+            return JSNumericConversion.intTruncating(from: val.toDouble())
         }
         if val.isString, let parsed = Int(val.toString()) {
             return parsed
@@ -1194,6 +1196,42 @@ private extension ComicSourceParser {
         return nil
     }
 
+    /// Parses counts such as `12`, `1.2万`, `3k`. Lives in this internal extension
+    /// (rather than the private parsing helpers below) so boundary tests can assert
+    /// the overflow behaviour directly. Returns `nil` for anything that is not a
+    /// finite, in-range count.
+    static func parseScaledNumber(_ raw: String, unit: String? = nil) -> Int? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: "")
+            .lowercased()
+        var multiplier = 1.0
+        if let unit = unit?.lowercased() {
+            if unit == "万" || unit == "w" {
+                multiplier = 10_000.0
+            } else if unit == "k" {
+                multiplier = 1_000.0
+            }
+        } else if cleaned.hasSuffix("万") {
+            multiplier = 10_000.0
+            cleaned.removeLast()
+        } else if cleaned.hasSuffix("w") {
+            multiplier = 10_000.0
+            cleaned.removeLast()
+        } else if cleaned.hasSuffix("k") {
+            multiplier = 1_000.0
+            cleaned.removeLast()
+        }
+        guard let base = Double(cleaned), base.isFinite else { return nil }
+        // `base * multiplier` can overflow to infinity even when `base` is finite
+        // (e.g. a plugin reporting "1e300万"), and `Int(_:)` would trap there.
+        // An out-of-range like/comment count is meaningless, so report nil instead of
+        // clamping to Int.max and rendering 9.2e18 in the UI.
+        let scaled = (base * multiplier).rounded()
+        return Int(exactly: scaled)
+    }
+}
+
+private extension ComicSourceParser {
     static func doubleValue(_ val: JSValue?) -> Double? {
         guard let val, !val.isNull, !val.isUndefined else { return nil }
         if val.isNumber {
@@ -1841,31 +1879,6 @@ private extension ComicSourceParser {
             unit = nil
         }
         return (String(text[numRange]), unit)
-    }
-
-    private static func parseScaledNumber(_ raw: String, unit: String? = nil) -> Int? {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: "")
-            .lowercased()
-        var multiplier = 1.0
-        if let unit = unit?.lowercased() {
-            if unit == "万" || unit == "w" {
-                multiplier = 10_000.0
-            } else if unit == "k" {
-                multiplier = 1_000.0
-            }
-        } else if cleaned.hasSuffix("万") {
-            multiplier = 10_000.0
-            cleaned.removeLast()
-        } else if cleaned.hasSuffix("w") {
-            multiplier = 10_000.0
-            cleaned.removeLast()
-        } else if cleaned.hasSuffix("k") {
-            multiplier = 1_000.0
-            cleaned.removeLast()
-        }
-        guard let base = Double(cleaned), base.isFinite else { return nil }
-        return Int((base * multiplier).rounded())
     }
 
     static func parseComicPageResult(from value: JSValue, sourceKey: String, currentPage: Int?) -> ComicPageResult {

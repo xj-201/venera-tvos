@@ -1,0 +1,312 @@
+name: CI Agent
+
+# 由 ci-runner 通过 workflow_dispatch 派发，只接受精确 SHA + 分支内 manifest。
+# 不接收任意命令、URL、环境变量或凭据；所有 PR 代码按不可信执行，只用 GitHub 托管 macOS VM。
+
+on:
+  workflow_dispatch:
+    inputs:
+      task_id:
+        description: "任务号，如 WP-10A（须与 manifest 一致）"
+        required: true
+        type: string
+      target_sha:
+        description: "40 位小写提交 SHA（须已推送到允许的分支）"
+        required: true
+        type: string
+      manifest_path:
+        description: "分支内 manifest 路径"
+        required: true
+        default: "ci/requests/WP-10A.json"
+        type: string
+      attempt:
+        description: "尝试序号（重试时递增）"
+        required: false
+        default: "1"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: venera-ci-${{ github.event.inputs.task_id }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate request
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      status: ${{ steps.v.outputs.status }}
+      request_key: ${{ steps.v.outputs.request_key }}
+      task_id: ${{ steps.v.outputs.task_id }}
+      profiles: ${{ steps.v.outputs.profiles }}
+      focused_filters: ${{ steps.v.outputs.focused_filters }}
+      timeout_minutes: ${{ steps.v.outputs.timeout_minutes }}
+      short_sha: ${{ steps.v.outputs.short_sha }}
+    steps:
+      - name: Checkout exact SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.target_sha }}
+          fetch-depth: 0
+
+      - name: Verify SHA belongs to an allowed branch
+        run: |
+          set -euo pipefail
+          sha="${{ github.event.inputs.target_sha }}"
+          echo "$sha" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::target_sha 必须是 40 位小写 SHA"; exit 1; }
+          git cat-file -e "${sha}^{commit}" || { echo "::error::提交不存在"; exit 1; }
+          git fetch --no-tags --prune origin '+refs/heads/*:refs/remotes/origin/*'
+          branches=$(git branch -r --contains "$sha" | sed 's/^ *//' | grep -v -- '->' || true)
+          echo "包含该提交的远程分支："
+          echo "$branches"
+          echo "$branches" | grep -Eq '^(origin/(main|integration/|wp/))' \
+            || { echo "::error::SHA 不在 main / integration/* / wp/* 上，拒绝执行未推送或未知来源的提交"; exit 1; }
+
+      - name: Validate manifest
+        id: v
+        continue-on-error: true
+        run: |
+          python3 scripts/ci/validate_request.py \
+            --manifest "${{ github.event.inputs.manifest_path }}" \
+            --sha "${{ github.event.inputs.target_sha }}" \
+            --require-sha \
+            --json-out "${RUNNER_TEMP}/ci-verdict.json" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Reject invalid request
+        if: steps.v.outputs.status != 'OK'
+        run: |
+          echo "::error::NEEDS_REQUEST_FIX：manifest 未通过校验，见上一步输出"
+          exit 1
+
+      - name: Check task_id consistency
+        run: |
+          set -euo pipefail
+          declared="${{ github.event.inputs.task_id }}"
+          manifest_task="${{ steps.v.outputs.task_id }}"
+          if [ "$declared" != "$manifest_task" ]; then
+            echo "::error::task_id 不一致：信封为 $declared，manifest 为 $manifest_task"
+            exit 1
+          fi
+
+  core:
+    name: Swift Test (VeneraCore)
+    needs: validate
+    if: needs.validate.outputs.status == 'OK' && contains(needs.validate.outputs.profiles, 'core')
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.target_sha }}
+
+      - name: Select Xcode 16+
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          else
+            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Run focused tests
+        if: needs.validate.outputs.focused_filters != ''
+        env:
+          FOCUSED_FILTERS: ${{ needs.validate.outputs.focused_filters }}
+        run: |
+          set -euo pipefail
+          args=()
+          IFS=',' read -r -a filters <<< "$FOCUSED_FILTERS"
+          for f in "${filters[@]}"; do
+            [ -n "$f" ] && args+=(--filter "$f")
+          done
+          echo "focused: ${args[*]}"
+          swift test "${args[@]}"
+
+      - name: Run full VeneraCoreTests
+        run: swift test
+
+  build:
+    name: Build Unsigned tvOS IPA
+    needs: validate
+    if: needs.validate.outputs.status == 'OK' && contains(needs.validate.outputs.profiles, 'build')
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.target_sha }}
+
+      - name: Select Xcode 16+
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          else
+            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build tvOS App (Unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild clean build \
+            -project VeneraTV.xcodeproj \
+            -scheme VeneraTV \
+            -sdk appletvos \
+            -configuration Release \
+            -derivedDataPath DerivedData \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find DerivedData -name "VeneraTV.app" -type d | grep "Release-appletvos" | head -n 1)
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "::error::Could not find VeneraTV.app"
+            find DerivedData -maxdepth 5
+            exit 1
+          fi
+          if [ ! -f "$APP_PATH/init.js" ]; then
+            echo "::error::init.js missing from app bundle"
+            ls -la "$APP_PATH"
+            exit 1
+          fi
+          mkdir -p Payload build-output
+          cp -R "$APP_PATH" Payload/
+          zip -r -y "build-output/VeneraTV_unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh build-output/
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: venera-ci-${{ github.event.inputs.task_id }}-${{ needs.validate.outputs.short_sha }}-attempt${{ github.event.inputs.attempt }}
+          path: build-output/VeneraTV_unsigned.ipa
+          retention-days: 14
+
+  blocked-target:
+    name: Blocked target check
+    needs: validate
+    if: needs.validate.outputs.status == 'OK' && (contains(needs.validate.outputs.profiles, 'simulator') || contains(needs.validate.outputs.profiles, 'ui_smoke'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report BLOCKED_TEST_TARGET_MISSING
+        run: |
+          echo "::error::BLOCKED_TEST_TARGET_MISSING：tvOS Simulator/UI 测试目标尚未由 WP-13 提供。本项不得记为 PASS。"
+          exit 1
+
+  collect:
+    name: Collect
+    needs: [validate, core, build, blocked-target]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact SHA
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.target_sha }}
+
+      - name: Write result.json
+        if: always()
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          INPUTS: ${{ toJSON(github.event.inputs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          needs = json.loads(os.environ["NEEDS"])
+          inputs = json.loads(os.environ["INPUTS"])
+          validate = needs.get("validate", {})
+          core = needs.get("core", {})
+          build = needs.get("build", {})
+          blocked = needs.get("blocked-target", {})
+
+          if validate.get("result") != "success":
+              status = "NEEDS_REQUEST_FIX"
+          elif blocked.get("result") == "failure":
+              status = "BLOCKED_TEST_TARGET_MISSING"
+          elif "failure" in (core.get("result"), build.get("result")):
+              status = "FAILED"
+          else:
+              status = "PASSED"
+
+          result = {
+              "schema_version": 1,
+              "status": status,
+              "task_id": inputs.get("task_id"),
+              "sha": inputs.get("target_sha"),
+              "short_sha": (inputs.get("target_sha") or "")[:7],
+              "run_attempt": os.environ.get("RUN_ATTEMPT"),
+              "run_url": os.environ.get("RUN_URL"),
+              "manifest": inputs.get("manifest_path"),
+              "checks": {
+                  "validate": validate.get("result"),
+                  "core": core.get("result"),
+                  "build": build.get("result"),
+                  "blocked_target": blocked.get("result"),
+              },
+          }
+          out = pathlib.Path("ci-result")
+          out.mkdir(exist_ok=True)
+          (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+
+          lines = [
+              f"### CI {status} — {result['task_id']} @ {result['short_sha']}",
+              "",
+              f"- SHA: `{result['sha']}`",
+              f"- validate: {result['checks']['validate']}",
+              f"- core: {result['checks']['core']}",
+              f"- build: {result['checks']['build']}",
+              f"- blocked-target: {result['checks']['blocked_target']}",
+              "",
+              "PASS 仅表示允许进入人工集成审查，不代表合并或真机验收。",
+          ]
+          (out / "summary.md").write_text("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+
+      - name: Job summary
+        if: always()
+        run: cat ci-result/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: venera-ci-${{ github.event.inputs.task_id }}-${{ github.event.inputs.target_sha }}-summary
+          path: ci-result/
+          retention-days: 14

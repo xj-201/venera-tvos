@@ -4,15 +4,22 @@ on:
   push:
     branches: [ "main" ]
   pull_request:
-    branches: [ "main" ]
+    branches:
+      - "main"
+      - "integration/venera-tvos-multiagent"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  # 以 PR/分支为粒度，避免不同 Agent 的运行互相取消
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   test-core:
+    timeout-minutes: 20
     name: Swift Test (VeneraCore)
     runs-on: macos-15
 
@@ -35,7 +42,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift') }}
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'project.yml') }}
           restore-keys: |
             ${{ runner.os }}-spm-
 
@@ -43,6 +50,7 @@ jobs:
         run: swift test
 
   build-tvos-ipa:
+    timeout-minutes: 30
     name: Build Unsigned tvOS IPA
     runs-on: macos-15
     needs: test-core

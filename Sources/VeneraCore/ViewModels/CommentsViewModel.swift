@@ -27,6 +27,10 @@ public final class CommentsViewModel {
     public var errorMessage: String?
     public var actionErrorMessage: String?
 
+    /// Incremented by `loadInitial`, resets and post-send refreshes so an in-flight page load
+    /// from an older generation can never mutate results or pagination after `await`.
+    private var loadGeneration: Int = 0
+
     public var hasMorePages: Bool {
         if let maxPage {
             return currentPage < maxPage
@@ -72,34 +76,50 @@ public final class CommentsViewModel {
     // MARK: - Loading & Pagination
 
     public func loadInitial() async {
+        guard !isLoading else { return }
+        bumpLoadGeneration()
+        let generation = loadGeneration
         isLoading = true
         errorMessage = nil
         actionErrorMessage = nil
         currentPage = 1
         maxPage = nil
-        defer { isLoading = false }
+        defer {
+            if loadGeneration == generation {
+                isLoading = false
+            }
+        }
 
         do {
             let result = try await fetchCommentsPage(1)
+            guard loadGeneration == generation else { return }
             comments = Self.deduplicateComments(result.comments)
             maxPage = result.maxPage
             if maxPage == nil && result.comments.isEmpty {
                 maxPage = 1
             }
         } catch {
+            guard loadGeneration == generation else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     public func loadMore() async {
         guard !isLoading, !isLoadingMore, hasMorePages else { return }
+        let generation = loadGeneration
+        let basePageNumber = currentPage
+        let nextPage = basePageNumber + 1
         isLoadingMore = true
         actionErrorMessage = nil
-        defer { isLoadingMore = false }
+        defer {
+            if loadGeneration == generation {
+                isLoadingMore = false
+            }
+        }
 
-        let nextPage = currentPage + 1
         do {
             let result = try await fetchCommentsPage(nextPage)
+            guard loadGeneration == generation, currentPage == basePageNumber else { return }
             comments = Self.deduplicateComments(result.comments, existing: comments)
             currentPage = nextPage
             if let fetchedMax = result.maxPage {
@@ -108,6 +128,7 @@ public final class CommentsViewModel {
                 maxPage = currentPage
             }
         } catch {
+            guard loadGeneration == generation, currentPage == basePageNumber else { return }
             actionErrorMessage = error.localizedDescription
         }
     }
@@ -143,7 +164,7 @@ public final class CommentsViewModel {
                 )
             }
             draftComment = ""
-            await loadInitial()
+            await refreshAfterSending()
             return true
         } catch {
             actionErrorMessage = error.localizedDescription
@@ -206,6 +227,39 @@ public final class CommentsViewModel {
     }
 
     // MARK: - Private Helpers
+
+    /// Invalidates every in-flight comments load and clears their loading flags.
+    private func bumpLoadGeneration() {
+        loadGeneration &+= 1
+        isLoading = false
+        isLoadingMore = false
+    }
+
+    /// Re-fetches the first page after a successful send and merges it with the already loaded
+    /// pages. Bumping the generation first invalidates any in-flight page load, so a stale page
+    /// cannot append itself onto the refreshed head or advance the pagination metadata.
+    private func refreshAfterSending() async {
+        bumpLoadGeneration()
+        let generation = loadGeneration
+        isLoading = true
+        defer {
+            if loadGeneration == generation {
+                isLoading = false
+            }
+        }
+        do {
+            let result = try await fetchCommentsPage(1)
+            guard loadGeneration == generation else { return }
+            let existing = comments
+            comments = Self.deduplicateComments(result.comments, existing: existing)
+            if let fetchedMax = result.maxPage {
+                maxPage = max(fetchedMax, maxPage ?? 1)
+            }
+        } catch {
+            guard loadGeneration == generation else { return }
+            actionErrorMessage = error.localizedDescription
+        }
+    }
 
     private func fetchCommentsPage(_ page: Int) async throws -> CommentPageResult {
         if let episodeId {

@@ -18,6 +18,7 @@ final class TVTabBarNavigator {
 struct RootTabView: View {
     @Bindable var appViewModel: AppViewModel
     @State private var readerPresenter = ReaderPresenter()
+    @State private var isClosingReader = false
     @State private var tabBarNavigator = TVTabBarNavigator()
     @Namespace private var tabBarFocusScope
     @FocusState private var focusedTab: AppTab?
@@ -142,11 +143,20 @@ struct RootTabView: View {
                 initialPageNumber: target.initialPageNumber,
                 initialGroupNumber: target.initialGroupNumber,
                 onClose: {
+                    guard !isClosingReader else { return }
+                    isClosingReader = true
                     let callback = target.onDismiss
-                    readerPresenter.dismiss()
-                    Task {
-                        await appViewModel.historyViewModel.load()
+                    let readerViewModel = target.viewModel
+                    let presenter = readerPresenter
+                    let historyViewModel = appViewModel.historyViewModel
+                    Task { @MainActor in
+                        // Flush the latest chapter/page first: dismissing before the write
+                        // used to let the history reload and detail callback read stale progress.
+                        await readerViewModel.cleanupOnDisappear()
+                        presenter.dismiss()
+                        await historyViewModel.load()
                         await callback?()
+                        isClosingReader = false
                     }
                 }
             )

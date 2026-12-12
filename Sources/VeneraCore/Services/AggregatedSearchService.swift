@@ -38,20 +38,47 @@ public final class AggregatedSearchService: Sendable {
 
         await withTaskGroup(of: AggregatedSearchGroup.self) { group in
             for source in searchableSources {
+                // Do not start new children once cancellation has been requested.
+                if Task.isCancelled { break }
                 group.addTask { [self] in
-                    let resultGroup = await self.performFirstPageSearch(
-                        source: source,
-                        keyword: trimmedKeyword,
-                        isTagSearch: isTagSearch
+                    let cancelledGroup = AggregatedSearchGroup(
+                        sourceKey: source.key,
+                        sourceName: source.name,
+                        status: .failed(AppError.cancelled.localizedDescription)
                     )
+                    if Task.isCancelled { return cancelledGroup }
+
+                    // The Bridge runs each HTTP request in an unstructured Task, so
+                    // cancelling this child does not by itself cancel the in-flight
+                    // transport request. Forward the cancellation explicitly so the
+                    // transport stops burning traffic instead of finishing and having
+                    // its result discarded.
+                    let transportID = ObjectIdentifier(
+                        self.sourceManager.engine.dependencies.httpTransport as AnyObject
+                    )
+                    let resultGroup = await withTaskCancellationHandler {
+                        await self.performFirstPageSearch(
+                            source: source,
+                            keyword: trimmedKeyword,
+                            isTagSearch: isTagSearch
+                        )
+                    } onCancel: {
+                        JSHTTPTaskRegistry.shared.cancelAll(transportID: transportID)
+                    }
+
+                    // Cancellation may arrive while the parser await was in flight.
+                    if Task.isCancelled { return cancelledGroup }
                     if let onGroupCompleted {
                         await onGroupCompleted(resultGroup)
                     }
+                    if Task.isCancelled { return cancelledGroup }
                     return resultGroup
                 }
             }
 
             for await groupResult in group {
+                // Propagate parent cancellation to every remaining child promptly.
+                if Task.isCancelled { group.cancelAll() }
                 resultsByKey[groupResult.sourceKey] = groupResult
             }
         }

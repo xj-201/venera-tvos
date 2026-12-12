@@ -21,6 +21,11 @@ struct CategoryBrowseView: View {
     var body: some View {
         Group {
             if let categoryData = viewModel.categoryData {
+                // Resolve every section exactly once per render. section content, `orderedRows`
+                // and `preferredItem` all consume this single snapshot, so the preferred focus
+                // item can never belong to a different random batch than the rendered grid.
+                let itemsByPart = resolvedItemsByPart(categoryData)
+
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 36) {
                         if categoryData.enableRankingPage || viewModel.rankingDescriptor != nil {
@@ -41,20 +46,20 @@ struct CategoryBrowseView: View {
                         }
 
                         ForEach(Array(categoryData.parts.enumerated()), id: \.offset) { index, part in
-                            categoryPartSection(index: index, part: part)
+                            categoryPartSection(index: index, part: part, items: itemsByPart[index] ?? [])
                         }
                     }
                     .padding(.vertical, TVLayout.verticalPadding)
                 }
                 .tvRowFocusNavigation(
                     focus: $focusedItem,
-                    orderedRows: orderedRows(for: categoryData),
+                    orderedRows: orderedRows(for: categoryData, itemsByPart: itemsByPart),
                     isMultiRowGrid: { row in
                         if case .partGrid = row { return true }
                         return false
                     },
                     preferredItem: { row in
-                        preferredItem(for: row, categoryData: categoryData)
+                        preferredItem(for: row, itemsByPart: itemsByPart)
                     }
                 )
             } else {
@@ -71,11 +76,7 @@ struct CategoryBrowseView: View {
         }
     }
 
-    private func categoryPartSection(index: Int, part: CategoryPart) -> some View {
-        // Reading randomRefreshCounts[index] triggers reshuffle of `.random` sections on demand.
-        let _ = randomRefreshCounts[index] ?? 0
-        let items = viewModel.items(forPartAt: index)
-
+    private func categoryPartSection(index: Int, part: CategoryPart, items: [CategoryItem]) -> some View {
         return VStack(alignment: .leading, spacing: 18) {
             HStack {
                 Text(part.title)
@@ -129,7 +130,33 @@ struct CategoryBrowseView: View {
         }
     }
 
-    private func orderedRows(for categoryData: CategoryPageData) -> [CategoryBrowseFocusRow] {
+    /// One snapshot per render, keyed effectively by
+    /// `(sourceKey, partIndex, refreshToken, inputItemsIdentity)`. Random sections use the
+    /// deterministic selector; fixed and dynamic sections keep the ViewModel resolution
+    /// (dynamic items only change when the source truly delivers new data).
+    private func resolvedItemsByPart(_ categoryData: CategoryPageData) -> [Int: [CategoryItem]] {
+        var result: [Int: [CategoryItem]] = [:]
+        result.reserveCapacity(categoryData.parts.count)
+        for (index, part) in categoryData.parts.enumerated() {
+            if part.type == .random {
+                result[index] = CategoryRandomSelection.stableItems(
+                    from: part.items,
+                    sourceKey: categoryData.sourceKey,
+                    partIndex: index,
+                    refreshToken: randomRefreshCounts[index] ?? 0,
+                    randomNumber: part.randomNumber
+                )
+            } else {
+                result[index] = viewModel.items(forPartAt: index)
+            }
+        }
+        return result
+    }
+
+    private func orderedRows(
+        for categoryData: CategoryPageData,
+        itemsByPart: [Int: [CategoryItem]]
+    ) -> [CategoryBrowseFocusRow] {
         var rows: [CategoryBrowseFocusRow] = []
         if categoryData.enableRankingPage || viewModel.rankingDescriptor != nil {
             rows.append(.rankingHeader)
@@ -138,7 +165,7 @@ struct CategoryBrowseView: View {
             if part.type == .random {
                 rows.append(.partRefresh(index))
             }
-            if !viewModel.items(forPartAt: index).isEmpty {
+            if !(itemsByPart[index]?.isEmpty ?? true) {
                 rows.append(.partGrid(index))
             }
         }
@@ -147,7 +174,7 @@ struct CategoryBrowseView: View {
 
     private func preferredItem(
         for row: CategoryBrowseFocusRow,
-        categoryData: CategoryPageData
+        itemsByPart: [Int: [CategoryItem]]
     ) -> CategoryBrowseFocusID? {
         switch row {
         case .rankingHeader:
@@ -155,7 +182,7 @@ struct CategoryBrowseView: View {
         case .partRefresh(let idx):
             return CategoryBrowseFocusID(row: .partRefresh(idx), index: 0, id: "refresh-\(idx)")
         case .partGrid(let idx):
-            guard let first = viewModel.items(forPartAt: idx).first else { return nil }
+            guard let first = itemsByPart[idx]?.first else { return nil }
             return CategoryBrowseFocusID(row: .partGrid(idx), index: 0, id: first.id)
         }
     }

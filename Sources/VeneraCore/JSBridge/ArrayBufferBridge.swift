@@ -2,6 +2,35 @@ import Foundation
 #if canImport(JavaScriptCore)
 import JavaScriptCore
 
+/// Hard limits for converting an untrusted JS object graph into `SendableJSON`.
+/// When a limit is hit the offending node is replaced with a diagnosable
+/// sentinel string instead of recursing until the stack (or memory) runs out.
+/// Sentinels are reserved for pathological inputs (cycles, excessive depth,
+/// genuine budget exhaustion); legitimate large plugin responses must never
+/// be replaced.
+public enum SendableJSONBoundary {
+    /// Maximum nesting depth of the produced JSON tree. Kept conservative:
+    /// valid plugin payloads never nest anywhere near this deep, while a deep
+    /// limit would let a hostile graph consume the Swift stack.
+    public static let maxDepth: Int = 64
+    /// Maximum number of JS values visited while producing the tree.
+    /// Real plugins return large lists (thousands of entries with a dozen
+    /// fields each, i.e. tens of thousands of nodes); the former 10k budget
+    /// wrongly rejected such valid responses. This is well above realistic
+    /// payloads yet still caps runaway graphs. Stack usage is bounded by
+    /// `maxDepth`, not by node count, so a large flat tree is safe.
+    public static let maxNodes: Int = 200_000
+    /// Stable marker prefix carried by the replacement node. It retains the
+    /// original marker as a prefix and appends a nonce so a legitimate plugin
+    /// string is very unlikely to be mistaken for a boundary sentinel.
+    public static let errorPrefix: String = "__VENERA_JSON_BOUNDARY_ERROR__:9f3c17:"
+
+    public static func isError(_ value: SendableJSON) -> Bool {
+        guard case .string(let text) = value else { return false }
+        return text.hasPrefix(errorPrefix)
+    }
+}
+
 /// Bridges Swift `Data`, JSON values, and key-order-preserving JS objects with `JavaScriptCore`.
 public enum ArrayBufferBridge {
     private static let arrayBufferDeallocator: JSTypedArrayBytesDeallocator = { bytes, _ in
@@ -109,12 +138,11 @@ public enum ArrayBufferBridge {
             var bytes = Data()
             bytes.reserveCapacity(elements.count)
             for element in elements {
-                guard element.isNumber, !element.isBoolean else {
+                guard element.isNumber, !element.isBoolean,
+                      let byte = JSNumericConversion.byteValue(from: element.toDouble()) else {
                     return nil
                 }
-                let num = element.toDouble()
-                guard num.isFinite else { return nil }
-                bytes.append(UInt8(truncatingIfNeeded: Int(num)))
+                bytes.append(byte)
             }
             return bytes
         }
@@ -124,7 +152,29 @@ public enum ArrayBufferBridge {
 
     /// Returns `true` when `value` is an `ArrayBuffer`, `TypedArray`, or `DataView`
     /// (excluding plain JS `Array` values).
+    ///
+    /// Public entry point: starts with fresh boundary state. Callers already
+    /// converting a graph must use the `state`-taking overload so the
+    /// `buffer`-chasing walk shares the path-cycle guard.
     public static func isBinaryValue(_ value: JSValue?) -> Bool {
+        var state = JSONConversionState()
+        return isBinaryValue(value, state: &state)
+    }
+
+    /// Binary detection with shared conversion state.
+    ///
+    /// A DataView-like object reaches its backing store through `buffer`. That
+    /// chain is followed using the same `path` the JSON converter maintains, so
+    /// a self-reference (`o.buffer === o`) or a link back to any ancestor is
+    /// reported as "not binary" and the caller falls back to bounded ordinary
+    /// JSON conversion instead of recursing until the stack overflows.
+    /// `bufferHops` additionally caps a long chain of *distinct* objects, which
+    /// a path-only cycle check cannot catch.
+    private static func isBinaryValue(
+        _ value: JSValue?,
+        state: inout JSONConversionState,
+        bufferHops: Int = 0
+    ) -> Bool {
         guard let value, !value.isNull, !value.isUndefined, let context = value.context,
               let valueRef = value.jsValueRef else {
             return false
@@ -134,17 +184,39 @@ public enum ArrayBufferBridge {
         if exception == nil && typedArrayType != kJSTypedArrayTypeNone {
             return true
         }
-        if value.isObject && !value.isArray,
-           value.hasProperty("buffer"),
-           value.hasProperty("byteLength"),
-           let bufferProp = value.forProperty("buffer"),
-           !bufferProp.isNull, !bufferProp.isUndefined {
-            return isBinaryValue(bufferProp)
+        guard bufferHops <= SendableJSONBoundary.maxDepth,
+              value.isObject && !value.isArray,
+              value.hasProperty("buffer"), value.hasProperty("byteLength"),
+              let bufferProp = value.forProperty("buffer"),
+              !bufferProp.isNull, !bufferProp.isUndefined,
+              let bufferIdentity = objectIdentity(bufferProp) else {
+            return false
         }
-        return false
+        // Refuse to follow a backing buffer already on the current recursion
+        // path; that is a cycle, not binary data.
+        guard !state.path.contains(bufferIdentity) else { return false }
+        let identity = objectIdentity(value)
+        if let identity { state.path.append(identity) }
+        defer { if identity != nil { state.path.removeLast() } }
+        return isBinaryValue(bufferProp, state: &state, bufferHops: bufferHops + 1)
     }
 
     // MARK: - Ordered Object Extraction & SendableJSON Bridging
+
+    private struct JSONConversionState {
+        /// Underlying JS object identities on the current recursion path.
+        /// Only this array determines whether a reference is a cycle.
+        var path: [OpaquePointer] = []
+        /// Every object identity seen anywhere in the graph. This is diagnostic
+        /// only: a repeated but non-cyclic subobject must still be converted.
+        var seen: Set<OpaquePointer> = []
+        var nodeCount: Int = 0
+
+        mutating func consumeNode() -> Bool {
+            nodeCount += 1
+            return nodeCount <= SendableJSONBoundary.maxNodes
+        }
+    }
 
     /// Returns own enumerable keys and values in JavaScript insertion order
     /// (supporting both plain objects and ES6 `Map` instances), avoiding hash randomization
@@ -199,18 +271,50 @@ public enum ArrayBufferBridge {
     }
 
     /// Converts any `JSValue` into a `SendableJSON` representation.
+    ///
+    /// Untrusted object graphs are bounded by `SendableJSONBoundary`: cycles,
+    /// excessive depth and excessive node counts produce a diagnosable sentinel
+    /// node instead of recursing until the process traps or runs out of stack.
+    /// Repeated references that are not on the current recursion path are still
+    /// converted normally, so ordinary shared subobjects are not misread as cycles.
     public static func toSendableJSON(_ value: JSValue?) -> SendableJSON {
-        guard let value, !value.isNull, !value.isUndefined else {
-            return .null
+        var state = JSONConversionState()
+        return convert(value, depth: 0, state: &state)
+    }
+
+    /// Sentinels carry only the marker and a short code. Runtime statistics are
+    /// deliberately kept out of user-visible strings; a valid large response
+    /// must never be replaced by a sentinel in the first place.
+    private static func boundaryError(_ code: String) -> SendableJSON {
+        .string("\(SendableJSONBoundary.errorPrefix)\(code)")
+    }
+
+    /// Identity of the underlying JS object, stable across `JSValue` wrappers.
+    private static func objectIdentity(_ value: JSValue) -> OpaquePointer? {
+        value.jsValueRef
+    }
+
+    private static func convert(
+        _ value: JSValue?,
+        depth: Int,
+        state: inout JSONConversionState
+    ) -> SendableJSON {
+        guard let value, !value.isNull, !value.isUndefined else { return .null }
+
+        guard depth <= SendableJSONBoundary.maxDepth else {
+            return boundaryError("DEPTH")
         }
+        guard state.consumeNode() else {
+            return boundaryError("NODES")
+        }
+
         if value.isBoolean {
             return .bool(value.toBool())
         }
         if value.isNumber {
             let number = value.toDouble()
-            if number.isFinite, number.rounded() == number,
-               number >= Double(Int.min), number <= Double(Int.max) {
-                return .int(Int(number))
+            if let integer = JSNumericConversion.strictInt(from: number) {
+                return .int(integer)
             }
             return .double(number)
         }
@@ -220,16 +324,34 @@ public enum ArrayBufferBridge {
         if value.isDate, let date = value.toDate() {
             return .double(date.timeIntervalSince1970 * 1000.0)
         }
+
+        // Only the current recursion path decides whether a reference is a cycle.
+        // `seen` is diagnostic state and must never suppress a repeated but
+        // non-cyclic subobject.
+        let identity = objectIdentity(value)
+        if let identity {
+            _ = state.seen.insert(identity)
+            guard !state.path.contains(identity) else {
+                return boundaryError("CYCLE")
+            }
+            state.path.append(identity)
+        }
+        defer {
+            if identity != nil { state.path.removeLast() }
+        }
+
         if value.isArray {
-            return .array(arrayElements(of: value).map { toSendableJSON($0) })
+            return .array(arrayElements(of: value).map {
+                convert($0, depth: depth + 1, state: &state)
+            })
         }
         if value.isObject {
-            if isBinaryValue(value), let data = extractData(from: value) {
+            if isBinaryValue(value, state: &state), let data = extractData(from: value) {
                 return .string(data.base64EncodedString())
             }
             var dict: [String: SendableJSON] = [:]
             for (key, child) in orderedEntries(of: value) where !child.isUndefined {
-                dict[key] = toSendableJSON(child)
+                dict[key] = convert(child, depth: depth + 1, state: &state)
             }
             return .object(dict)
         }

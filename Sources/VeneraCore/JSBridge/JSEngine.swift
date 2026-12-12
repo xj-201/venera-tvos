@@ -37,8 +37,9 @@ public final class JSHookRegistrar {
 public final class JSEngine: Sendable {
     public let dependencies: JSBridgeDependencies
 
-    private let initScriptOverride: String?
-    private let initScriptURL: URL?
+    /// Caches only the `init.js` text. The loader (file I/O) runs at most once per engine;
+    /// `reset()` still re-evaluates the cached text in a fresh context.
+    private let initScriptCache: InitScriptCache
 
     #if canImport(JavaScriptCore)
     private let runtime: JSRuntimeCore
@@ -46,29 +47,62 @@ public final class JSEngine: Sendable {
 
     /// Creates a `JSEngine` configured with explicit `initScript` content, a file `initScriptURL`,
     /// or `Bundle.main` lookup for `init.js`.
-    public init(
+    public convenience init(
         initScript: String? = nil,
         initScriptURL: URL? = nil,
         dependencies: JSBridgeDependencies = JSBridgeDependencies()
     ) {
-        self.initScriptOverride = initScript
-        self.initScriptURL = initScriptURL
+        self.init(
+            dependencies: dependencies,
+            initScriptCache: InitScriptCache {
+                try Self.resolveInitScript(override: initScript, url: initScriptURL)
+            }
+        )
+    }
+
+    /// Internal initializer used by tests to inject a counting `init.js` loader and an
+    /// observable hook fired on every continuation resume of an async JS operation.
+    /// `@testable import` exposes this to the test target; the hook is never used in
+    /// production callers. It is attached only to the four registry-backed entry
+    /// points (not `ensureInitialized` / `reset`), so a test can assert that one
+    /// operation resumed exactly once.
+    convenience init(
+        initScriptLoader: @escaping @Sendable () throws -> String,
+        dependencies: JSBridgeDependencies = JSBridgeDependencies(),
+        resumeHook: (@Sendable () -> Void)? = nil
+    ) {
+        self.init(
+            dependencies: dependencies,
+            initScriptCache: InitScriptCache(loader: initScriptLoader),
+            resumeHook: resumeHook
+        )
+    }
+
+    private init(
+        dependencies: JSBridgeDependencies,
+        initScriptCache: InitScriptCache,
+        resumeHook: (@Sendable () -> Void)? = nil
+    ) {
         self.dependencies = dependencies
+        self.initScriptCache = initScriptCache
         #if canImport(JavaScriptCore)
         self.runtime = JSRuntimeCore(
             dependencies: dependencies,
-            initScriptProvider: { [initScript, initScriptURL] in
-                try? Self.resolveInitScript(override: initScript, url: initScriptURL)
-            }
+            initScriptProvider: { try? initScriptCache.resolved() },
+            resumeHook: resumeHook
         )
         #endif
+    }
+
+    private func resolvedInitScript() throws -> String {
+        try initScriptCache.resolved()
     }
 
     /// Initializes the underlying `JSContext`, injects `sendMessage` and `appVersion`,
     /// and evaluates `Resources/init.js`. Idempotent across concurrent callers.
     public func ensureInitialized() async throws {
         #if canImport(JavaScriptCore)
-        let initScript = try Self.resolveInitScript(override: initScriptOverride, url: initScriptURL)
+        let initScript = try resolvedInitScript()
         try await runtime.ensureInitialized(initScript: initScript)
         #else
         throw AppError.jsInitializationFailed("JavaScriptCore is unavailable on this platform.")
@@ -76,9 +110,11 @@ public final class JSEngine: Sendable {
     }
 
     /// Tears down the current `JSContext` and re-evaluates `init.js` from scratch.
+    /// Every in-flight operation is resumed as `.cancelled` and late callbacks from
+    /// the old context are rejected by the generation guard.
     public func reset() async throws {
         #if canImport(JavaScriptCore)
-        let initScript = try Self.resolveInitScript(override: initScriptOverride, url: initScriptURL)
+        let initScript = try resolvedInitScript()
         try await runtime.reset(initScript: initScript)
         #else
         throw AppError.jsInitializationFailed("JavaScriptCore is unavailable on this platform.")
@@ -159,8 +195,41 @@ public final class JSEngine: Sendable {
 
     /// Executes `ImageLoadingConfig.modifyImage` inside an isolated JSContext with `init.js` + `Image` APIs.
     public func modifyImage(data: Data, script: String) async throws -> Data {
-        let initScript = try Self.resolveInitScript(override: initScriptOverride, url: initScriptURL)
-        return try await ImageManipulationBridge.modifyImage(data: data, script: script, initScript: initScript)
+        let initScript = try resolvedInitScript()
+        // Pass the runtime environment so the isolated modifyImage context reports the
+        // real appVersion instead of the bridge's default (WP-08B integration wiring).
+        return try await ImageManipulationBridge.modifyImage(
+            data: data,
+            script: script,
+            initScript: initScript,
+            environment: dependencies.environment
+        )
+    }
+
+    /// Runs `operation` with a cooperative deadline. On timeout the underlying Task is
+    /// cancelled, which forwards a `.cancelled` resume through `withTaskCancellationHandler`.
+    ///
+    /// This is cooperative only: it cannot interrupt a synchronous JavaScriptCore loop
+    /// (a `while(true){}` in a plugin blocks the serial queue). Such loops need an
+    /// execution budget in the JS layer, not a Swift watchdog.
+    public func withTimeout<T: Sendable>(
+        seconds: TimeInterval,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask {
+                try await operation()
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                throw AppError.cancelled
+            }
+            guard let first = try await group.next() else {
+                throw AppError.cancelled
+            }
+            group.cancelAll()
+            return first
+        }
     }
 
     /// Resolves `init.js` using explicit overrides, `Bundle.main`, or repository `Resources/init.js`.
@@ -213,26 +282,38 @@ private final class JSRuntimeCore: @unchecked Sendable {
     private let bridge: SendMessageBridge
     private let exceptionBox = LockedStringBox()
 
+    /// Test-only observability: fired once per `EngineOnceContinuation.resume*` call
+    /// belonging to a registry-backed operation (never for init/reset). `nil` in
+    /// production. The hook itself is `@Sendable`; all state it touches is owned by
+    /// the caller (e.g. a lock-protected counter in tests).
+    private let resumeHook: (@Sendable () -> Void)?
+
+    /// Queue-confined active-operation registry and context generation.
+    private let registry = JSOperationRegistry()
+    private var generation: JSGeneration = 0
+
     private var vm: JSVirtualMachine?
     private var context: JSContext?
     private var isInitialized = false
     private var imageHooks: [String: ImageHookEntry] = [:]
-    private var nextContinuationID: UInt64 = 1
-    private var activeCancelHandlers: [UInt64: () -> Void] = [:]
 
     init(
         dependencies: JSBridgeDependencies,
-        initScriptProvider: @escaping @Sendable () -> String?
+        initScriptProvider: @escaping @Sendable () -> String?,
+        resumeHook: (@Sendable () -> Void)? = nil
     ) {
         let serialQueue = DispatchQueue(label: "com.venera.jsruntime.serial", qos: .userInitiated)
         self.queue = serialQueue
         self.dependencies = dependencies
+        self.resumeHook = resumeHook
         self.bridge = SendMessageBridge(
             dependencies: dependencies,
             queue: serialQueue,
             initScriptProvider: initScriptProvider
         )
     }
+
+    // MARK: - Lifecycle
 
     func ensureInitialized(initScript: String) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
@@ -256,11 +337,10 @@ private final class JSRuntimeCore: @unchecked Sendable {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             let once = EngineOnceContinuation(continuation)
             queue.async { [self] in
-                let pendingCancels = Array(self.activeCancelHandlers.values)
-                self.activeCancelHandlers.removeAll()
-                for cancel in pendingCancels {
-                    cancel()
-                }
+                // Bump generation first: callbacks captured under the old generation
+                // become stale before any in-flight continuation is resumed.
+                self.generation += 1
+                self.registry.cancelAll()
                 self.imageHooks.removeAll()
                 self.bridge.reset()
                 self.context = nil
@@ -276,209 +356,236 @@ private final class JSRuntimeCore: @unchecked Sendable {
         }
     }
 
+    // MARK: - Async operations (all funnel through one registry + generation)
+
     func evaluate<T: Sendable>(
         _ script: String,
         sourceURL: URL?,
         transform: @escaping @Sendable (JSValue, JSContext, JSHookRegistrar) throws -> T
     ) async throws -> T {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
-            let once = EngineOnceContinuation(continuation)
-            queue.async { [self] in
-                guard let context = self.context else {
-                    once.resume(throwing: AppError.jsInitializationFailed("JSContext is not initialized"))
-                    return
-                }
-
-                let contID = self.nextContinuationID
-                self.nextContinuationID += 1
-                self.activeCancelHandlers[contID] = {
-                    once.resume(throwing: AppError.cancelled)
-                }
-
-                self.exceptionBox.clear()
-                context.exception = nil
-
-                let result: JSValue?
-                if let sourceURL {
-                    result = context.evaluateScript(script, withSourceURL: sourceURL)
-                } else {
-                    result = context.evaluateScript(script)
-                }
-
-                if let errorMessage = self.consumeException(in: context) {
-                    self.activeCancelHandlers.removeValue(forKey: contID)
-                    once.resume(throwing: AppError.fromJSError(errorMessage))
-                    return
-                }
-
-                let registrar = self.makeRegistrar()
-                guard let result else {
-                    self.activeCancelHandlers.removeValue(forKey: contID)
-                    do {
-                        let undefined = JSValue(undefinedIn: context)!
-                        let transformed = try transform(undefined, context, registrar)
-                        once.resume(returning: transformed)
-                    } catch {
-                        once.resume(throwing: error)
+        let operation = JSOperation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
+                let once = EngineOnceContinuation(continuation, onResume: self.resumeHook)
+                queue.async { [self] in
+                    guard let context = self.context else {
+                        operation.markFinished()
+                        once.resume(throwing: AppError.jsInitializationFailed("JSContext is not initialized"))
+                        return
                     }
-                    return
-                }
+                    guard let started = self.beginOperation(once: once, operation: operation) else { return }
+                    let id = started.id
+                    let gen = started.generation
 
-                if Self.isPromise(result, in: context) {
-                    let onFulfilled: @convention(block) (JSValue) -> Void = { [weak self] resolvedValue in
-                        guard let self, let activeContext = self.context else {
-                            once.resume(throwing: AppError.cancelled)
-                            return
-                        }
-                        self.activeCancelHandlers.removeValue(forKey: contID)
+                    self.exceptionBox.clear()
+                    context.exception = nil
+
+                    let result: JSValue?
+                    if let sourceURL {
+                        result = context.evaluateScript(script, withSourceURL: sourceURL)
+                    } else {
+                        result = context.evaluateScript(script)
+                    }
+
+                    if let errorMessage = self.consumeException(in: context) {
+                        self.finish(id: id, operation: operation)
+                        once.resume(throwing: AppError.fromJSError(errorMessage))
+                        return
+                    }
+
+                    let registrar = self.makeRegistrar()
+                    guard let result else {
+                        self.finish(id: id, operation: operation)
                         do {
-                            let transformed = try transform(resolvedValue, activeContext, self.makeRegistrar())
-                            once.resume(returning: transformed)
+                            let undefined = JSValue(undefinedIn: context)!
+                            once.resume(returning: try transform(undefined, context, registrar))
+                        } catch {
+                            once.resume(throwing: error)
+                        }
+                        return
+                    }
+
+                    if Self.isPromise(result, in: context) {
+                        self.installPromiseHandlers(
+                            on: result, in: context, id: id, generation: gen,
+                            operation: operation, once: once,
+                            fulfill: { [weak self] ctx, value in
+                                guard let self else { throw AppError.cancelled }
+                                return try transform(value, ctx, self.makeRegistrar())
+                            },
+                            reject: { AppError.fromJSError(Self.formatJSValueError($0)) }
+                        )
+                    } else {
+                        self.finish(id: id, operation: operation)
+                        do {
+                            once.resume(returning: try transform(result, context, registrar))
                         } catch {
                             once.resume(throwing: error)
                         }
                     }
-                    let onRejected: @convention(block) (JSValue) -> Void = { [weak self] rejectedValue in
-                        self?.activeCancelHandlers.removeValue(forKey: contID)
-                        let message = Self.formatJSValueError(rejectedValue)
-                        once.resume(throwing: AppError.fromJSError(message))
-                    }
-                    result.invokeMethod("then", withArguments: [onFulfilled, onRejected])
-                    if let errorMessage = self.consumeException(in: context) {
-                        self.activeCancelHandlers.removeValue(forKey: contID)
-                        once.resume(throwing: AppError.fromJSError(errorMessage))
-                    }
-                } else {
-                    self.activeCancelHandlers.removeValue(forKey: contID)
-                    do {
-                        let transformed = try transform(result, context, registrar)
-                        once.resume(returning: transformed)
-                    } catch {
-                        once.resume(throwing: error)
-                    }
                 }
             }
+        } onCancel: {
+            operation.requestCancellation()
         }
     }
 
     func evaluateCompute(functionSource: String, arguments: [SendableJSON]) async throws -> SendableJSON {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SendableJSON, any Error>) in
-            let once = EngineOnceContinuation(continuation)
-            queue.async { [self] in
-                guard let context = self.context else {
-                    once.resume(throwing: AppError.jsInitializationFailed("JSContext is not initialized"))
-                    return
-                }
-                self.exceptionBox.clear()
-                context.exception = nil
-
-                let fnValue = context.evaluateScript("(\(functionSource))")
-                if let errorMessage = self.consumeException(in: context) {
-                    once.resume(throwing: AppError.fromJSError(errorMessage))
-                    return
-                }
-                guard let fnValue, !fnValue.isNull, !fnValue.isUndefined else {
-                    once.resume(throwing: AppError.jsException("The provided code does not evaluate to a function."))
-                    return
-                }
-
-                let jsArgs = arguments.map { ArrayBufferBridge.toJSValue($0, in: context) }
-                let result = fnValue.call(withArguments: jsArgs)
-                if let errorMessage = self.consumeException(in: context) {
-                    once.resume(throwing: AppError.fromJSError(errorMessage))
-                    return
-                }
-
-                if let result, Self.isPromise(result, in: context) {
-                    let onFulfilled: @convention(block) (JSValue) -> Void = { resolved in
-                        once.resume(returning: ArrayBufferBridge.toSendableJSON(resolved))
+        let operation = JSOperation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SendableJSON, any Error>) in
+                let once = EngineOnceContinuation(continuation, onResume: self.resumeHook)
+                queue.async { [self] in
+                    guard let context = self.context else {
+                        operation.markFinished()
+                        once.resume(throwing: AppError.jsInitializationFailed("JSContext is not initialized"))
+                        return
                     }
-                    let onRejected: @convention(block) (JSValue) -> Void = { rejected in
-                        once.resume(throwing: AppError.fromJSError(Self.formatJSValueError(rejected)))
+                    guard let started = self.beginOperation(once: once, operation: operation) else { return }
+                    let id = started.id
+                    let gen = started.generation
+
+                    self.exceptionBox.clear()
+                    context.exception = nil
+
+                    let fnValue = context.evaluateScript("(\(functionSource))")
+                    if let errorMessage = self.consumeException(in: context) {
+                        self.finish(id: id, operation: operation)
+                        once.resume(throwing: AppError.fromJSError(errorMessage))
+                        return
                     }
-                    result.invokeMethod("then", withArguments: [onFulfilled, onRejected])
-                } else {
-                    once.resume(returning: ArrayBufferBridge.toSendableJSON(result))
+                    guard let fnValue, !fnValue.isNull, !fnValue.isUndefined else {
+                        self.finish(id: id, operation: operation)
+                        once.resume(throwing: AppError.jsException("The provided code does not evaluate to a function."))
+                        return
+                    }
+
+                    let jsArgs = arguments.map { ArrayBufferBridge.toJSValue($0, in: context) }
+                    let result = fnValue.call(withArguments: jsArgs)
+                    if let errorMessage = self.consumeException(in: context) {
+                        self.finish(id: id, operation: operation)
+                        once.resume(throwing: AppError.fromJSError(errorMessage))
+                        return
+                    }
+
+                    if let result, Self.isPromise(result, in: context) {
+                        self.installPromiseHandlers(
+                            on: result, in: context, id: id, generation: gen,
+                            operation: operation, once: once,
+                            fulfill: { _, value in ArrayBufferBridge.toSendableJSON(value) },
+                            reject: { AppError.fromJSError(Self.formatJSValueError($0)) }
+                        )
+                    } else {
+                        self.finish(id: id, operation: operation)
+                        once.resume(returning: ArrayBufferBridge.toSendableJSON(result))
+                    }
                 }
             }
+        } onCancel: {
+            operation.requestCancellation()
         }
     }
 
     func invokeImageOnResponse(hookToken: String, data: Data) async throws -> Data {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, any Error>) in
-            let once = EngineOnceContinuation(continuation)
-            queue.async { [self] in
-                guard let context = self.context,
-                      let entry = self.imageHooks[hookToken],
-                      let onResponse = entry.onResponse else {
-                    once.resume(returning: data)
-                    return
-                }
-                self.exceptionBox.clear()
-                context.exception = nil
-
-                let bufferArg = ArrayBufferBridge.makeArrayBuffer(from: data, in: context)
-                let result = onResponse.call(withArguments: [bufferArg])
-                if let err = self.consumeException(in: context) {
-                    once.resume(throwing: AppError.fromJSError(err))
-                    return
-                }
-
-                if let result, Self.isPromise(result, in: context) {
-                    let onFulfilled: @convention(block) (JSValue) -> Void = { resolved in
-                        if let outData = ArrayBufferBridge.extractData(from: resolved) {
-                            once.resume(returning: outData)
-                        } else {
-                            once.resume(throwing: AppError.invalidResponse("onResponse hook did not return ArrayBuffer"))
-                        }
+        let operation = JSOperation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, any Error>) in
+                let once = EngineOnceContinuation(continuation, onResume: self.resumeHook)
+                queue.async { [self] in
+                    guard let context = self.context,
+                          let entry = self.imageHooks[hookToken],
+                          let onResponse = entry.onResponse else {
+                        operation.markFinished()
+                        once.resume(returning: data)
+                        return
                     }
-                    let onRejected: @convention(block) (JSValue) -> Void = { rejected in
-                        once.resume(throwing: AppError.fromJSError(Self.formatJSValueError(rejected)))
+                    guard let started = self.beginOperation(once: once, operation: operation) else { return }
+                    let id = started.id
+                    let gen = started.generation
+
+                    self.exceptionBox.clear()
+                    context.exception = nil
+
+                    let bufferArg = ArrayBufferBridge.makeArrayBuffer(from: data, in: context)
+                    let result = onResponse.call(withArguments: [bufferArg])
+                    if let err = self.consumeException(in: context) {
+                        self.finish(id: id, operation: operation)
+                        once.resume(throwing: AppError.fromJSError(err))
+                        return
                     }
-                    result.invokeMethod("then", withArguments: [onFulfilled, onRejected])
-                } else if let outData = ArrayBufferBridge.extractData(from: result) {
-                    once.resume(returning: outData)
-                } else {
-                    once.resume(throwing: AppError.invalidResponse("onResponse hook did not return ArrayBuffer"))
+
+                    if let result, Self.isPromise(result, in: context) {
+                        self.installPromiseHandlers(
+                            on: result, in: context, id: id, generation: gen,
+                            operation: operation, once: once,
+                            fulfill: { _, value in
+                                guard let outData = ArrayBufferBridge.extractData(from: value) else {
+                                    throw AppError.invalidResponse("onResponse hook did not return ArrayBuffer")
+                                }
+                                return outData
+                            },
+                            reject: { AppError.fromJSError(Self.formatJSValueError($0)) }
+                        )
+                    } else if let outData = ArrayBufferBridge.extractData(from: result) {
+                        self.finish(id: id, operation: operation)
+                        once.resume(returning: outData)
+                    } else {
+                        self.finish(id: id, operation: operation)
+                        once.resume(throwing: AppError.invalidResponse("onResponse hook did not return ArrayBuffer"))
+                    }
                 }
             }
+        } onCancel: {
+            operation.requestCancellation()
         }
     }
 
     func invokeImageOnLoadFailed(hookToken: String) async throws -> ImageLoadingConfig? {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ImageLoadingConfig?, any Error>) in
-            let once = EngineOnceContinuation(continuation)
-            queue.async { [self] in
-                guard let context = self.context,
-                      let entry = self.imageHooks[hookToken],
-                      let onLoadFailed = entry.onLoadFailed else {
-                    once.resume(returning: nil)
-                    return
-                }
-                self.exceptionBox.clear()
-                context.exception = nil
-
-                let result = onLoadFailed.call(withArguments: [])
-                if let err = self.consumeException(in: context) {
-                    once.resume(throwing: AppError.fromJSError(err))
-                    return
-                }
-
-                let registrar = self.makeRegistrar()
-                if let result, Self.isPromise(result, in: context) {
-                    let onFulfilled: @convention(block) (JSValue) -> Void = { resolved in
-                        let parsed = Self.parseImageLoadingConfig(from: resolved, registrar: registrar)
-                        once.resume(returning: parsed)
+        let operation = JSOperation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ImageLoadingConfig?, any Error>) in
+                let once = EngineOnceContinuation(continuation, onResume: self.resumeHook)
+                queue.async { [self] in
+                    guard let context = self.context,
+                          let entry = self.imageHooks[hookToken],
+                          let onLoadFailed = entry.onLoadFailed else {
+                        operation.markFinished()
+                        once.resume(returning: nil)
+                        return
                     }
-                    let onRejected: @convention(block) (JSValue) -> Void = { rejected in
-                        once.resume(throwing: AppError.fromJSError(Self.formatJSValueError(rejected)))
+                    guard let started = self.beginOperation(once: once, operation: operation) else { return }
+                    let id = started.id
+                    let gen = started.generation
+
+                    self.exceptionBox.clear()
+                    context.exception = nil
+
+                    let result = onLoadFailed.call(withArguments: [])
+                    if let err = self.consumeException(in: context) {
+                        self.finish(id: id, operation: operation)
+                        once.resume(throwing: AppError.fromJSError(err))
+                        return
                     }
-                    result.invokeMethod("then", withArguments: [onFulfilled, onRejected])
-                } else {
-                    let parsed = Self.parseImageLoadingConfig(from: result, registrar: registrar)
-                    once.resume(returning: parsed)
+
+                    let registrar = self.makeRegistrar()
+                    if let result, Self.isPromise(result, in: context) {
+                        self.installPromiseHandlers(
+                            on: result, in: context, id: id, generation: gen,
+                            operation: operation, once: once,
+                            fulfill: { [weak self] _, value in
+                                guard let self else { return nil }
+                                return Self.parseImageLoadingConfig(from: value, registrar: self.makeRegistrar())
+                            },
+                            reject: { AppError.fromJSError(Self.formatJSValueError($0)) }
+                        )
+                    } else {
+                        self.finish(id: id, operation: operation)
+                        once.resume(returning: Self.parseImageLoadingConfig(from: result, registrar: registrar))
+                    }
                 }
             }
+        } onCancel: {
+            operation.requestCancellation()
         }
     }
 
@@ -488,6 +595,111 @@ private final class JSRuntimeCore: @unchecked Sendable {
                 self.imageHooks.removeValue(forKey: hookToken)
                 continuation.resume()
             }
+        }
+    }
+
+    // MARK: - Shared queue-confined operation plumbing
+
+    /// Registers the operation and installs a cancel bridge between Swift cancellation
+    /// and the JS serial queue. Returns `nil` when cancellation won the race (the caller
+    /// must stop; `.cancelled` has already been resumed on the queue).
+    private func beginOperation<T: Sendable>(
+        once: EngineOnceContinuation<T>,
+        operation: JSOperation
+    ) -> (id: UInt64, generation: JSGeneration)? {
+        let gen = self.generation
+        let id = registry.allocateID()
+
+        // Invoked from an arbitrary thread by `onCancel`: hop onto the serial queue
+        // before touching registry / continuation.
+        let queueCancel: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            self.queue.async {
+                self.registry.remove(id: id)
+                operation.markFinished()
+                once.resume(throwing: AppError.cancelled)
+            }
+        }
+
+        if operation.installCancelAction(queueCancel) {
+            // Cancellation won the race before registration. Tear down on this exit
+            // as well so no terminal operation is left registered or active.
+            registry.remove(id: id)
+            operation.markFinished()
+            once.resume(throwing: AppError.cancelled)
+            return nil
+        }
+
+        // Queue-confined cancel used by `reset().cancelAll()`.
+        registry.register(id: id, generation: gen) {
+            operation.markFinished()
+            once.resume(throwing: AppError.cancelled)
+        }
+        return (id, gen)
+    }
+
+    /// Removes the registration and marks the operation terminal. Must be called on
+    /// the JS serial queue on every terminal path before resuming the continuation.
+    private func finish(id: UInt64, operation: JSOperation) {
+        registry.remove(id: id)
+        operation.markFinished()
+    }
+
+    private func isActive(id: UInt64, generation: JSGeneration) -> Bool {
+        registry.isCurrent(id: id, generation: generation) && self.generation == generation
+    }
+
+    /// Attaches `then` handlers that route both outcomes back onto the serial queue,
+    /// guarded by generation + registry so a settled promise from a reset/cancelled
+    /// context can never transform values in the new context.
+    private func installPromiseHandlers<T: Sendable>(
+        on promise: JSValue,
+        in context: JSContext,
+        id: UInt64,
+        generation: JSGeneration,
+        operation: JSOperation,
+        once: EngineOnceContinuation<T>,
+        fulfill: @escaping @Sendable (JSContext, JSValue) throws -> T,
+        reject: @escaping @Sendable (JSValue) -> AppError
+    ) {
+        let onFulfilled: @convention(block) (JSValue) -> Void = { [weak self] resolved in
+            guard let self else { return }
+            self.queue.async {
+                guard self.isActive(id: id, generation: generation) else {
+                    // Late callback from a reset/cancelled operation. Clean up on this
+                    // exit too so no terminal entry lingers in the registry.
+                    self.finish(id: id, operation: operation)
+                    return
+                }
+                self.finish(id: id, operation: operation)
+                guard let ctx = self.context else {
+                    once.resume(throwing: AppError.cancelled)
+                    return
+                }
+                do {
+                    once.resume(returning: try fulfill(ctx, resolved))
+                } catch {
+                    once.resume(throwing: error)
+                }
+            }
+        }
+        let onRejected: @convention(block) (JSValue) -> Void = { [weak self] rejected in
+            guard let self else { return }
+            self.queue.async {
+                guard self.isActive(id: id, generation: generation) else {
+                    // Late callback from a reset/cancelled operation. Clean up on this
+                    // exit too so no terminal entry lingers in the registry.
+                    self.finish(id: id, operation: operation)
+                    return
+                }
+                self.finish(id: id, operation: operation)
+                once.resume(throwing: reject(rejected))
+            }
+        }
+        promise.invokeMethod("then", withArguments: [onFulfilled, onRejected])
+        if let errorMessage = consumeException(in: context) {
+            finish(id: id, operation: operation)
+            once.resume(throwing: AppError.fromJSError(errorMessage))
         }
     }
 
@@ -667,9 +879,16 @@ private final class LockedStringBox: @unchecked Sendable {
 private final class EngineOnceContinuation<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T, any Error>?
+    /// Test-only observability: fired on every resume call (including a would-be
+    /// duplicate) before the once-guard drops it, so a double-resume is countable.
+    private let onResume: (@Sendable () -> Void)?
 
-    init(_ continuation: CheckedContinuation<T, any Error>) {
+    init(
+        _ continuation: CheckedContinuation<T, any Error>,
+        onResume: (@Sendable () -> Void)? = nil
+    ) {
         self.continuation = continuation
+        self.onResume = onResume
     }
 
     func resume(returning value: T) {
@@ -677,6 +896,7 @@ private final class EngineOnceContinuation<T: Sendable>: @unchecked Sendable {
         let current = continuation
         continuation = nil
         lock.unlock()
+        onResume?()
         current?.resume(returning: value)
     }
 
@@ -685,6 +905,7 @@ private final class EngineOnceContinuation<T: Sendable>: @unchecked Sendable {
         let current = continuation
         continuation = nil
         lock.unlock()
+        onResume?()
         current?.resume(throwing: error)
     }
 }

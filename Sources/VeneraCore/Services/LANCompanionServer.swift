@@ -34,6 +34,15 @@ public actor LANCompanionServer {
     private var currentQRCodePNG: Data?
     private var observers: [UUID: AsyncStream<LANCompanionEvent>.Continuation] = [:]
 
+    /// Session TTL bookkeeping. Kept as actor state (not on the public
+    /// `LANCompanionSessionInfo` DTO) so the public session model and its JSON
+    /// contract stay unchanged — see WP-10B report.
+    private var sessionCreatedAt: Date?
+    private var sessionExpiresAt: Date?
+    /// Injectable clock for deterministic tests; `nil` means real time. Never
+    /// sleeps or waits — tests advance this value directly.
+    private var testClock: Date?
+
     #if canImport(Network)
     private var listenerCoordinator: NWListenerCoordinator?
     #endif
@@ -131,16 +140,13 @@ public actor LANCompanionServer {
         urlComponents.queryItems = queryItems
         let urlString = urlComponents.string ?? "http://\(ip):\(boundPort)/?token=\(token)"
 
-        let session = LANCompanionSessionInfo(
-            urlString: urlString,
+        let session = installSession(
             token: token,
             port: boundPort,
             targetSourceKey: targetSourceKey,
-            isRunning: true,
-            lastEventMessage: nil
+            urlString: urlString,
+            qrScale: 10
         )
-        self.currentSession = session
-        self.currentQRCodePNG = Self.generateQRCodePNG(from: urlString, scale: 10)
         broadcast(.started(session))
         return session
         #else
@@ -157,6 +163,10 @@ public actor LANCompanionServer {
         let wasRunning = currentSession?.isRunning ?? false
         currentSession = nil
         currentQRCodePNG = nil
+        // A stopped session has no valid token or deadline; a restart installs a
+        // fresh pair, so any token from the previous session fails immediately.
+        sessionCreatedAt = nil
+        sessionExpiresAt = nil
         if wasRunning {
             broadcast(.stopped)
         }
@@ -168,8 +178,61 @@ public actor LANCompanionServer {
         targetSourceKey: String? = nil,
         port: UInt16 = 8080
     ) -> LANCompanionSessionInfo {
-        let session = LANCompanionSessionInfo(
+        return installSession(
+            token: token,
+            port: port,
+            targetSourceKey: targetSourceKey,
             urlString: "http://127.0.0.1:\(port)/?token=\(token)",
+            qrScale: 8
+        )
+    }
+
+    /// Simulates a fresh `stop()` -> `start()` session without binding a socket.
+    /// Uses the same token generator and TTL assembly as the real `start()` path,
+    /// so restart semantics (new token + new deadline) are covered by tests.
+    func startMockSessionForTesting(
+        targetSourceKey: String? = nil,
+        port: UInt16 = 8080
+    ) -> LANCompanionSessionInfo {
+        let token = Self.generateSessionToken()
+        return installSession(
+            token: token,
+            port: port,
+            targetSourceKey: targetSourceKey,
+            urlString: "http://127.0.0.1:\(port)/?token=\(token)",
+            qrScale: 8
+        )
+    }
+
+    /// Overrides the session clock for deterministic tests. `nil` restores real time.
+    func setClockForTesting(_ date: Date?) {
+        testClock = date
+    }
+
+    var currentDate: Date {
+        testClock ?? Date()
+    }
+
+    /// Exposes the internal session deadline for deterministic tests without
+    /// changing the public `LANCompanionSessionInfo` JSON/schema contract.
+    var sessionDeadlineForTesting: (createdAt: Date?, expiresAt: Date?) {
+        (sessionCreatedAt, sessionExpiresAt)
+    }
+
+    /// Single assembly point for every session (real, mock and restart). This is
+    /// where creation time and expiry are stamped, so no caller can forget them.
+    private func installSession(
+        token: String,
+        port: UInt16,
+        targetSourceKey: String?,
+        urlString: String,
+        qrScale: CGFloat
+    ) -> LANCompanionSessionInfo {
+        let created = currentDate
+        sessionCreatedAt = created
+        sessionExpiresAt = created.addingTimeInterval(LANLifecycleDefaults.sessionTTL)
+        let session = LANCompanionSessionInfo(
+            urlString: urlString,
             token: token,
             port: port,
             targetSourceKey: targetSourceKey,
@@ -177,7 +240,7 @@ public actor LANCompanionServer {
             lastEventMessage: nil
         )
         currentSession = session
-        currentQRCodePNG = Self.generateQRCodePNG(from: session.urlString, scale: 8)
+        currentQRCodePNG = Self.generateQRCodePNG(from: urlString, scale: qrScale)
         return session
     }
 
@@ -195,14 +258,22 @@ public actor LANCompanionServer {
         let path = parsedComponents?.path ?? target
         let queryItems = parsedComponents?.queryItems ?? []
 
-        guard isAuthorized(headers: headers, queryItems: queryItems, body: body) else {
+        switch authorizationStatus(headers: headers, queryItems: queryItems, body: body) {
+        case .authorized:
+            break
+        case .expired:
+            return Self.jsonError(
+                status: 403,
+                message: "Companion session has expired. Restart the LAN companion to get a new QR code."
+            )
+        case .invalidToken:
             return Self.jsonError(status: 403, message: "Invalid or missing companion token.")
         }
 
         switch (normalizedMethod, path) {
         case ("GET", "/"):
             let sources = await sourceManager.allSources
-            let html = Self.renderCompanionHTML(
+            let html = LANCompanionPageRenderer.render(
                 token: currentSession?.token ?? "",
                 sources: sources,
                 targetSourceKey: currentSession?.targetSourceKey
@@ -252,6 +323,8 @@ public actor LANCompanionServer {
         guard !sourceKey.isEmpty, let descriptor = await sourceManager.source(forKey: sourceKey) else {
             return Self.jsonError(status: 404, message: "Source '\(request.sourceKey)' not found.")
         }
+
+        if Task.isCancelled { return Self.clientGoneResponse() }
 
         // Branch A: Explicit `cookieFields` validation (AccountConfig.loginWithCookies.validate)
         if let cookieValues = request.cookieValues,
@@ -346,6 +419,9 @@ public actor LANCompanionServer {
             localStorage: localStorageMap
         )
 
+        // Re-check right before the mutating import in case cancellation arrived
+        // while parsing cookies / localStorage above.
+        if Task.isCancelled { return Self.clientGoneResponse() }
         do {
             try await sourceManager.parser.importWebviewSession(
                 sourceKey: sourceKey,
@@ -393,25 +469,50 @@ public actor LANCompanionServer {
 
     private func handleSourceURLInstall(body: Data) async -> (Int, String, Data) {
         guard let request = try? JSONDecoder().decode(SourceURLInstallRequestDTO.self, from: body),
-              let urlString = Self.nonEmpty(request.url),
-              let url = URL(string: urlString),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
+              let urlString = Self.nonEmpty(request.url) else {
+            return Self.jsonError(status: 400, message: "请提供有效的 http/https .js 漫画源 URL。")
+        }
+        // WP-10C: reject non-http(s) schemes and unparseable URLs before any request.
+        let url: URL
+        do {
+            url = try Self.validatedDownloadURL(urlString, purpose: ".js 漫画源")
+        } catch {
             return Self.jsonError(status: 400, message: "请提供有效的 http/https .js 漫画源 URL。")
         }
 
+        if Task.isCancelled { return Self.clientGoneResponse() }
         do {
+            // WP-10C: `.lanSource` (16 MiB) instead of the default `.image` (64 MiB);
+            // the budget is enforced byte-by-byte by NetworkClient, including after redirects.
             let response = try await networkClient.fetchData(
                 url: urlString,
                 method: "GET",
-                headers: ["Cache-Control": "no-cache"]
+                headers: ["Cache-Control": "no-cache"],
+                budget: .lanSource
             )
-            guard (200..<300).contains(response.statusCode),
-                  let script = String(data: response.data, encoding: .utf8),
+            guard (200..<300).contains(response.statusCode) else {
+                throw Self.downloadHTTPError(statusCode: response.statusCode, purpose: ".js 漫画源")
+            }
+            guard !Self.looksLikeHTMLErrorBody(
+                contentType: response.headers["content-type"],
+                body: response.data
+            ) else {
+                throw AppError.invalidResponse("下载内容是 HTML 错误页而非 .js 源码，已拒绝导入。")
+            }
+            guard let script = String(data: response.data, encoding: .utf8),
                   !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AppError.httpError(statusCode: response.statusCode, message: "无法从 URL 下载 .js 文件")
+                throw AppError.invalidResponse("下载内容不是有效的 UTF-8 .js 源码。")
+            }
+            // An index.json served from a .js URL is a catalog, not a single plugin.
+            guard !ComicSourceIndexParser.looksLikeIndexJSON(script) else {
+                return Self.jsonError(
+                    status: 400,
+                    message: "下载内容是 index.json 索引而非单个 .js 漫画源源码，请改用索引安装。"
+                )
             }
 
+            // Everything above is validated before importSourceScript touches disk;
+            // ComicSourceManager.importSource removes any file it wrote if parsing fails.
             let fileName = Self.nonEmpty(request.fileName)
                 ?? (url.lastPathComponent.isEmpty ? "source.js" : url.lastPathComponent)
             return await importSourceScript(script: script, fileName: fileName)
@@ -426,19 +527,30 @@ public actor LANCompanionServer {
             return Self.jsonError(status: 400, message: "Invalid index fetch request.")
         }
 
+        if Task.isCancelled { return Self.clientGoneResponse() }
         let indexURL = Self.nonEmpty(request.indexURL) ?? ComicSourceIndexParser.defaultIndexURL
         do {
             let payloadData: Data
             if let inlineJSON = Self.nonEmpty(request.indexJSON) {
                 payloadData = Data(inlineJSON.utf8)
             } else {
+                // WP-10C: only http(s) indexes may be fetched; validate before any request.
+                try Self.validatedDownloadURL(indexURL, purpose: "index.json 索引")
+                // WP-10C: `.lanIndex` (16 MiB) instead of the default `.image` (64 MiB).
                 let response = try await networkClient.fetchData(
                     url: indexURL,
                     method: "GET",
-                    headers: ["Cache-Control": "no-cache"]
+                    headers: ["Cache-Control": "no-cache"],
+                    budget: .lanIndex
                 )
                 guard (200..<300).contains(response.statusCode) else {
-                    throw AppError.httpError(statusCode: response.statusCode, message: "拉取 index.json 失败")
+                    throw Self.downloadHTTPError(statusCode: response.statusCode, purpose: "index.json 索引")
+                }
+                guard !Self.looksLikeHTMLErrorBody(
+                    contentType: response.headers["content-type"],
+                    body: response.data
+                ) else {
+                    throw AppError.invalidResponse("拉取到 HTML 错误页而非 index.json，已拒绝解析。")
                 }
                 payloadData = response.data
             }
@@ -467,6 +579,7 @@ public actor LANCompanionServer {
     }
 
     private func importSourceScript(script: String, fileName: String) async -> (Int, String, Data) {
+        if Task.isCancelled { return Self.clientGoneResponse() }
         do {
             let descriptor = try await sourceManager.importSource(script: script, fileName: fileName)
             let msg = "已成功导入漫画源「\(descriptor.name)」(v\(descriptor.version))"
@@ -500,27 +613,41 @@ public actor LANCompanionServer {
         )
     }
 
-    private func isAuthorized(
+    private enum SessionAuthorization {
+        case authorized
+        case invalidToken
+        case expired
+    }
+
+    /// Authorization now distinguishes an expired session from a bad token so
+    /// callers and tests get an unambiguous, diagnosable rejection reason.
+    private func authorizationStatus(
         headers: [String: String],
         queryItems: [URLQueryItem],
         body: Data
-    ) -> Bool {
-        guard let expectedToken = currentSession?.token, !expectedToken.isEmpty else {
-            return false
+    ) -> SessionAuthorization {
+        guard let session = currentSession, !session.token.isEmpty else {
+            return .invalidToken
         }
+        // Checked before token matching: even a correct token from an old QR code
+        // must be refused once the deadline has passed.
+        if let expiresAt = sessionExpiresAt, currentDate >= expiresAt {
+            return .expired
+        }
+        let expectedToken = session.token
         if let queryToken = queryItems.first(where: { $0.name == "token" })?.value,
            queryToken == expectedToken {
-            return true
+            return .authorized
         }
         if let headerToken = headers["x-companion-token"], headerToken == expectedToken {
-            return true
+            return .authorized
         }
         if !body.isEmpty,
            let tokenWrapper = try? JSONDecoder().decode(TokenOnlyDTO.self, from: body),
            tokenWrapper.token == expectedToken {
-            return true
+            return .authorized
         }
-        return false
+        return .invalidToken
     }
 
     // MARK: - QR Code Generation & LAN IP Discovery
@@ -602,342 +729,6 @@ public actor LANCompanionServer {
         #endif
     }
 
-    // MARK: - Embedded Responsive Mobile HTML Page
-
-    private static func renderCompanionHTML(
-        token: String,
-        sources: [ComicSourceDescriptor],
-        targetSourceKey: String?
-    ) -> String {
-        let escapedToken = htmlEscape(token)
-        let optionsHTML = sources.map { source in
-            let selected = (source.key == targetSourceKey) ? " selected" : ""
-            let website = htmlEscape(source.account?.loginWebsite ?? "")
-            let fields = htmlEscape((source.account?.cookieFields ?? []).joined(separator: ","))
-            let supportsValidate = (source.account?.supportsCookieValidation == true) ? "1" : "0"
-            return """
-            <option value="\(htmlEscape(source.key))" data-url="\(website)" data-fields="\(fields)" data-validate="\(supportsValidate)"\(selected)>\(htmlEscape(source.name)) (\(htmlEscape(source.key)))</option>
-            """
-        }.joined(separator: "\n")
-
-        return """
-        <!DOCTYPE html>
-        <html lang="zh-CN">
-        <head>
-          <meta charset="utf-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-          <title>Venera tvOS 局域网助手</title>
-          <style>
-            :root { color-scheme: light dark; --bg: #0f1115; --card: #191d24; --border: #2c3340; --text: #f3f5f8; --muted: #98a2b3; --accent: #3b82f6; --ok: #10b981; --err: #ef4444; }
-            @media (prefers-color-scheme: light) { :root { --bg: #f4f6fa; --card: #ffffff; --border: #d0d7de; --text: #111827; --muted: #4b5563; --accent: #2563eb; } }
-            * { box-sizing: border-box; }
-            body { margin: 0; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
-            .wrap { max-width: 680px; margin: 0 auto; display: grid; gap: 16px; }
-            .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 18px; }
-            h1 { margin: 0 0 4px; font-size: 20px; }
-            h2 { margin: 0 0 12px; font-size: 16px; }
-            p.sub { margin: 0; color: var(--muted); font-size: 13px; }
-            label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
-            select, input[type="text"], input[type="url"], textarea { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: inherit; font-size: 14px; font-family: inherit; }
-            textarea { min-height: 96px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-            .btn { margin-top: 14px; width: 100%; padding: 12px 16px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
-            .btn-secondary { background: transparent; border: 1px solid var(--border); color: inherit; margin-top: 8px; }
-            .status { margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 13px; display: none; }
-            .status.ok { display: block; background: rgba(16,185,129,.15); color: var(--ok); }
-            .status.err { display: block; background: rgba(239,68,68,.15); color: var(--err); }
-            .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
-            code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-          </style>
-        </head>
-        <body>
-          <div class="wrap">
-            <div class="card">
-              <h1>Venera tvOS 局域网助手</h1>
-              <p class="sub">导入漫画源账号 Cookie / Session，或直接向 Apple TV 上传 .js 漫画源文件。</p>
-            </div>
-
-            <div class="card">
-              <h2>1. 导入漫画源 Cookie / Session</h2>
-              <label for="sourceSelect">选择漫画源</label>
-              <select id="sourceSelect">
-                \(optionsHTML)
-              </select>
-              <div id="loginLinkHint" class="hint"></div>
-
-              <label for="targetURL">目标网址 (可选，用于匹配 Cookie 域名)</label>
-              <input id="targetURL" type="url" placeholder="https://example.com" />
-
-              <div id="cookieFieldsBox" style="display:none;"></div>
-
-              <label for="rawCookie">Cookie 字符串或 Cookie JSON 数组</label>
-              <textarea id="rawCookie" placeholder="session=abc; token=xyz  或  [{&quot;name&quot;:&quot;token&quot;,&quot;value&quot;:&quot;...&quot;,&quot;domain&quot;:&quot;.example.com&quot;}]"></textarea>
-
-              <label for="localStorageInput">localStorage JSON (可选)</label>
-              <textarea id="localStorageInput" placeholder="{&quot;token&quot;:&quot;...&quot;}"></textarea>
-              <p class="hint">提示：浏览器控制台可执行 <code>copy(JSON.stringify(localStorage))</code> 复制。</p>
-
-              <button class="btn" onclick="submitSession()">发送到 Apple TV</button>
-              <div id="sessionStatus" class="status"></div>
-            </div>
-
-            <div class="card">
-              <h2>2. 从漫画源仓库 (index.json) 安装</h2>
-              <label for="indexURL">源列表索引 URL（默认 Venera 官方源库）</label>
-              <input id="indexURL" type="url" value="\(htmlEscape(ComicSourceIndexParser.defaultIndexURL))" />
-              <button class="btn" onclick="fetchIndexFromURL()">拉取源列表</button>
-              <div id="indexStatus" class="status"></div>
-              <div id="indexList" style="margin-top:12px; display:grid; gap:10px;"></div>
-            </div>
-
-            <div class="card">
-              <h2>3. 上传单个 .js 漫画源文件</h2>
-              <p class="hint">仅支持单个 <code>.js</code> 漫画源源码（若您复制的是 <code>index.json</code> 列表，也可直接粘贴在下方，系统会自动解析为安装列表）。</p>
-              <label for="jsFile">选择本地 .js 文件</label>
-              <input id="jsFile" type="file" accept=".js,text/javascript,application/javascript" onchange="readJSFile(this)" />
-
-              <label for="jsFileName">文件名</label>
-              <input id="jsFileName" type="text" placeholder="my_source.js" />
-
-              <label for="jsScript">或粘贴 JavaScript 源码</label>
-              <textarea id="jsScript" placeholder="class MySource extends ComicSource { ... }"></textarea>
-
-              <button class="btn" onclick="submitSource()">上传并安装到 Apple TV</button>
-              <div id="sourceStatus" class="status"></div>
-            </div>
-          </div>
-
-          <script>
-            const TOKEN = "\(escapedToken)";
-            const sourceSelect = document.getElementById("sourceSelect");
-            const targetURLInput = document.getElementById("targetURL");
-            const loginLinkHint = document.getElementById("loginLinkHint");
-            const cookieFieldsBox = document.getElementById("cookieFieldsBox");
-
-            function syncSelectedSource() {
-              const opt = sourceSelect.options[sourceSelect.selectedIndex];
-              if (!opt) return;
-              const loginURL = opt.getAttribute("data-url") || "";
-              targetURLInput.value = loginURL;
-              loginLinkHint.textContent = "";
-              if (/^https?:\\/\\//i.test(loginURL)) {
-                loginLinkHint.appendChild(document.createTextNode("登录地址："));
-                const link = document.createElement("a");
-                link.href = loginURL;
-                link.target = "_blank";
-                link.rel = "noopener noreferrer";
-                link.textContent = loginURL;
-                loginLinkHint.appendChild(link);
-              }
-              const fieldsRaw = opt.getAttribute("data-fields") || "";
-              const validate = opt.getAttribute("data-validate") === "1";
-              cookieFieldsBox.innerHTML = "";
-              if (validate && fieldsRaw) {
-                cookieFieldsBox.style.display = "block";
-                fieldsRaw.split(",").forEach((name, idx) => {
-                  const lbl = document.createElement("label");
-                  lbl.textContent = "Cookie 字段: " + name;
-                  const inp = document.createElement("input");
-                  inp.type = "text";
-                  inp.dataset.cookieFieldIndex = String(idx);
-                  inp.placeholder = name;
-                  cookieFieldsBox.appendChild(lbl);
-                  cookieFieldsBox.appendChild(inp);
-                });
-              } else {
-                cookieFieldsBox.style.display = "none";
-              }
-            }
-            sourceSelect.addEventListener("change", syncSelectedSource);
-            syncSelectedSource();
-
-            function showStatus(id, ok, text) {
-              const el = document.getElementById(id);
-              el.className = "status " + (ok ? "ok" : "err");
-              el.textContent = text;
-            }
-
-            async function refreshSourceSelect(selectKey) {
-              try {
-                const res = await fetch("/api/sources?token=" + encodeURIComponent(TOKEN));
-                const json = await res.json();
-                if (!res.ok || !json.ok || !Array.isArray(json.sources)) return;
-                const previous = selectKey || sourceSelect.value;
-                sourceSelect.innerHTML = "";
-                json.sources.forEach(s => {
-                  const opt = document.createElement("option");
-                  opt.value = s.key;
-                  opt.textContent = s.name + " (" + s.key + ")";
-                  opt.setAttribute("data-url", s.loginWebsite || "");
-                  opt.setAttribute("data-fields", (s.cookieFields || []).join(","));
-                  opt.setAttribute("data-validate", s.supportsCookieValidation ? "1" : "0");
-                  if (s.key === previous) opt.selected = true;
-                  sourceSelect.appendChild(opt);
-                });
-                syncSelectedSource();
-              } catch (_) {}
-            }
-
-            async function submitSession() {
-              const sourceKey = sourceSelect.value;
-              if (!sourceKey) {
-                showStatus("sessionStatus", false, "请先选择一个已安装的漫画源。");
-                return;
-              }
-              const fieldInputs = cookieFieldsBox.querySelectorAll("input[data-cookie-field-index]");
-              const cookieValues = Array.from(fieldInputs).map(i => i.value.trim()).filter(Boolean);
-              const payload = {
-                token: TOKEN,
-                sourceKey: sourceKey,
-                targetURL: targetURLInput.value.trim() || null,
-                rawCookieHeader: document.getElementById("rawCookie").value.trim() || null,
-                localStorageJSON: document.getElementById("localStorageInput").value.trim() || null,
-                cookieValues: cookieValues.length === fieldInputs.length && fieldInputs.length > 0 ? cookieValues : null
-              };
-              try {
-                const res = await fetch("/api/session?token=" + encodeURIComponent(TOKEN), {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
-                  body: JSON.stringify(payload)
-                });
-                const json = await res.json();
-                showStatus("sessionStatus", res.ok && json.ok, json.message || json.error || "完成");
-              } catch (e) {
-                showStatus("sessionStatus", false, String(e));
-              }
-            }
-
-            async function fetchIndexFromURL(inlineJSON) {
-              const indexURL = document.getElementById("indexURL").value.trim();
-              showStatus("indexStatus", true, "正在加载漫画源列表…");
-              try {
-                const res = await fetch("/api/index/fetch?token=" + encodeURIComponent(TOKEN), {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
-                  body: JSON.stringify({
-                    token: TOKEN,
-                    indexURL: indexURL || null,
-                    indexJSON: inlineJSON || null
-                  })
-                });
-                const json = await res.json();
-                if (!res.ok || !json.ok) {
-                  showStatus("indexStatus", false, json.error || "拉取源列表失败");
-                  return;
-                }
-                renderIndexEntries(json.entries || []);
-                showStatus("indexStatus", true, "已加载 " + (json.entries || []).length + " 个漫画源，点击即可安装到 Apple TV。");
-              } catch (e) {
-                showStatus("indexStatus", false, String(e));
-              }
-            }
-
-            function renderIndexEntries(entries) {
-              const container = document.getElementById("indexList");
-              container.innerHTML = "";
-              entries.forEach(entry => {
-                const row = document.createElement("div");
-                row.style.cssText = "border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;";
-
-                const info = document.createElement("div");
-                info.style.cssText = "min-width:0;flex:1;";
-
-                const title = document.createElement("div");
-                title.style.cssText = "font-weight:600;font-size:14px;";
-                title.textContent = entry.name + (entry.version ? " (v" + entry.version + ")" : "");
-                info.appendChild(title);
-
-                if (entry.description) {
-                  const desc = document.createElement("div");
-                  desc.className = "hint";
-                  desc.textContent = entry.description;
-                  info.appendChild(desc);
-                }
-
-                const btn = document.createElement("button");
-                btn.className = "btn";
-                btn.style.cssText = "width:auto;margin-top:0;padding:8px 14px;font-size:13px;flex-shrink:0;";
-                btn.textContent = entry.installed ? "重新安装" : "安装";
-                btn.onclick = async () => {
-                  btn.disabled = true;
-                  btn.textContent = "安装中…";
-                  try {
-                    const res = await fetch("/api/source/url?token=" + encodeURIComponent(TOKEN), {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
-                      body: JSON.stringify({
-                        token: TOKEN,
-                        url: entry.downloadURL,
-                        fileName: entry.fileName || null
-                      })
-                    });
-                    const json = await res.json();
-                    if (res.ok && json.ok) {
-                      btn.textContent = "已安装";
-                      showStatus("indexStatus", true, json.message || "安装成功");
-                      await refreshSourceSelect(json.sourceKey);
-                    } else {
-                      btn.textContent = "重试";
-                      showStatus("indexStatus", false, json.error || "安装失败");
-                    }
-                  } catch (e) {
-                    btn.textContent = "重试";
-                    showStatus("indexStatus", false, String(e));
-                  } finally {
-                    btn.disabled = false;
-                  }
-                };
-
-                row.appendChild(info);
-                row.appendChild(btn);
-                container.appendChild(row);
-              });
-            }
-
-            function readJSFile(input) {
-              const file = input.files && input.files[0];
-              if (!file) return;
-              document.getElementById("jsFileName").value = file.name;
-              const reader = new FileReader();
-              reader.onload = () => {
-                document.getElementById("jsScript").value = String(reader.result || "");
-              };
-              reader.readAsText(file);
-            }
-
-            async function submitSource() {
-              const fileName = document.getElementById("jsFileName").value.trim() || "uploaded_source.js";
-              const script = document.getElementById("jsScript").value;
-              const trimmed = script.trim();
-              if (!trimmed) {
-                showStatus("sourceStatus", false, "请先选择或粘贴 .js 漫画源内容。");
-                return;
-              }
-              if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-                await fetchIndexFromURL(trimmed);
-                showStatus("sourceStatus", true, "检测到您粘贴的是 index.json 索引，已为您在上方「从漫画源仓库安装」区域解析出源列表。");
-                return;
-              }
-              try {
-                const res = await fetch("/api/source?token=" + encodeURIComponent(TOKEN), {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
-                  body: JSON.stringify({ token: TOKEN, fileName, script })
-                });
-                const json = await res.json();
-                showStatus("sourceStatus", res.ok && json.ok, json.message || json.error || "上传完成");
-                if (res.ok && json.ok) {
-                  await refreshSourceSelect(json.sourceKey);
-                }
-              } catch (e) {
-                showStatus("sourceStatus", false, String(e));
-              }
-            }
-          </script>
-        </body>
-        </html>
-        """
-    }
-
     // MARK: - Small Utilities
 
     private static func generateSessionToken() -> String {
@@ -952,13 +743,44 @@ public actor LANCompanionServer {
         return trimmed
     }
 
-    private static func htmlEscape(_ string: String) -> String {
-        string
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "'", with: "&#39;")
+    // MARK: - Download safety (WP-10C)
+
+    /// Only these two schemes may be fetched. `file`, `ftp`, `data:`, `javascript:` and
+    /// scheme-less strings are refused before any `URLRequest` is built, so no request
+    /// ever leaves the process for a non-http(s) URL.
+    private static func isAllowedDownloadScheme(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    /// Parses and validates a download URL. Throws before any request is constructed
+    /// when the string is unparseable or uses a non-http(s) scheme.
+    @discardableResult
+    private static func validatedDownloadURL(_ rawURL: String, purpose: String) throws -> URL {
+        guard let url = URL(string: rawURL), isAllowedDownloadScheme(url) else {
+            throw AppError.invalidResponse("\(purpose) URL 仅支持 http/https，且必须是可解析的 URL。")
+        }
+        return url
+    }
+
+    /// A 2xx response can still carry an HTML error page (CDN outage, captive portal,
+    /// reverse-proxy error page). Such a body must never be imported as a plugin or index.
+    private static func looksLikeHTMLErrorBody(contentType: String?, body: Data) -> Bool {
+        if let contentType, contentType.lowercased().contains("html") { return true }
+        let prefix = String(decoding: body.prefix(64), as: UTF8.self)
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<")
+    }
+
+    /// Maps a non-2xx status to an explicit client/server error AppError so callers get
+    /// an unambiguous 4xx/5xx semantic instead of a generic "download failed" message.
+    private static func downloadHTTPError(statusCode: Int, purpose: String) -> AppError {
+        let family: String
+        switch statusCode {
+        case 400..<500: family = "客户端错误 (4xx)"
+        case 500..<600: family = "服务端错误 (5xx)"
+        default: family = "异常状态码"
+        }
+        return AppError.httpError(statusCode: statusCode, message: "\(family)：\(purpose)下载失败")
     }
 
     private static func jsonResponse<T: Encodable>(status: Int, payload: T) -> (Int, String, Data) {
@@ -968,6 +790,13 @@ public actor LANCompanionServer {
 
     private static func jsonError(status: Int, message: String) -> (Int, String, Data) {
         jsonResponse(status: status, payload: GenericErrorResponseDTO(ok: false, error: message))
+    }
+
+    /// A cancelled request task means the client disconnected or the server
+    /// stopped. The coordinator drops the response, but route handlers must also
+    /// stop before mutating state so a gone client cannot finish an import.
+    private static func clientGoneResponse() -> (Int, String, Data) {
+        jsonError(status: 499, message: "Client disconnected before the request completed.")
     }
 }
 
@@ -1078,10 +907,22 @@ private final class NWListenerCoordinator: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.venera.lancompanion.http", qos: .userInitiated)
     private let requestHandler: RequestHandler
+    private let registry: LANConnectionRegistry
+    private let now: @Sendable () -> Date
     private var listener: NWListener?
+    /// All of these are confined to `queue` (the only place they are mutated).
+    private var contexts: [UUID: LANConnectionContext] = [:]
+    private var requestTasks: [UUID: Task<Void, Never>] = [:]
+    private var isStopped = false
 
-    init(requestHandler: @escaping RequestHandler) {
+    init(
+        requestHandler: @escaping RequestHandler,
+        registry: LANConnectionRegistry = LANConnectionRegistry(),
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.requestHandler = requestHandler
+        self.registry = registry
+        self.now = now
     }
 
     func start(port: UInt16) async throws -> UInt16 {
@@ -1101,9 +942,16 @@ private final class NWListenerCoordinator: @unchecked Sendable {
                             let boundPort = self?.listener?.port?.rawValue ?? port
                             once.resume(returning: boundPort)
                         case .failed(let error):
+                            // Listener died: no connection or request may survive it.
+                            self?.cleanupAllConnections()
                             once.resume(throwing: AppError.lanCompanionError(error.localizedDescription))
                         case .cancelled:
+                            self?.cleanupAllConnections()
                             once.resume(throwing: AppError.cancelled)
+                        case .waiting:
+                            // Binding/rebinding (e.g. after a Wi-Fi address change):
+                            // transitional only, there is nothing to release yet.
+                            break
                         default:
                             break
                         }
@@ -1123,91 +971,211 @@ private final class NWListenerCoordinator: @unchecked Sendable {
 
     func stop() {
         queue.async { [self] in
+            isStopped = true
             listener?.cancel()
             listener = nil
+            // Cancel every in-flight read and request task, not just the listener.
+            cleanupAllConnections()
         }
     }
 
+    // MARK: Connection lifecycle
+
     private func handleConnection(_ connectionBox: ConnectionBox) {
+        guard !isStopped else {
+            connectionBox.connection.cancel()
+            return
+        }
         connectionBox.connection.start(queue: queue)
-        receiveHTTPRequest(on: connectionBox, buffer: Data())
+        let id = UUID()
+        do {
+            try registry.register(id: id, now: now())
+        } catch {
+            // Resource cap reached: refuse explicitly rather than let a stuck
+            // peer silently hold a slot forever.
+            sendJSONError(statusCode: 503, message: "Companion server is busy; try again.", on: connectionBox)
+            return
+        }
+        let context = LANConnectionContext(id: id, box: connectionBox, parseState: HTTPConnectionParseState())
+        contexts[id] = context
+        connectionBox.connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .cancelled, .failed:
+                // Client disconnected: cancel its request task and free the slot.
+                self?.teardownConnection(id: id)
+            default:
+                break
+            }
+        }
+        scheduleIdleTimeout(for: id)
+        receiveHTTPRequest(context: context)
     }
 
-    private func receiveHTTPRequest(on connectionBox: ConnectionBox, buffer: Data) {
-        let maxRequestSize = 8 * 1024 * 1024
-        connectionBox.connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] chunk, _, isComplete, error in
+    /// Re-arms a per-connection deadline. Each read refreshes `lastActivity`, so a
+    /// live-but-slow peer is never evicted; a silent one is cancelled after the
+    /// configured idle timeout. Implemented with `asyncAfter` (no blocking sleep).
+    private func scheduleIdleTimeout(for id: UUID) {
+        queue.asyncAfter(deadline: .now() + registry.idleTimeoutSeconds) { [weak self] in
+            guard let self, !self.isStopped, self.contexts[id] != nil else { return }
+            if self.registry.isIdle(id: id, now: self.now()) {
+                self.teardownConnection(id: id)
+            } else {
+                self.scheduleIdleTimeout(for: id)
+            }
+        }
+    }
+
+    /// Drops registry bookkeeping and cancels request tasks, but does not cancel
+    /// the socket (used when a response still needs to flush).
+    @discardableResult
+    private func forgetConnection(id: UUID) -> [UUID] {
+        let tokens = registry.remove(id: id)
+        contexts.removeValue(forKey: id)
+        cancelRequestTasks(tokens: tokens)
+        return tokens
+    }
+
+    /// Full teardown for a disconnect or read error: bookkeeping + socket cancel.
+    private func teardownConnection(id: UUID) {
+        let box = contexts[id]?.connectionBox
+        forgetConnection(id: id)
+        box?.connection.cancel()
+    }
+
+    private func cleanupAllConnections() {
+        let tokens = registry.removeAll()
+        for context in contexts.values {
+            context.connectionBox.connection.cancel()
+        }
+        contexts.removeAll()
+        cancelRequestTasks(tokens: tokens)
+    }
+
+    private func cancelRequestTasks(tokens: [UUID]) {
+        for token in tokens {
+            requestTasks.removeValue(forKey: token)?.cancel()
+        }
+    }
+
+    private func rejectAndClose(statusCode: Int, message: String, context: LANConnectionContext) {
+        registry.transition(id: context.id, to: .closing, now: now())
+        sendJSONError(statusCode: statusCode, message: message, on: context.connectionBox)
+        // Do not cancel the socket here: let sendResponse's completion flush it.
+        forgetConnection(id: context.id)
+    }
+
+    private func finishRequest(
+        token: UUID,
+        connectionID: UUID,
+        response: (statusCode: Int, contentType: String, body: Data),
+        context: LANConnectionContext
+    ) {
+        requestTasks.removeValue(forKey: token)
+        registry.endRequest(id: connectionID)
+        guard !isStopped, contexts[connectionID] != nil else {
+            // Client disconnected / server stopped while the handler was running.
+            // Never send a response and never let an import continue on this socket.
+            context.connectionBox.connection.cancel()
+            return
+        }
+        registry.transition(id: connectionID, to: .closing, now: now())
+        sendResponse(
+            statusCode: response.statusCode,
+            contentType: response.contentType,
+            body: response.body,
+            on: context.connectionBox
+        )
+        forgetConnection(id: connectionID)
+    }
+
+    // MARK: Request receive loop
+
+    private func receiveHTTPRequest(context: LANConnectionContext) {
+        let id = context.id
+        context.connectionBox.connection.receive(
+            minimumIncompleteLength: 1,
+            maximumLength: 65_536
+        ) { [weak self] chunk, _, isComplete, error in
             guard let self else {
-                connectionBox.connection.cancel()
+                context.connectionBox.connection.cancel()
+                return
+            }
+            guard !self.isStopped, self.contexts[id] != nil else {
+                context.connectionBox.connection.cancel()
                 return
             }
             if error != nil {
-                connectionBox.connection.cancel()
+                self.teardownConnection(id: id)
                 return
             }
 
-            var accumulated = buffer
-            if let chunk {
-                accumulated.append(chunk)
+            self.registry.touch(id: id, now: self.now())
+            self.registry.transition(id: id, to: .reading, now: self.now())
+
+            var result: LANCompanionHTTPParser.Result = .needMoreData
+            if let chunk, !chunk.isEmpty {
+                result = context.parseState.parser.receive(chunk)
+            }
+            if case .needMoreData = result, isComplete {
+                result = context.parseState.parser.finish()
             }
 
-            if accumulated.count > maxRequestSize {
-                self.sendResponse(
-                    statusCode: 413,
-                    contentType: "application/json; charset=utf-8",
-                    body: Data("{\"ok\":false,\"error\":\"Payload too large\"}".utf8),
-                    on: connectionBox
-                )
-                return
-            }
-
-            switch Self.tryParseHTTPRequest(from: accumulated, maxRequestSize: maxRequestSize) {
-            case .parsed(let parsed):
+            switch result {
+            case .request(let parsed):
                 let handler = self.requestHandler
-                Task {
+                guard let token = self.registry.beginRequest(id: id, now: self.now()) else {
+                    self.teardownConnection(id: id)
+                    return
+                }
+                let task = Task { [weak self] in
                     let response = await handler(
                         parsed.method,
                         parsed.target,
                         parsed.headers,
                         parsed.body
                     )
+                    guard let self else { return }
                     self.queue.async {
-                        self.sendResponse(
-                            statusCode: response.statusCode,
-                            contentType: response.contentType,
-                            body: response.body,
-                            on: connectionBox
+                        self.finishRequest(
+                            token: token,
+                            connectionID: id,
+                            response: response,
+                            context: context
                         )
                     }
                 }
+                self.requestTasks[token] = task
                 return
 
-            case .invalid(let statusCode, let message):
-                let encoded = (try? JSONSerialization.data(withJSONObject: ["ok": false, "error": message]))
-                    ?? Data("{\"ok\":false,\"error\":\"Invalid HTTP request\"}".utf8)
-                self.sendResponse(
-                    statusCode: statusCode,
-                    contentType: "application/json; charset=utf-8",
-                    body: encoded,
-                    on: connectionBox
-                )
+            case .failure(let failure):
+                self.rejectAndClose(statusCode: failure.statusCode, message: failure.message, context: context)
                 return
 
-            case .incomplete:
-                break
+            case .needMoreData:
+                if isComplete {
+                    self.rejectAndClose(statusCode: 400, message: "Incomplete HTTP request", context: context)
+                    return
+                }
+                self.receiveHTTPRequest(context: context)
             }
-
-            if isComplete {
-                self.sendResponse(
-                    statusCode: 400,
-                    contentType: "application/json; charset=utf-8",
-                    body: Data("{\"ok\":false,\"error\":\"Incomplete HTTP request\"}".utf8),
-                    on: connectionBox
-                )
-                return
-            }
-
-            self.receiveHTTPRequest(on: connectionBox, buffer: accumulated)
         }
+    }
+
+    private func sendJSONError(statusCode: Int, message: String, on connectionBox: ConnectionBox) {
+        let body: Data
+        do {
+            body = try JSONEncoder().encode(LANCompanionHTTPErrorBody(error: message))
+        } catch {
+            // A String-only payload cannot fail in practice; fall back to a static,
+            // valid JSON body rather than sending a half-encoded response.
+            body = Data("{\"ok\":false,\"error\":\"Request rejected\"}".utf8)
+        }
+        sendResponse(
+            statusCode: statusCode,
+            contentType: "application/json; charset=utf-8",
+            body: body,
+            on: connectionBox
+        )
     }
 
     private func sendResponse(
@@ -1223,6 +1191,9 @@ private final class NWListenerCoordinator: @unchecked Sendable {
         case 403: reason = "Forbidden"
         case 404: reason = "Not Found"
         case 413: reason = "Payload Too Large"
+        case 431: reason = "Request Header Fields Too Large"
+        case 499: reason = "Client Closed Request"
+        case 501: reason = "Not Implemented"
         case 503: reason = "Service Unavailable"
         default: reason = "Error"
         }
@@ -1241,78 +1212,41 @@ private final class NWListenerCoordinator: @unchecked Sendable {
             connectionBox.connection.cancel()
         })
     }
-
-    private enum HTTPParseResult {
-        case incomplete
-        case invalid(statusCode: Int, message: String)
-        case parsed(ParsedHTTPRequest)
-    }
-
-    private struct ParsedHTTPRequest {
-        let method: String
-        let target: String
-        let headers: [String: String]
-        let body: Data
-    }
-
-    private static func tryParseHTTPRequest(from data: Data, maxRequestSize: Int) -> HTTPParseResult {
-        let separator = Data("\r\n\r\n".utf8)
-        guard let range = data.range(of: separator) else {
-            return .incomplete
-        }
-
-        let headerData = data[..<range.lowerBound]
-        guard let headerString = String(data: headerData, encoding: .utf8) else {
-            return .invalid(statusCode: 400, message: "Malformed HTTP header encoding")
-        }
-
-        let lines = headerString.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else {
-            return .invalid(statusCode: 400, message: "Missing HTTP request line")
-        }
-        let parts = requestLine.split(separator: " ", omittingEmptySubsequences: true)
-        guard parts.count >= 2 else {
-            return .invalid(statusCode: 400, message: "Malformed HTTP request line")
-        }
-
-        let method = String(parts[0])
-        let target = String(parts[1])
-
-        var headers: [String: String] = [:]
-        for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
-            let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-            headers[key] = value
-        }
-
-        let contentLength: Int
-        if let rawLength = headers["content-length"] {
-            guard let parsedLength = Int(rawLength), parsedLength >= 0 else {
-                return .invalid(statusCode: 400, message: "Invalid Content-Length header")
-            }
-            guard parsedLength <= maxRequestSize else {
-                return .invalid(statusCode: 413, message: "Payload too large")
-            }
-            contentLength = parsedLength
-        } else {
-            contentLength = 0
-        }
-
-        let bodyStart = range.upperBound
-        let availableBody = data[bodyStart...]
-        guard availableBody.count >= contentLength else {
-            return .incomplete
-        }
-
-        let exactBody = Data(availableBody.prefix(contentLength))
-        return .parsed(ParsedHTTPRequest(method: method, target: target, headers: headers, body: exactBody))
-    }
 }
 
 private final class ConnectionBox: @unchecked Sendable {
     let connection: NWConnection
     init(_ connection: NWConnection) { self.connection = connection }
+}
+
+/// Per-connection bookkeeping. `NWListenerCoordinator.queue` is serial and is the
+/// only place these fields are mutated, so no internal locking is needed; the
+/// `@unchecked Sendable` documents that confinement for `@Sendable` callbacks.
+private final class LANConnectionContext: @unchecked Sendable {
+    let id: UUID
+    let connectionBox: ConnectionBox
+    var parseState: HTTPConnectionParseState
+
+    init(id: UUID, box: ConnectionBox, parseState: HTTPConnectionParseState) {
+        self.id = id
+        self.connectionBox = box
+        self.parseState = parseState
+    }
+}
+
+/// Mutable parsing state for one `NWConnection`.
+///
+/// `handleConnection` and every `NWConnection.receive` callback run on
+/// `NWListenerCoordinator.queue`, which is serial, so the parser needs no locking.
+/// `@unchecked Sendable` documents that queue confinement for the `@Sendable`
+/// receive callback.
+private final class HTTPConnectionParseState: @unchecked Sendable {
+    var parser = LANCompanionHTTPParser()
+}
+
+private struct LANCompanionHTTPErrorBody: Encodable {
+    let ok = false
+    let error: String
 }
 
 private final class ListenerOnceContinuation<T: Sendable>: @unchecked Sendable {

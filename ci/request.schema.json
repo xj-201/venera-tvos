@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/xj-201/venera-tvos/ci/request.schema.json",
+  "title": "Venera tvOS CI request manifest",
+  "description": "分支内测试请求。随被测提交一起提交，保证代码与测试要求同版本。只描述要跑哪个 profile，不承载任意命令。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_id",
+    "base_ref",
+    "profiles",
+    "offline",
+    "timeout_minutes"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+      "description": "任务号，如 WP-10A。必须与 CI_REQUEST 信封一致。"
+    },
+    "base_ref": {
+      "type": "string",
+      "pattern": "^(main|integration/[A-Za-z0-9._-]+)$",
+      "description": "该分支的集成目标分支。"
+    },
+    "profiles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true,
+      "items": {
+        "enum": ["core", "simulator", "build", "ui_smoke", "release"]
+      }
+    },
+    "focused_filters": {
+      "type": "array",
+      "maxItems": 50,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+      },
+      "description": "额外聚焦的 XCTest 类名，不能替代完整测试。"
+    },
+    "offline": {
+      "const": true,
+      "description": "测试不得访问真实第三方站点；必须为 true。"
+    },
+    "acceptance": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 300,
+        "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+      },
+      "description": "仅供人审与报告引用，不拼入 shell。"
+    },
+    "timeout_minutes": {
+      "type": "integer",
+      "minimum": 5,
+      "maximum": 60,
+      "description": "全局硬上限 60 分钟；workflow 内 job 仍有更小的固定上限。"
+    },
+    "report_to": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "team_task": {
+          "type": "string",
+          "pattern": "^(task-)?[A-Za-z0-9._-]{1,60}$"
+        },
+        "pr": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

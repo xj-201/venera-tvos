@@ -12,3 +12,6 @@ xcuserdata/
 *.dSYM.zip
 *.dSYM
 TestResults.xcresult
+agent-reports/
+__pycache__/
+*.pyc
