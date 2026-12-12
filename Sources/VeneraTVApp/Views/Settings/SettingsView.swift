@@ -657,12 +657,12 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, -14)
                 .onChange(of: focusedItem) { _, newValue in
+                    // WP-05: focus movement must only scroll the selector, never switch the
+                    // editing source. Source selection changes exclusively in the Button
+                    // actions above (and when an enabled source disappears). Mutating
+                    // `selectedDisplaySourceKey` here also added/removed `listResetRow`,
+                    // changing the row set underneath the Focus Engine.
                     guard let newValue, newValue.row == .listSourceSelector else { return }
-                    if newValue.index == 0 {
-                        selectedDisplaySourceKey = nil
-                    } else if newValue.index - 1 < sources.count {
-                        selectedDisplaySourceKey = sources[newValue.index - 1].key
-                    }
                     withAnimation(.easeInOut(duration: 0.2)) {
                         if newValue.index == 0 {
                             proxy.scrollTo("list-sources-leading", anchor: .leading)
