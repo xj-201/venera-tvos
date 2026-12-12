@@ -1,8 +1,8 @@
 # CI/Test Runner Agent 与 GitHub 云编译协作方案
 
 > 版本：2026-12-13
-> 状态：已获用户批准，待实施
-> 配套：[COORDINATION.md](COORDINATION.md)、[README.md](README.md)、[WP-14-RELEASE-CHECKLIST.md](WP-14-RELEASE-CHECKLIST.md)
+> 状态：CI-00 平台文件已落地并合入集成分支；Runner 已投入使用，待 `ci-agent.yml` 进入默认分支后启用 workflow_dispatch
+> 配套：[COORDINATION.md](COORDINATION.md)、[README.md](README.md)、[WP-14-RELEASE-CHECKLIST.md](WP-14-RELEASE-CHECKLIST.md)、[agents/CI_RUNNER_AGENT.md](agents/CI_RUNNER_AGENT.md)
 
 ## 1. 目标
 
@@ -164,6 +164,10 @@ GitHub artifact：`venera-ci-<WP-ID>-<short-sha>-attempt<N>`，含机器结果�
 
 ### CI-00：平台准备
 完成 schema、workflow、校验脚本和 Runner 文档；配置最小权限凭据；执行 manifest 正反例与 workflow smoke。业务 Swift 不在写范围。
+
+> 完成情况（2026-12-13）：`ci/request.schema.json`、`ci/requests/WP-10A.json`、`scripts/ci/validate_request.py`、`scripts/ci/collect_results.py`、`.github/workflows/ci-agent.yml` 与 [agents/CI_RUNNER_AGENT.md](agents/CI_RUNNER_AGENT.md) 已合入集成分支（平台提交 `6e97a90`，收集器补丁 `5c583f2`）。
+> 已验证：manifest 正例与 12 组反例、WP-10A @ `eb086a8`、CI-00 @ `6e97a90`、集成 HEAD @ `fdf4f67` 三轮云端 `swift test` + 未签名 IPA 全部 PASS。
+> 未完成：`ci-agent.yml` 需随 `integration → main` 进入默认分支后才能 `workflow_dispatch`；在此之前请求走 `build-tvos.yml` 的 PR 触发。simulator/ui_smoke 仍为 `BLOCKED_TEST_TARGET_MISSING`。
 
 ### CI-01：Shadow 验证
 用已知绿基线及专用 sandbox 分支分别构造编译失败、单测失败、无效请求、派发失败和超时。Runner 只报告不阻塞合并，校准日志解析及状态分类。
