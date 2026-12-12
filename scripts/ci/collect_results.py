@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -76,6 +77,22 @@ def gh_api(path: str, cwd: str) -> dict:
     return json.loads(proc.stdout)
 
 
+def fetch_artifacts(run_id: str, cwd: str) -> list[dict]:
+    try:
+        raw = gh_api(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/artifacts", cwd)
+    except (RuntimeError, json.JSONDecodeError):
+        return []
+    return [
+        {
+            "name": a.get("name", ""),
+            "size_in_bytes": a.get("size_in_bytes"),
+            "expired": a.get("expired"),
+            "url": a.get("archive_download_url", ""),
+        }
+        for a in raw.get("artifacts", [])
+    ]
+
+
 def fetch_run(run_id: str, cwd: str) -> tuple[dict, list[dict]]:
     """用 REST API 取 run 与 jobs；gh run view 不提供 run_attempt 字段。"""
     raw = gh_api(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}", cwd)
@@ -135,7 +152,7 @@ def classify(run_json: dict, log_text: str) -> tuple[str, str, list[str]]:
     phase = job_phase(failed_jobs[0]["name"]) if failed_jobs else "unknown"
 
     if conclusion == "success":
-        return "PASSED", phase, notes
+        return "PASSED", "all", notes
     if conclusion == "cancelled":
         return "STALE", phase, ["运行被取消：可能已有新 SHA 取代该请求"]
     if conclusion == "timed_out":
@@ -237,6 +254,12 @@ def write_report(path: str, result: dict) -> None:
             + (f"（{check['note']}）" if check.get("note") else "")
         )
 
+    if result.get("artifacts"):
+        lines += ["", "## 产物", ""]
+        for art in result["artifacts"]:
+            size = art.get("size_in_bytes") or 0
+            lines.append(f"- {art['name']}（{size / 1048576:.1f} MiB）：{art['url']}")
+
     if result["skipped"]:
         lines += ["", "## 未执行（NOT_RUN / SKIP）", ""]
         lines += [f"- {s['name']}：{s['reason']}" for s in result["skipped"]]
@@ -311,6 +334,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.with_artifacts:
         run_retry(["gh", "run", "download", args.run_id, "-D", os.path.join(logs_dir, "artifacts")], repo)
 
+    artifacts = fetch_artifacts(args.run_id, repo)
     status, phase, notes = classify(run_json, log_text)
     extracted = extract(log_text)
 
@@ -328,10 +352,17 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     profiles = []
+    request_key = None
     if args.manifest and os.path.exists(args.manifest):
         try:
             with open(args.manifest, "r", encoding="utf-8") as fh:
-                profiles = json.load(fh).get("profiles") or []
+                manifest_obj = json.load(fh)
+            profiles = manifest_obj.get("profiles") or []
+            canonical = json.dumps(
+                manifest_obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            )
+            digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+            request_key = f"{args.task_id}:{sha}:{digest}"
         except (OSError, json.JSONDecodeError):
             profiles = []
 
@@ -376,6 +407,11 @@ def main(argv: list[str] | None = None) -> int:
     for profile in ("simulator", "ui_smoke"):
         if profile in (profiles or []):
             skipped.append({"name": profile, "reason": "BLOCKED_TEST_TARGET_MISSING（WP-13 未提供测试目标）"})
+        else:
+            skipped.append({"name": profile, "reason": "本请求未包含该 profile（NOT_RUN）"})
+    if "release" not in (profiles or []):
+        skipped.append({"name": "release", "reason": "本请求未包含 release 档位（NOT_RUN）"})
+    skipped.append({"name": "真机验收", "reason": "按 WP-14 由人工执行，CI 不覆盖"})
 
     verdict, next_step = verdict_text(status)
     result = {
@@ -389,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
         "verdict": verdict,
         "next_step": next_step,
         "notes": notes,
-        "request_key": None,
+        "request_key": request_key,
         "run_id": str(args.run_id),
         "run_attempt": attempt,
         "run_url": run_json.get("url"),
@@ -406,6 +442,7 @@ def main(argv: list[str] | None = None) -> int:
         "errors": extracted["errors"],
         "assertions": extracted["assertions"],
         "compile_error": extracted["compile_error"],
+        "artifacts": artifacts,
         "logs": logs_dir,
         "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
