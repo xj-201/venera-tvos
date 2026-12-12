@@ -25,6 +25,21 @@
 - 测试不得访问真实第三方漫画网站；使用内联 JS、mock、fake backend、可控 continuation 或本地 fixture。
 - 异步测试用可控完成顺序，不用长 sleep 碰运气。
 - 修复必须包含异常、取消、回滚路径，不只覆盖正常路径。
+
+### 已知编译陷阱（本仓库 CI 真实踩过，写代码前先对号入座）
+
+1. `JSValue` **没有** `intValue` / `stringValue` 成员。取值用 `value.toInt32()` / `value.toString()` / `value.toBool()`，字符串用 `ArrayBufferBridge.stringValue(value)`。
+2. async 上下文里不能用 `NSLock.lock()` / `unlock()`。改用 `lock.withLock { ... }`。
+3. Swift 6：`static var` 会被判为 nonisolated 全局可变状态。确需静态可变状态时用 `nonisolated(unsafe)` + 显式锁保护，或改成 `actor`。
+4. `Task {}` / `@Sendable` 闭包里引用 `Self.` 静态成员会让闭包变成非 Sendable；提到文件级常量或显式捕获。
+5. `map { foo(x) }` 隐式忽略闭包参数会报错，写 `{ _ in ... }`。
+6. `XCTUnwrap` 的 autoclosure 里不能放 `await`，先 `try await` 到局部变量。
+7. `Thread.isMainThread` / `Thread.current` 在 async 上下文不可用，用同步 helper 包一层。
+8. `private extension` 的成员停在 fileprivate；要测试可见就把函数放进 internal extension。
+9. 测试里**不要用无截止的 `signal.wait()` / 裸 continuation**。等待必须有 deadline（轮询可观察状态或 race `Task.sleep`），否则 CI 会挂到 job 超时。
+10. 测试夹具里不要在 `queue.sync` 的闭包内再调用任何内部 `queue.sync` 的方法（串行队列自死锁）。
+11. 建 `JSContext` 做桥测试时，若依赖 `console.log` 触发 `JSLogDelegate`，必须加载 `Resources/init.js`；裸 `JSContext` 的 `console.log` 走内建实现，委托不会收到。
+
 - Apple 平台不可用时可提交候选改动，但必须标记“待 macOS 验证”，不能称“测试通过”。
 
 ## 4. 测试命令
