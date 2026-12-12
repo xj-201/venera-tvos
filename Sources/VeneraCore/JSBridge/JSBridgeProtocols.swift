@@ -26,7 +26,14 @@ public enum SendableJSON: Hashable, Codable, Sendable {
         case .int(let value):
             return value
         case .double(let value):
-            return Int(value)
+            // Keep the historical truncation (`Int(3.7) == 3`) but never trap: a plugin
+            // can hand back NaN, ±∞ or a value past ±2^63. `Int(exactly:)` on the
+            // truncated value is the tightest check — it rejects non-finite and
+            // out-of-range input while still accepting `Int.min` (== -2^63).
+            // Out-of-range doubles report "no usable integer" rather than clamping to
+            // Int.max, because a clamped value would surface as a bogus count upstream.
+            guard value.isFinite else { return nil }
+            return Int(exactly: value.rounded(.towardZero))
         default:
             return nil
         }
@@ -128,8 +135,10 @@ public enum SendableJSON: Hashable, Codable, Sendable {
         case .bool(let flag):
             return .bool(flag)
         case .number(let num):
-            if num.rounded() == num, abs(num) < Double(Int.max) {
-                return .int(Int(num))
+            // `Int(exactly:)` rejects NaN, ±∞, fractions and anything outside the
+            // Int64 range, so this branch can never trap. Same idiom as `intValue`.
+            if let int = Int(exactly: num) {
+                return .int(int)
             }
             return .double(num)
         case .null:
