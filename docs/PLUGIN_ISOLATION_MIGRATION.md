@@ -65,7 +65,7 @@
 ├── cookies.json                                       # 旧全局 jar：只读保留（升级前的内容，永不改写）
 ├── cookies.legacy-backup-<ISO8601>.json               # 如选择 M/H：字节级备份，与旧文件同内容
 ├── plugin_cookie_realms.json                          # 域授权 realm 清单（插件不可写；ADR 2.6）
-├── plugin_isolation_state.json                        # 迁移/降级状态机（本文 5.1）
+├── plugin_isolation_state.json                        # 迁移/降级状态机（单点定义见 §4.1；ADR §2.6 目录树只引用本节）
 ├── plugin_cookies/
 │   ├── <sourceKey>.json                               # 每源 jar，裸 [StoredCookie]，格式同旧 cookies.json
 │   └── ...
@@ -79,7 +79,7 @@
 规则：
 
 1. 每源 jar 由独立 `CookieStore` 实例承载，构造参数 `httpCookieStorage: nil`（避免插件 Cookie 再次汇入 `HTTPCookieStorage.shared`；`CookieStore.init` 已支持该参数，`CookieStore.swift:22-36`）。
-2. jar 文件编码与旧文件完全一致（`[StoredCookie]`、ISO8601、prettyPrinted + sortedKeys、`.atomic`），便于人工排查和回滚工具复用。
+2. jar 文件编码与旧文件完全一致（`[StoredCookie]`、ISO8601、prettyPrinted + sortedKeys、`.atomic`，与 `CookieStore.persistToDiskLocked` 的 `[.prettyPrinted, .sortedKeys]` 配置一致，`CookieStore.swift:261-269`），便于人工排查和回滚工具复用；字段顺序与缩进必须逐字节一致，迁移校验按同一 encoder 配置比较。
 3. `plugin_isolation_state.json`、`plugin_cookie_realms.json` 必须使用 `.atomic` 写；读取时若 `schemaVersion` 高于本版本支持值，**只读不写**并按“未迁移”处理（见 5.9）。
 4. 文件名中的 sourceKey 必须走现有 `FileSourceDataPersistence` 的 sanitize 规则（`/`→`_`、`..`→`_`）；另需在 `isValidSourceKey` 处继续保证 key 字符集安全（B2 不改变校验；若校验规则允许 `:` 等字符，B3 需用同一 sanitize 函数并补测试）。
 
@@ -203,6 +203,8 @@
 
 ### 4.1 状态机与状态文件
 
+> **单点定义**：迁移/降级状态文件固定命名为 `plugin_isolation_state.json`（本节是两份交付物的唯一定义来源；ADR §2.6 目录树与 §2.7 只引用本节）。不得使用 `plugin_runtime_migration.json` 等别名；B4 的 DoD、ISO-M2/M5/M6 均按此路径断言。
+
 `plugin_isolation_state.json`（v1 冻结草案）：
 
 ```json
@@ -315,7 +317,7 @@ notStarted → backupCreated → preflightPassed → jarsWritten → verified �
 2. 不改写 `.data`、不读取旧 Cookie、不创建 jar。
 3. `FileSourceDataPersistence` 的 `isLoggedIn`/`authState` 增加 overlay（B4 scope 内）：
    - `requiresReLogin` 命中 → `.loggedOut`/`false`；
-   - 成功登录 → B4 提供 `clearRequiresReLogin(sourceKey:)`，由登录成功路径调用；登录成功路径在 ViewModel/Manager，**不在 B4 Write scope**，需 ICR（见 6.3）。
+   - 成功登录 → B4 提供 `markIsolationReLoginSatisfied(sourceKey:)`（M-ICR-2），由登录成功路径调用；挂点在 `ComicSourceParser.login(sourceKey:account:password:)`（`ComicSourceParser.swift:258`）/`reLogin(sourceKey:)`（`:340`）成功分支、`importWebviewSession`（`:298-338`）的 WebView/LAN 导入成功路径、以及 `withLoginExpiredRetry` 的自动 reLogin（`:1130`）。Parser 内变更属 B2/B4 可批准范围，ViewModel 无需改（见 M-ICR-2）。
 4. UI（ICR-5 / WP-11B5）：
    - 源管理页对应源显示“需重新登录”徽标；
    - 首次启动显示一次性说明（可关闭）；
@@ -331,9 +333,9 @@ notStarted → backupCreated → preflightPassed → jarsWritten → verified �
 | ID | 接口 / 改动 | 调用方 | 影响文件 | 回滚 |
 |---|---|---|---|---|
 | M-ICR-1 | `FileSourceDataPersistence` 增加只读迁移覆盖层：`isLoggedIn`/`authState` 查询 `PluginIsolationState.requiresReLogin`（状态文件路径可注入，便于测试） | 现有 `ComicSourceManager.isLoggedIn/authState` | `FileSourceDataPersistence.swift`（B4 scope 内）、`PluginIsolationState.swift`（B4 新建，或并入 CookieStore 迁移逻辑文件） | 删除覆盖层；状态文件保留但不再读取 |
-| M-ICR-2 | 登录成功回调：`ComicSourceManager`/Settings 登录流程在成功后调用 `persistence.markIsolationReLoginSatisfied(sourceKey:)` | `SettingsViewModel`、`ComicSourceManager.login/reLogin` | `ComicSourceManager.swift`、`SettingsViewModel.swift`（**不在 B4 scope**，需批准） | 移除调用；用户可手动清除标记 |
+| M-ICR-2 | 登录成功回调：成功后调用 `persistence.markIsolationReLoginSatisfied(sourceKey:)` | `ComicSourceParser.login(sourceKey:account:password:)`（`ComicSourceParser.swift:258`）与 `reLogin(sourceKey:)`（`:340`）成功分支、`importWebviewSession`（`:298-338`）的 WebView/LAN 导入成功路径、`withLoginExpiredRetry` 自动 reLogin（`:1130`）。基线 `ComicSourceManager` **没有** `login/reLogin` 方法；`BookshelfViewModel.loginWithPassword`（`:137`）/`reLoginSelectedSource`（`:197`）与 `SettingsViewModel.loginWithPassword`（`:441`）只调用 Parser，ViewModel 无需修改 | `ComicSourceParser.swift`（Parser 内变更属 B2/B4 可批准范围，需批准）；不改 ViewModel | 移除调用；用户可手动清除标记 |
 | M-ICR-3 | 迁移完成后切换 CookieStore 默认读取路径（per-source jar）；`AppViewModel` 注入 `PluginCookieJarStore` | `AppViewModel`（`AppViewModel.swift:106-110`） | `AppViewModel.swift`（**不在 B3/B4 scope**，需批准） | 恢复注入全局 `CookieStore` |
-| M-ICR-4 | 迁移 UI：状态/失败重试/“忽略旧数据”/“清除旧登录数据” | 用户 | `SourceManagementView.swift`、`SettingsViewModel.swift`（ICR-5 / WP-11B5） | 移除 UI |
+| M-ICR-4 | 迁移 UI：状态/失败重试/“忽略旧数据”/“清除旧登录数据”；“撤销授权”（只停共享、不删 Cookie）与“清空该源 Cookie”（显式删数据）是两个独立动作 | 用户 | `SourceManagementView.swift`、`SettingsViewModel.swift`（ICR-5 / WP-11B5） | 移除 UI |
 | M-ICR-5 | 迁移测试需要向 `CookieStore` 注入 `storageURL`（已支持）与向 persistence 注入目录（已支持）；无需新接口 | — | 仅测试 | — |
 
 > M-ICR-2/3 是发布必需项：没有它们，R 方案会显示错误登录态或继续读旧 jar。若技术负责人不批准，B4 必须报告“迁移方案无法完整落地”，不得降级为静默行为。
@@ -434,7 +436,7 @@ swift test --filter CookieStoreScopeTests
 
 1. 升级安装（覆盖旧版本）→ R 首启提示出现一次；Cookie/WebView 源显示需重登；密码源自动重登成功。
 2. M/H：迁移后逐源验证登录态（用假源/测试服务器，不访问真实站点）。
-3. 源管理页查看涉及主机、撤销授权、清空该源 Cookie；撤销后下一次请求立即不共享（ADR ISO-C7）。
+3. 源管理页查看涉及主机、撤销授权、清空该源 Cookie；撤销后下一次请求立即不共享，且 **jar 内容不变（撤销不删 Cookie）**；只有显式“清空该源 Cookie”才删除登录数据（ADR ISO-C7，P2-5 冻结语义）。
 4. 删除源：仅该源 jar 与 `.data` 被删除；其它源登录态不变。
 5. 降级安装旧版本：升级前的旧 `cookies.json` 登录态恢复；升级期间新登录丢失（预期行为）。
 6. tvOS 清理 `Library/Caches` 后重启：不崩溃，按 fresh 处理。
@@ -468,7 +470,7 @@ swift test --filter CookieStoreScopeTests
 | P-3 | 旧文件/备份保留期限；是否接受降级丢失升级期间登录 | 产品负责人 | B4 清理策略、回滚承诺 |
 | P-4 | 是否提供“清除旧登录数据”入口 | 产品负责人 | B4/UI |
 | T-7 | 归属算法细节（可注册域近似、多源同域判定）与 sanitize 规则 | 技术负责人 | B4 实现 |
-| T-8 | M-ICR-2/3 的 scope 批准（登录成功回调、AppViewModel 注入） | 技术负责人/集成负责人 | R/M 完整落地 |
+| T-8 | M-ICR-2/3 的 scope 批准（登录成功回调挂点在 `ComicSourceParser`，ViewModel 不改；AppViewModel 注入） | 技术负责人/集成负责人 | R/M 完整落地 |
 | T-9 | 状态文件 `schemaVersion` 兼容策略 | 技术负责人 | B4 |
 
 批准顺序建议：先确认 D-002，再批准 ADR 的 T-1～T-6 与本文 T-7～T-9，最后填实 WP-11B4 scope。任何一项未批准时，B4 只能交付设计/测试骨架，报告中必须标注 BLOCKED 而非 DONE。
