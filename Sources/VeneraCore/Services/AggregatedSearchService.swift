@@ -48,11 +48,23 @@ public final class AggregatedSearchService: Sendable {
                     )
                     if Task.isCancelled { return cancelledGroup }
 
-                    let resultGroup = await self.performFirstPageSearch(
-                        source: source,
-                        keyword: trimmedKeyword,
-                        isTagSearch: isTagSearch
+                    // The Bridge runs each HTTP request in an unstructured Task, so
+                    // cancelling this child does not by itself cancel the in-flight
+                    // transport request. Forward the cancellation explicitly so the
+                    // transport stops burning traffic instead of finishing and having
+                    // its result discarded.
+                    let transportID = ObjectIdentifier(
+                        self.sourceManager.engine.dependencies.httpTransport as AnyObject
                     )
+                    let resultGroup = await withTaskCancellationHandler {
+                        await self.performFirstPageSearch(
+                            source: source,
+                            keyword: trimmedKeyword,
+                            isTagSearch: isTagSearch
+                        )
+                    } onCancel: {
+                        JSHTTPTaskRegistry.shared.cancelAll(transportID: transportID)
+                    }
 
                     // Cancellation may arrive while the parser await was in flight.
                     if Task.isCancelled { return cancelledGroup }

@@ -1,4 +1,77 @@
 import Foundation
+
+/// A cancel handle that tolerates cancellation arriving before its Task is attached.
+/// Kept separate from the Task because registration must happen before `Task {}` starts.
+final class JSHTTPCancellable: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+    private var cancelRequested = false
+
+    func attach(_ task: Task<Void, Never>) {
+        lock.lock()
+        self.task = task
+        let shouldCancel = cancelRequested
+        lock.unlock()
+        if shouldCancel { task.cancel() }
+    }
+
+    func cancel() {
+        lock.lock()
+        let task = self.task
+        cancelRequested = true
+        lock.unlock()
+        task?.cancel()
+    }
+}
+
+/// In-flight JS HTTP Tasks, keyed by the transport instance that serves them.
+///
+/// Each HTTP request runs in an unstructured `Task {}` so it can outlive the JS
+/// `evaluate` call that spawned it. Structured cancellation of that caller (for
+/// example an `AggregatedSearchService.searchAll` child task) therefore never
+/// reaches the transport Task on its own. This registry lets the search forward
+/// its cancellation into the transport, so `JSHTTPTransport.sendRequest` observes
+/// `Task.isCancelled` and abandons the in-flight request instead of burning
+/// traffic until it finishes naturally.
+final class JSHTTPTaskRegistry: @unchecked Sendable {
+    static let shared = JSHTTPTaskRegistry()
+
+    private struct Entry {
+        let transportID: ObjectIdentifier
+        let handle: JSHTTPCancellable
+    }
+
+    private let lock = NSLock()
+    private var entries: [UInt64: Entry] = [:]
+
+    /// Registration happens before the Task is created, so a cancel that arrives in
+    /// between is remembered by the handle and applied as soon as the Task attaches.
+    @discardableResult
+    func register(id: UInt64, transportID: ObjectIdentifier?) -> JSHTTPCancellable {
+        let handle = JSHTTPCancellable()
+        guard let transportID else { return handle }
+        lock.lock()
+        entries[id] = Entry(transportID: transportID, handle: handle)
+        lock.unlock()
+        return handle
+    }
+
+    func remove(id: UInt64) {
+        lock.lock()
+        entries.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    /// Cancelling a Task is safe from any thread; its `withTaskCancellationHandler`
+    /// then forwards cancellation into `JSHTTPTransport.sendRequest`.
+    func cancelAll(transportID: ObjectIdentifier) {
+        lock.lock()
+        let pending = entries.values.filter { $0.transportID == transportID }.map(\.handle)
+        lock.unlock()
+        for handle in pending { handle.cancel() }
+    }
+}
+
 #if canImport(JavaScriptCore)
 import JavaScriptCore
 
@@ -915,7 +988,11 @@ final class SendMessageBridge: @unchecked Sendable {
         let gen = started.generation
         let operation = started.operation
 
+        let registry = JSHTTPTaskRegistry.shared
+        let transportID = ObjectIdentifier(transport as AnyObject)
+        let cancelHandle = registry.register(id: opID, transportID: transportID)
         let task = Task { [weak self] in
+            defer { registry.remove(id: opID) }
             guard let self else { return }
             await withTaskCancellationHandler {
                 let response: JSHTTPResponse
@@ -977,6 +1054,7 @@ final class SendMessageBridge: @unchecked Sendable {
                 operation.requestCancellation()
             }
         }
+        cancelHandle.attach(task)
         httpTaskHandles[opID] = task
         return pending.promise
     }

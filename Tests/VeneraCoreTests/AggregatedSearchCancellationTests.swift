@@ -37,6 +37,15 @@ private final class SearchGate: @unchecked Sendable {
                     continuation.resume(returning: ())
                     return
                 }
+                if Task.isCancelled {
+                    // already-cancelled-at-entry: onCancel ran synchronously when the
+                    // handler was installed, before this body registered a waiter, so
+                    // it bumped forwardCount but resumed nobody. Resume here, but do
+                    // NOT bump the counter again (that would double-count one cancel).
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 waiters.append(continuation)
                 lock.unlock()
             }
@@ -76,7 +85,9 @@ private final class GatedSearchTransport: JSHTTPTransport, @unchecked Sendable {
     private var enteredCount = 0
 
     func sendRequest(_ request: JSHTTPRequest) async throws -> JSHTTPResponse {
-        lock.withLock { enteredCount += 1 }
+        lock.lock()
+        enteredCount += 1
+        lock.unlock()
         try await gate.wait()
         return JSHTTPResponse(statusCode: 200, headers: [:], bodyText: "{}")
     }
@@ -205,7 +216,30 @@ final class AggregatedSearchCancellationTests: XCTestCase {
                 XCTFail("expected cancelled group for \(group.sourceKey)")
             }
         }
+        // The transport Task is now cancelled as part of forwarding this search's
+        // cancellation into the HTTP layer, so gate.wait()'s onCancel really fires.
         XCTAssertGreaterThanOrEqual(transport.observedForwardCount(), 1)
+    }
+
+    /// Regression for the gate stub itself: a wait entered on an already-cancelled
+    /// task must throw promptly and count one forward, not leave a waiter hanging
+    /// because onCancel ran before the continuation was registered.
+    func testSearchGateAlreadyCancelledWaitThrowsOnce() async throws {
+        let gate = SearchGate()
+        let cancelled = Task { try await gate.wait() }
+        cancelled.cancel()
+        let threwCancellation: Bool = try await withSearchTimeout {
+            do {
+                try await cancelled.value
+                return false
+            } catch is CancellationError {
+                return true
+            } catch {
+                return false
+            }
+        }
+        XCTAssertTrue(threwCancellation)
+        XCTAssertEqual(gate.observedForwardCount(), 1)
     }
 
     /// Normal multi-source search keeps the original source order regardless of
