@@ -81,6 +81,11 @@ private actor LoaderHarness {
     func setOutcome(_ newOutcome: LoadOutcome) { outcome = newOutcome }
 }
 
+/// File-level constant so `Task {}` closures never have to touch `Self.` inside:
+/// under Swift 6 strict concurrency the closure is `sending`, and referencing the
+/// test class through `Self` inside it made the closure non-Sendable.
+private let wp08cImageURL = "https://example.com/wp08c/shared-image.jpg"
+
 final class ImageCacheLifecycleWP08CTests: XCTestCase {
     private static let payload = Data([0xAA, 0xBB, 0xCC, 0xDD])
     private static let imageURL = "https://example.com/wp08c/shared-image.jpg"
@@ -136,8 +141,8 @@ final class ImageCacheLifecycleWP08CTests: XCTestCase {
         let cache = makeCache(in: dir, loader: { key in try await harness.load(key) })
         let key = cacheKey()
 
-        let first = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
-        let second = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
+        let first = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
+        let second = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
 
         // Loader has started but is gated: exactly one underlying download, registration live.
         try await waitUntil { await harness.callCount() == 1 }
@@ -177,9 +182,9 @@ final class ImageCacheLifecycleWP08CTests: XCTestCase {
         let key = cacheKey()
 
         // A 创建共享下载 T，B 命中同一条登记。
-        let first = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
+        let first = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
         try await waitUntil { await harness.callCount() == 1 }
-        let second = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
+        let second = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
         try await waitUntil { await cache.isDownloadInFlight(forKey: key) }
 
         // A 完成/离开（取消自身 Task）；T 仍被 gate 阻塞。断言 (4)：登记仍存在。
@@ -190,7 +195,7 @@ final class ImageCacheLifecycleWP08CTests: XCTestCase {
         XCTAssertEqual(callsAfterFirstLeft, 1)
 
         // A 离开后 C 到来：必须复用同一条登记，不得触发第二次下载。
-        let late = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
+        let late = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
         await gate.open()
 
         // 断言 (2)：B 作为第二个完成的等待者拿到数据且不抛错。
@@ -225,8 +230,8 @@ final class ImageCacheLifecycleWP08CTests: XCTestCase {
         let cache = makeCache(in: dir, loader: { key in try await harness.load(key) })
         let key = cacheKey()
 
-        let first = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
-        let second = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
+        let first = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
+        let second = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
         try await waitUntil { await harness.callCount() == 1 }
 
         // First waiter cancels only its own Task; the shared download is unaffected.
@@ -261,8 +266,8 @@ final class ImageCacheLifecycleWP08CTests: XCTestCase {
         let cache = makeCache(in: dir, loader: { key in try await harness.load(key) })
         let key = cacheKey()
 
-        let first = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
-        let second = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
+        let first = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
+        let second = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
         try await waitUntil { await harness.callCount() == 1 }
 
         first.cancel()
@@ -299,12 +304,12 @@ final class ImageCacheLifecycleWP08CTests: XCTestCase {
         let harness = LoaderHarness(gate: gate, outcome: .bytes(Self.payload))
         let cache = makeCache(in: dir, loader: { key in try await harness.load(key) })
 
-        let first = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
+        let first = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
         try await waitUntil { await harness.callCount() == 1 }
         first.cancel()
 
         // A fresh caller arrives while the still-running download remains registered.
-        let late = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
+        let late = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
         await gate.open()
 
         let lateData = try await late.value
@@ -323,7 +328,7 @@ final class ImageCacheLifecycleWP08CTests: XCTestCase {
         let cache = makeCache(in: dir, loader: { key in try await harness.load(key) })
         let key = cacheKey()
 
-        let waiter = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
+        let waiter = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
         try await waitUntil { await harness.callCount() == 1 }
         // Ensure the loader is suspended in the gate so its cancellation handler is installed.
         try await waitUntil { await gate.hasWaiter }
@@ -355,8 +360,8 @@ final class ImageCacheLifecycleWP08CTests: XCTestCase {
         let cache = makeCache(in: dir, loader: { key in try await harness.load(key) })
         let key = cacheKey()
 
-        let first = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
-        let second = Task { try await cache.loadThumbnailData(url: Self.imageURL, sourceKey: nil) }
+        let first = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
+        let second = Task { @Sendable in try await cache.loadThumbnailData(url: wp08cImageURL, sourceKey: nil) }
         try await waitUntil { await harness.callCount() == 1 }
         await gate.open()
 

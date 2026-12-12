@@ -1,6 +1,12 @@
 import XCTest
 @testable import VeneraCore
 
+/// `Thread.isMainThread` and `Thread.current` are both unavailable from async
+/// contexts under Swift 6, so the recorder calls this synchronous helper instead.
+private func isRunningOnMainThread() -> Bool {
+    Thread.isMainThread
+}
+
 /// WP-06 tests: settings-page disk I/O must stay off the main actor, and history
 /// metadata refreshes must collapse N full-file rewrites into at most one write.
 /// All disk/network boundaries are faked; no real comic site is contacted.
@@ -27,8 +33,8 @@ final class StoragePerformanceWP06Tests: XCTestCase {
 
         func load(_ path: String) async -> String? {
             // `Thread.isMainThread` (the class property) is unavailable from async
-            // contexts under Swift 6; the instance property carries the same meaning.
-            invocations.append((path, Thread.current.isMainThread))
+            // contexts under Swift 6; go through the synchronous helper above.
+            invocations.append((path, isRunningOnMainThread()))
             let waitersForPath = pathWaiters.removeValue(forKey: path) ?? []
             for waiter in waitersForPath { waiter.resume() }
             let waitersForCount = countWaiters

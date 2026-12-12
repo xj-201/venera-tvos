@@ -29,6 +29,7 @@ final class ImageManipulationSafetyWP08BTests: XCTestCase {
         XCTAssertThrowsError(try body(), file: file, line: line) { error in
             guard case AppError.imageLoadFailed = error else {
                 XCTFail("Expected AppError.imageLoadFailed, got \(error)", file: file, line: line)
+                return
             }
         }
     }
