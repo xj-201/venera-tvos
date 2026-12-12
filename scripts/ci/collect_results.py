@@ -216,12 +216,12 @@ def md_escape(text: str) -> str:
 def write_report(path: str, result: dict) -> None:
     status = result["status"]
     lines = [
-        f"# {result['task_id']} CI 报告（{result['short_sha']} / attempt {result['run_attempt']}）",
+        f"# {result['task_id']} CI 报告（{result['short_sha']} / attempt {result['attempt']}）",
         "",
         f"- 状态：**{status}**",
         f"- 结论：{result['verdict']}",
         f"- 精确 SHA：`{result['sha']}`",
-        f"- 运行：{result['run_url']}",
+        f"- 运行：{result['run_url']}（GitHub run attempt {result['run_attempt']}）",
         f"- request key：`{result.get('request_key') or 'N/A'}`",
         f"- 生成时间：{result['generated_at']}",
         "",
@@ -311,9 +311,11 @@ def main(argv: list[str] | None = None) -> int:
 
     sha = run_json.get("headSha") or args.sha or ""
     short = sha[:7] if sha else "unknown"
-    attempt = run_json.get("attempt") or args.attempt
+    # 协议里的 attempt 是重试序号（由请求方给出）；GitHub 的 run_attempt 是同一 run 的重跑次数，
+    # 两者语义不同，不能混用，否则同一 SHA 的两次请求会写进同一目录。
+    gh_attempt = run_json.get("attempt") or 1
     out_dir = args.out_dir or os.path.join(
-        "agent-reports", "ci", args.task_id, short, f"attempt-{attempt}"
+        "agent-reports", "ci", args.task_id, short, f"attempt-{args.attempt}"
     )
     logs_dir = os.path.join(out_dir, "logs")
     os.makedirs(logs_dir, exist_ok=True)
@@ -427,7 +429,8 @@ def main(argv: list[str] | None = None) -> int:
         "notes": notes,
         "request_key": request_key,
         "run_id": str(args.run_id),
-        "run_attempt": attempt,
+        "attempt": args.attempt,
+        "run_attempt": gh_attempt,
         "run_url": run_json.get("url"),
         "workflow": run_json.get("workflowName"),
         "branch": run_json.get("headBranch"),
