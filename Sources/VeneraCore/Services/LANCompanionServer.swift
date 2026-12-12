@@ -202,7 +202,7 @@ public actor LANCompanionServer {
         switch (normalizedMethod, path) {
         case ("GET", "/"):
             let sources = await sourceManager.allSources
-            let html = Self.renderCompanionHTML(
+            let html = LANCompanionPageRenderer.render(
                 token: currentSession?.token ?? "",
                 sources: sources,
                 targetSourceKey: currentSession?.targetSourceKey
@@ -602,342 +602,6 @@ public actor LANCompanionServer {
         #endif
     }
 
-    // MARK: - Embedded Responsive Mobile HTML Page
-
-    private static func renderCompanionHTML(
-        token: String,
-        sources: [ComicSourceDescriptor],
-        targetSourceKey: String?
-    ) -> String {
-        let escapedToken = htmlEscape(token)
-        let optionsHTML = sources.map { source in
-            let selected = (source.key == targetSourceKey) ? " selected" : ""
-            let website = htmlEscape(source.account?.loginWebsite ?? "")
-            let fields = htmlEscape((source.account?.cookieFields ?? []).joined(separator: ","))
-            let supportsValidate = (source.account?.supportsCookieValidation == true) ? "1" : "0"
-            return """
-            <option value="\(htmlEscape(source.key))" data-url="\(website)" data-fields="\(fields)" data-validate="\(supportsValidate)"\(selected)>\(htmlEscape(source.name)) (\(htmlEscape(source.key)))</option>
-            """
-        }.joined(separator: "\n")
-
-        return """
-        <!DOCTYPE html>
-        <html lang="zh-CN">
-        <head>
-          <meta charset="utf-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-          <title>Venera tvOS 局域网助手</title>
-          <style>
-            :root { color-scheme: light dark; --bg: #0f1115; --card: #191d24; --border: #2c3340; --text: #f3f5f8; --muted: #98a2b3; --accent: #3b82f6; --ok: #10b981; --err: #ef4444; }
-            @media (prefers-color-scheme: light) { :root { --bg: #f4f6fa; --card: #ffffff; --border: #d0d7de; --text: #111827; --muted: #4b5563; --accent: #2563eb; } }
-            * { box-sizing: border-box; }
-            body { margin: 0; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
-            .wrap { max-width: 680px; margin: 0 auto; display: grid; gap: 16px; }
-            .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 18px; }
-            h1 { margin: 0 0 4px; font-size: 20px; }
-            h2 { margin: 0 0 12px; font-size: 16px; }
-            p.sub { margin: 0; color: var(--muted); font-size: 13px; }
-            label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
-            select, input[type="text"], input[type="url"], textarea { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: inherit; font-size: 14px; font-family: inherit; }
-            textarea { min-height: 96px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-            .btn { margin-top: 14px; width: 100%; padding: 12px 16px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
-            .btn-secondary { background: transparent; border: 1px solid var(--border); color: inherit; margin-top: 8px; }
-            .status { margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 13px; display: none; }
-            .status.ok { display: block; background: rgba(16,185,129,.15); color: var(--ok); }
-            .status.err { display: block; background: rgba(239,68,68,.15); color: var(--err); }
-            .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
-            code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-          </style>
-        </head>
-        <body>
-          <div class="wrap">
-            <div class="card">
-              <h1>Venera tvOS 局域网助手</h1>
-              <p class="sub">导入漫画源账号 Cookie / Session，或直接向 Apple TV 上传 .js 漫画源文件。</p>
-            </div>
-
-            <div class="card">
-              <h2>1. 导入漫画源 Cookie / Session</h2>
-              <label for="sourceSelect">选择漫画源</label>
-              <select id="sourceSelect">
-                \(optionsHTML)
-              </select>
-              <div id="loginLinkHint" class="hint"></div>
-
-              <label for="targetURL">目标网址 (可选，用于匹配 Cookie 域名)</label>
-              <input id="targetURL" type="url" placeholder="https://example.com" />
-
-              <div id="cookieFieldsBox" style="display:none;"></div>
-
-              <label for="rawCookie">Cookie 字符串或 Cookie JSON 数组</label>
-              <textarea id="rawCookie" placeholder="session=abc; token=xyz  或  [{&quot;name&quot;:&quot;token&quot;,&quot;value&quot;:&quot;...&quot;,&quot;domain&quot;:&quot;.example.com&quot;}]"></textarea>
-
-              <label for="localStorageInput">localStorage JSON (可选)</label>
-              <textarea id="localStorageInput" placeholder="{&quot;token&quot;:&quot;...&quot;}"></textarea>
-              <p class="hint">提示：浏览器控制台可执行 <code>copy(JSON.stringify(localStorage))</code> 复制。</p>
-
-              <button class="btn" onclick="submitSession()">发送到 Apple TV</button>
-              <div id="sessionStatus" class="status"></div>
-            </div>
-
-            <div class="card">
-              <h2>2. 从漫画源仓库 (index.json) 安装</h2>
-              <label for="indexURL">源列表索引 URL（默认 Venera 官方源库）</label>
-              <input id="indexURL" type="url" value="\(htmlEscape(ComicSourceIndexParser.defaultIndexURL))" />
-              <button class="btn" onclick="fetchIndexFromURL()">拉取源列表</button>
-              <div id="indexStatus" class="status"></div>
-              <div id="indexList" style="margin-top:12px; display:grid; gap:10px;"></div>
-            </div>
-
-            <div class="card">
-              <h2>3. 上传单个 .js 漫画源文件</h2>
-              <p class="hint">仅支持单个 <code>.js</code> 漫画源源码（若您复制的是 <code>index.json</code> 列表，也可直接粘贴在下方，系统会自动解析为安装列表）。</p>
-              <label for="jsFile">选择本地 .js 文件</label>
-              <input id="jsFile" type="file" accept=".js,text/javascript,application/javascript" onchange="readJSFile(this)" />
-
-              <label for="jsFileName">文件名</label>
-              <input id="jsFileName" type="text" placeholder="my_source.js" />
-
-              <label for="jsScript">或粘贴 JavaScript 源码</label>
-              <textarea id="jsScript" placeholder="class MySource extends ComicSource { ... }"></textarea>
-
-              <button class="btn" onclick="submitSource()">上传并安装到 Apple TV</button>
-              <div id="sourceStatus" class="status"></div>
-            </div>
-          </div>
-
-          <script>
-            const TOKEN = "\(escapedToken)";
-            const sourceSelect = document.getElementById("sourceSelect");
-            const targetURLInput = document.getElementById("targetURL");
-            const loginLinkHint = document.getElementById("loginLinkHint");
-            const cookieFieldsBox = document.getElementById("cookieFieldsBox");
-
-            function syncSelectedSource() {
-              const opt = sourceSelect.options[sourceSelect.selectedIndex];
-              if (!opt) return;
-              const loginURL = opt.getAttribute("data-url") || "";
-              targetURLInput.value = loginURL;
-              loginLinkHint.textContent = "";
-              if (/^https?:\\/\\//i.test(loginURL)) {
-                loginLinkHint.appendChild(document.createTextNode("登录地址："));
-                const link = document.createElement("a");
-                link.href = loginURL;
-                link.target = "_blank";
-                link.rel = "noopener noreferrer";
-                link.textContent = loginURL;
-                loginLinkHint.appendChild(link);
-              }
-              const fieldsRaw = opt.getAttribute("data-fields") || "";
-              const validate = opt.getAttribute("data-validate") === "1";
-              cookieFieldsBox.innerHTML = "";
-              if (validate && fieldsRaw) {
-                cookieFieldsBox.style.display = "block";
-                fieldsRaw.split(",").forEach((name, idx) => {
-                  const lbl = document.createElement("label");
-                  lbl.textContent = "Cookie 字段: " + name;
-                  const inp = document.createElement("input");
-                  inp.type = "text";
-                  inp.dataset.cookieFieldIndex = String(idx);
-                  inp.placeholder = name;
-                  cookieFieldsBox.appendChild(lbl);
-                  cookieFieldsBox.appendChild(inp);
-                });
-              } else {
-                cookieFieldsBox.style.display = "none";
-              }
-            }
-            sourceSelect.addEventListener("change", syncSelectedSource);
-            syncSelectedSource();
-
-            function showStatus(id, ok, text) {
-              const el = document.getElementById(id);
-              el.className = "status " + (ok ? "ok" : "err");
-              el.textContent = text;
-            }
-
-            async function refreshSourceSelect(selectKey) {
-              try {
-                const res = await fetch("/api/sources?token=" + encodeURIComponent(TOKEN));
-                const json = await res.json();
-                if (!res.ok || !json.ok || !Array.isArray(json.sources)) return;
-                const previous = selectKey || sourceSelect.value;
-                sourceSelect.innerHTML = "";
-                json.sources.forEach(s => {
-                  const opt = document.createElement("option");
-                  opt.value = s.key;
-                  opt.textContent = s.name + " (" + s.key + ")";
-                  opt.setAttribute("data-url", s.loginWebsite || "");
-                  opt.setAttribute("data-fields", (s.cookieFields || []).join(","));
-                  opt.setAttribute("data-validate", s.supportsCookieValidation ? "1" : "0");
-                  if (s.key === previous) opt.selected = true;
-                  sourceSelect.appendChild(opt);
-                });
-                syncSelectedSource();
-              } catch (_) {}
-            }
-
-            async function submitSession() {
-              const sourceKey = sourceSelect.value;
-              if (!sourceKey) {
-                showStatus("sessionStatus", false, "请先选择一个已安装的漫画源。");
-                return;
-              }
-              const fieldInputs = cookieFieldsBox.querySelectorAll("input[data-cookie-field-index]");
-              const cookieValues = Array.from(fieldInputs).map(i => i.value.trim()).filter(Boolean);
-              const payload = {
-                token: TOKEN,
-                sourceKey: sourceKey,
-                targetURL: targetURLInput.value.trim() || null,
-                rawCookieHeader: document.getElementById("rawCookie").value.trim() || null,
-                localStorageJSON: document.getElementById("localStorageInput").value.trim() || null,
-                cookieValues: cookieValues.length === fieldInputs.length && fieldInputs.length > 0 ? cookieValues : null
-              };
-              try {
-                const res = await fetch("/api/session?token=" + encodeURIComponent(TOKEN), {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
-                  body: JSON.stringify(payload)
-                });
-                const json = await res.json();
-                showStatus("sessionStatus", res.ok && json.ok, json.message || json.error || "完成");
-              } catch (e) {
-                showStatus("sessionStatus", false, String(e));
-              }
-            }
-
-            async function fetchIndexFromURL(inlineJSON) {
-              const indexURL = document.getElementById("indexURL").value.trim();
-              showStatus("indexStatus", true, "正在加载漫画源列表…");
-              try {
-                const res = await fetch("/api/index/fetch?token=" + encodeURIComponent(TOKEN), {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
-                  body: JSON.stringify({
-                    token: TOKEN,
-                    indexURL: indexURL || null,
-                    indexJSON: inlineJSON || null
-                  })
-                });
-                const json = await res.json();
-                if (!res.ok || !json.ok) {
-                  showStatus("indexStatus", false, json.error || "拉取源列表失败");
-                  return;
-                }
-                renderIndexEntries(json.entries || []);
-                showStatus("indexStatus", true, "已加载 " + (json.entries || []).length + " 个漫画源，点击即可安装到 Apple TV。");
-              } catch (e) {
-                showStatus("indexStatus", false, String(e));
-              }
-            }
-
-            function renderIndexEntries(entries) {
-              const container = document.getElementById("indexList");
-              container.innerHTML = "";
-              entries.forEach(entry => {
-                const row = document.createElement("div");
-                row.style.cssText = "border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;";
-
-                const info = document.createElement("div");
-                info.style.cssText = "min-width:0;flex:1;";
-
-                const title = document.createElement("div");
-                title.style.cssText = "font-weight:600;font-size:14px;";
-                title.textContent = entry.name + (entry.version ? " (v" + entry.version + ")" : "");
-                info.appendChild(title);
-
-                if (entry.description) {
-                  const desc = document.createElement("div");
-                  desc.className = "hint";
-                  desc.textContent = entry.description;
-                  info.appendChild(desc);
-                }
-
-                const btn = document.createElement("button");
-                btn.className = "btn";
-                btn.style.cssText = "width:auto;margin-top:0;padding:8px 14px;font-size:13px;flex-shrink:0;";
-                btn.textContent = entry.installed ? "重新安装" : "安装";
-                btn.onclick = async () => {
-                  btn.disabled = true;
-                  btn.textContent = "安装中…";
-                  try {
-                    const res = await fetch("/api/source/url?token=" + encodeURIComponent(TOKEN), {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
-                      body: JSON.stringify({
-                        token: TOKEN,
-                        url: entry.downloadURL,
-                        fileName: entry.fileName || null
-                      })
-                    });
-                    const json = await res.json();
-                    if (res.ok && json.ok) {
-                      btn.textContent = "已安装";
-                      showStatus("indexStatus", true, json.message || "安装成功");
-                      await refreshSourceSelect(json.sourceKey);
-                    } else {
-                      btn.textContent = "重试";
-                      showStatus("indexStatus", false, json.error || "安装失败");
-                    }
-                  } catch (e) {
-                    btn.textContent = "重试";
-                    showStatus("indexStatus", false, String(e));
-                  } finally {
-                    btn.disabled = false;
-                  }
-                };
-
-                row.appendChild(info);
-                row.appendChild(btn);
-                container.appendChild(row);
-              });
-            }
-
-            function readJSFile(input) {
-              const file = input.files && input.files[0];
-              if (!file) return;
-              document.getElementById("jsFileName").value = file.name;
-              const reader = new FileReader();
-              reader.onload = () => {
-                document.getElementById("jsScript").value = String(reader.result || "");
-              };
-              reader.readAsText(file);
-            }
-
-            async function submitSource() {
-              const fileName = document.getElementById("jsFileName").value.trim() || "uploaded_source.js";
-              const script = document.getElementById("jsScript").value;
-              const trimmed = script.trim();
-              if (!trimmed) {
-                showStatus("sourceStatus", false, "请先选择或粘贴 .js 漫画源内容。");
-                return;
-              }
-              if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-                await fetchIndexFromURL(trimmed);
-                showStatus("sourceStatus", true, "检测到您粘贴的是 index.json 索引，已为您在上方「从漫画源仓库安装」区域解析出源列表。");
-                return;
-              }
-              try {
-                const res = await fetch("/api/source?token=" + encodeURIComponent(TOKEN), {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
-                  body: JSON.stringify({ token: TOKEN, fileName, script })
-                });
-                const json = await res.json();
-                showStatus("sourceStatus", res.ok && json.ok, json.message || json.error || "上传完成");
-                if (res.ok && json.ok) {
-                  await refreshSourceSelect(json.sourceKey);
-                }
-              } catch (e) {
-                showStatus("sourceStatus", false, String(e));
-              }
-            }
-          </script>
-        </body>
-        </html>
-        """
-    }
-
     // MARK: - Small Utilities
 
     private static func generateSessionToken() -> String {
@@ -950,15 +614,6 @@ public actor LANCompanionServer {
             return nil
         }
         return trimmed
-    }
-
-    private static func htmlEscape(_ string: String) -> String {
-        string
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "'", with: "&#39;")
     }
 
     private static func jsonResponse<T: Encodable>(status: Int, payload: T) -> (Int, String, Data) {
@@ -1130,11 +785,10 @@ private final class NWListenerCoordinator: @unchecked Sendable {
 
     private func handleConnection(_ connectionBox: ConnectionBox) {
         connectionBox.connection.start(queue: queue)
-        receiveHTTPRequest(on: connectionBox, buffer: Data())
+        receiveHTTPRequest(on: connectionBox, state: HTTPConnectionParseState())
     }
 
-    private func receiveHTTPRequest(on connectionBox: ConnectionBox, buffer: Data) {
-        let maxRequestSize = 8 * 1024 * 1024
+    private func receiveHTTPRequest(on connectionBox: ConnectionBox, state: HTTPConnectionParseState) {
         connectionBox.connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] chunk, _, isComplete, error in
             guard let self else {
                 connectionBox.connection.cancel()
@@ -1145,23 +799,16 @@ private final class NWListenerCoordinator: @unchecked Sendable {
                 return
             }
 
-            var accumulated = buffer
-            if let chunk {
-                accumulated.append(chunk)
+            var result: LANCompanionHTTPParser.Result = .needMoreData
+            if let chunk, !chunk.isEmpty {
+                result = state.parser.receive(chunk)
+            }
+            if case .needMoreData = result, isComplete {
+                result = state.parser.finish()
             }
 
-            if accumulated.count > maxRequestSize {
-                self.sendResponse(
-                    statusCode: 413,
-                    contentType: "application/json; charset=utf-8",
-                    body: Data("{\"ok\":false,\"error\":\"Payload too large\"}".utf8),
-                    on: connectionBox
-                )
-                return
-            }
-
-            switch Self.tryParseHTTPRequest(from: accumulated, maxRequestSize: maxRequestSize) {
-            case .parsed(let parsed):
+            switch result {
+            case .request(let parsed):
                 let handler = self.requestHandler
                 Task {
                     let response = await handler(
@@ -1181,33 +828,43 @@ private final class NWListenerCoordinator: @unchecked Sendable {
                 }
                 return
 
-            case .invalid(let statusCode, let message):
-                let encoded = (try? JSONSerialization.data(withJSONObject: ["ok": false, "error": message]))
-                    ?? Data("{\"ok\":false,\"error\":\"Invalid HTTP request\"}".utf8)
-                self.sendResponse(
-                    statusCode: statusCode,
-                    contentType: "application/json; charset=utf-8",
-                    body: encoded,
+            case .failure(let failure):
+                self.sendJSONError(
+                    statusCode: failure.statusCode,
+                    message: failure.message,
                     on: connectionBox
                 )
                 return
 
-            case .incomplete:
-                break
+            case .needMoreData:
+                if isComplete {
+                    self.sendJSONError(
+                        statusCode: 400,
+                        message: "Incomplete HTTP request",
+                        on: connectionBox
+                    )
+                    return
+                }
+                self.receiveHTTPRequest(on: connectionBox, state: state)
             }
-
-            if isComplete {
-                self.sendResponse(
-                    statusCode: 400,
-                    contentType: "application/json; charset=utf-8",
-                    body: Data("{\"ok\":false,\"error\":\"Incomplete HTTP request\"}".utf8),
-                    on: connectionBox
-                )
-                return
-            }
-
-            self.receiveHTTPRequest(on: connectionBox, buffer: accumulated)
         }
+    }
+
+    private func sendJSONError(statusCode: Int, message: String, on connectionBox: ConnectionBox) {
+        let body: Data
+        do {
+            body = try JSONEncoder().encode(LANCompanionHTTPErrorBody(error: message))
+        } catch {
+            // A String-only payload cannot fail in practice; fall back to a static,
+            // valid JSON body rather than sending a half-encoded response.
+            body = Data("{\"ok\":false,\"error\":\"Request rejected\"}".utf8)
+        }
+        sendResponse(
+            statusCode: statusCode,
+            contentType: "application/json; charset=utf-8",
+            body: body,
+            on: connectionBox
+        )
     }
 
     private func sendResponse(
@@ -1223,6 +880,8 @@ private final class NWListenerCoordinator: @unchecked Sendable {
         case 403: reason = "Forbidden"
         case 404: reason = "Not Found"
         case 413: reason = "Payload Too Large"
+        case 431: reason = "Request Header Fields Too Large"
+        case 501: reason = "Not Implemented"
         case 503: reason = "Service Unavailable"
         default: reason = "Error"
         }
@@ -1241,78 +900,26 @@ private final class NWListenerCoordinator: @unchecked Sendable {
             connectionBox.connection.cancel()
         })
     }
-
-    private enum HTTPParseResult {
-        case incomplete
-        case invalid(statusCode: Int, message: String)
-        case parsed(ParsedHTTPRequest)
-    }
-
-    private struct ParsedHTTPRequest {
-        let method: String
-        let target: String
-        let headers: [String: String]
-        let body: Data
-    }
-
-    private static func tryParseHTTPRequest(from data: Data, maxRequestSize: Int) -> HTTPParseResult {
-        let separator = Data("\r\n\r\n".utf8)
-        guard let range = data.range(of: separator) else {
-            return .incomplete
-        }
-
-        let headerData = data[..<range.lowerBound]
-        guard let headerString = String(data: headerData, encoding: .utf8) else {
-            return .invalid(statusCode: 400, message: "Malformed HTTP header encoding")
-        }
-
-        let lines = headerString.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else {
-            return .invalid(statusCode: 400, message: "Missing HTTP request line")
-        }
-        let parts = requestLine.split(separator: " ", omittingEmptySubsequences: true)
-        guard parts.count >= 2 else {
-            return .invalid(statusCode: 400, message: "Malformed HTTP request line")
-        }
-
-        let method = String(parts[0])
-        let target = String(parts[1])
-
-        var headers: [String: String] = [:]
-        for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
-            let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-            headers[key] = value
-        }
-
-        let contentLength: Int
-        if let rawLength = headers["content-length"] {
-            guard let parsedLength = Int(rawLength), parsedLength >= 0 else {
-                return .invalid(statusCode: 400, message: "Invalid Content-Length header")
-            }
-            guard parsedLength <= maxRequestSize else {
-                return .invalid(statusCode: 413, message: "Payload too large")
-            }
-            contentLength = parsedLength
-        } else {
-            contentLength = 0
-        }
-
-        let bodyStart = range.upperBound
-        let availableBody = data[bodyStart...]
-        guard availableBody.count >= contentLength else {
-            return .incomplete
-        }
-
-        let exactBody = Data(availableBody.prefix(contentLength))
-        return .parsed(ParsedHTTPRequest(method: method, target: target, headers: headers, body: exactBody))
-    }
 }
 
 private final class ConnectionBox: @unchecked Sendable {
     let connection: NWConnection
     init(_ connection: NWConnection) { self.connection = connection }
+}
+
+/// Mutable parsing state for one `NWConnection`.
+///
+/// `handleConnection` and every `NWConnection.receive` callback run on
+/// `NWListenerCoordinator.queue`, which is serial, so the parser needs no locking.
+/// `@unchecked Sendable` documents that queue confinement for the `@Sendable`
+/// receive callback.
+private final class HTTPConnectionParseState: @unchecked Sendable {
+    var parser = LANCompanionHTTPParser()
+}
+
+private struct LANCompanionHTTPErrorBody: Encodable {
+    let ok = false
+    let error: String
 }
 
 private final class ListenerOnceContinuation<T: Sendable>: @unchecked Sendable {
