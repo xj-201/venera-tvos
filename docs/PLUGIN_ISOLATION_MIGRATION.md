@@ -147,7 +147,7 @@
    - `<key>.data` 有 `account` 但 `_authKind` 缺失（保守视为 Cookie/WebView 登录来源不明）。
 3. **不修改 `.data`**。`requiresReLogin` 作为状态文件覆盖层（overlay）：
    - `FileSourceDataPersistence.authState`/`isLoggedIn` 在 B4 中增加“状态文件覆盖”分支（属 B4 的 migration logic 范围），对 `requiresReLogin` 中的 key 返回 `.loggedOut`/`false`，但**保留**文件内 `account`、`_localStorage`、settings。
-   - 用户在该源成功完成任意登录流程（插件 `login`/`reLogin` 成功，或 LAN/WebView 导入成功）后，B4 从 `requiresReLogin` 移除该 key；随后 `authState` 恢复由 `.data` 决定。
+   - 用户在该源成功完成任意登录流程（插件 `login`/`reLogin` 成功，Cookie 校验 `validateCookies` 成功，或 LAN/WebView 导入成功）后，B4 从 `requiresReLogin` 移除该 key；随后 `authState` 恢复由 `.data` 决定。
    - 若产品要求“不改变 authState 代码路径”，替代实现是在 `.data` 写 `"_isolationAuthReset": true` 标记并在读取时忽略 account；两种都必须在 P-2 中确认，默认推荐 overlay（零数据改写、完全可回滚）。
 4. UI 必须显式提示：“插件隔离升级后，Cookie/网页登录状态需要重新登录”，并在源管理页对应源上显示“需重新登录”。**不得**静默把源显示为已登录却让请求匿名失败，也不得静默清空 `_localStorage`。
 5. 密码源（`account` 为 `[user, pass]`、`_authKind` 为 `password` 或缺失但可 `reLogin`）不受影响：既有 `reLogin` 会自动重登，登录成功后写回自己的新 jar。
@@ -203,7 +203,7 @@
 
 ### 4.1 状态机与状态文件
 
-> **单点定义**：迁移/降级状态文件固定命名为 `plugin_isolation_state.json`（本节是两份交付物的唯一定义来源；ADR §2.6 目录树与 §2.7 只引用本节）。不得使用 `plugin_runtime_migration.json` 等别名；B4 的 DoD、ISO-M2/M5/M6 均按此路径断言。
+> **单点定义**：迁移/降级状态文件固定命名为 `plugin_isolation_state.json`（本节是两份交付物的唯一定义来源；ADR 仅在 §2.6 目录树中引用本节）。不得使用 `plugin_runtime_migration.json` 等别名；B4 的 DoD、ISO-M2/M5/M6 均按此路径断言。
 
 `plugin_isolation_state.json`（v1 冻结草案）：
 
@@ -317,7 +317,7 @@ notStarted → backupCreated → preflightPassed → jarsWritten → verified �
 2. 不改写 `.data`、不读取旧 Cookie、不创建 jar。
 3. `FileSourceDataPersistence` 的 `isLoggedIn`/`authState` 增加 overlay（B4 scope 内）：
    - `requiresReLogin` 命中 → `.loggedOut`/`false`；
-   - 成功登录 → B4 提供 `markIsolationReLoginSatisfied(sourceKey:)`（M-ICR-2），由登录成功路径调用；挂点在 `ComicSourceParser.login(sourceKey:account:password:)`（`ComicSourceParser.swift:258`）/`reLogin(sourceKey:)`（`:340`）成功分支、`importWebviewSession`（`:298-338`）的 WebView/LAN 导入成功路径、以及 `withLoginExpiredRetry` 的自动 reLogin（`:1130`）。Parser 内变更属 B2/B4 可批准范围，ViewModel 无需改（见 M-ICR-2）。
+   - 成功登录 → B4 提供 `markIsolationReLoginSatisfied(sourceKey:)`（M-ICR-2），由登录成功路径调用；挂点在 `ComicSourceParser.login(sourceKey:account:password:)`（基线 `ComicSourceParser.swift:258`）/`reLogin(sourceKey:)`（基线 `:340`）成功分支、`importWebviewSession`（基线 `:298-338`）的 WebView/LAN 导入成功路径、`validateCookies(sourceKey:values:)`（基线 `:279`）的 Cookie 校验成功分支（成功时调用 `persistence.markSessionLoggedIn(.loggedInWithCookies)`，基线 `:287`；这是 Cookie 登录 / LAN Cookie 导入的唯一登录成功入口，漏挂则 Cookie 登录成功后 `requiresReLogin` 不会被清除，源会一直显示“需重新登录”）、以及 `withLoginExpiredRetry` 的自动 reLogin（基线 `:1130`）。Parser 内变更属 B2/B4 可批准范围，ViewModel 无需改（见 M-ICR-2）。
 4. UI（ICR-5 / WP-11B5）：
    - 源管理页对应源显示“需重新登录”徽标；
    - 首次启动显示一次性说明（可关闭）；
@@ -333,7 +333,7 @@ notStarted → backupCreated → preflightPassed → jarsWritten → verified �
 | ID | 接口 / 改动 | 调用方 | 影响文件 | 回滚 |
 |---|---|---|---|---|
 | M-ICR-1 | `FileSourceDataPersistence` 增加只读迁移覆盖层：`isLoggedIn`/`authState` 查询 `PluginIsolationState.requiresReLogin`（状态文件路径可注入，便于测试） | 现有 `ComicSourceManager.isLoggedIn/authState` | `FileSourceDataPersistence.swift`（B4 scope 内）、`PluginIsolationState.swift`（B4 新建，或并入 CookieStore 迁移逻辑文件） | 删除覆盖层；状态文件保留但不再读取 |
-| M-ICR-2 | 登录成功回调：成功后调用 `persistence.markIsolationReLoginSatisfied(sourceKey:)` | `ComicSourceParser.login(sourceKey:account:password:)`（`ComicSourceParser.swift:258`）与 `reLogin(sourceKey:)`（`:340`）成功分支、`importWebviewSession`（`:298-338`）的 WebView/LAN 导入成功路径、`withLoginExpiredRetry` 自动 reLogin（`:1130`）。基线 `ComicSourceManager` **没有** `login/reLogin` 方法；`BookshelfViewModel.loginWithPassword`（`:137`）/`reLoginSelectedSource`（`:197`）与 `SettingsViewModel.loginWithPassword`（`:441`）只调用 Parser，ViewModel 无需修改 | `ComicSourceParser.swift`（Parser 内变更属 B2/B4 可批准范围，需批准）；不改 ViewModel | 移除调用；用户可手动清除标记 |
+| M-ICR-2 | 登录成功回调：成功后调用 `persistence.markIsolationReLoginSatisfied(sourceKey:)` | `ComicSourceParser.login(sourceKey:account:password:)`（基线 `ComicSourceParser.swift:258`）与 `reLogin(sourceKey:)`（基线 `:340`）成功分支、`importWebviewSession`（基线 `:298-338`）的 WebView/LAN 导入成功路径、`validateCookies(sourceKey:values:)`（基线 `:279`）的 Cookie 校验成功分支（成功时调用 `markSessionLoggedIn(.loggedInWithCookies)`，基线 `:287`；这是 Cookie 登录 / LAN Cookie 导入的唯一登录成功入口；调用方 `BookshelfViewModel`（基线 `BookshelfViewModel.swift:181`）、`SettingsViewModel`（基线 `SettingsViewModel.swift:458`）、`LANCompanionServer`（基线 `LANCompanionServer.swift:261`）与 `SourceManagementView`（基线 `SourceManagementView.swift:518`）都只调用 Parser；漏挂则 Cookie 登录成功后 `requiresReLogin` 不会被清除，源会一直显示“需重新登录”）、`withLoginExpiredRetry` 自动 reLogin（基线 `:1130`）。基线 `ComicSourceManager` **没有** `login/reLogin` 方法；`BookshelfViewModel.loginWithPassword`（基线 `:137`）/`reLoginSelectedSource`（基线 `:197`）与 `SettingsViewModel.loginWithPassword`（基线 `:441`）只调用 Parser，ViewModel 无需修改 | `ComicSourceParser.swift`（Parser 内变更属 B2/B4 可批准范围，需批准）；不改 ViewModel | 移除调用；用户可手动清除标记 |
 | M-ICR-3 | 迁移完成后切换 CookieStore 默认读取路径（per-source jar）；`AppViewModel` 注入 `PluginCookieJarStore` | `AppViewModel`（`AppViewModel.swift:106-110`） | `AppViewModel.swift`（**不在 B3/B4 scope**，需批准） | 恢复注入全局 `CookieStore` |
 | M-ICR-4 | 迁移 UI：状态/失败重试/“忽略旧数据”/“清除旧登录数据”；“撤销授权”（只停共享、不删 Cookie）与“清空该源 Cookie”（显式删数据）是两个独立动作 | 用户 | `SourceManagementView.swift`、`SettingsViewModel.swift`（ICR-5 / WP-11B5） | 移除 UI |
 | M-ICR-5 | 迁移测试需要向 `CookieStore` 注入 `storageURL`（已支持）与向 persistence 注入目录（已支持）；无需新接口 | — | 仅测试 | — |
