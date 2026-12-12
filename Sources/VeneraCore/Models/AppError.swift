@@ -25,7 +25,18 @@ public enum AppError: Error, LocalizedError, Sendable, Equatable, Hashable {
     case imageLoadFailed(String)
     case lanCompanionError(String)
     case cancelled
+    /// Response body exceeded the configured `NetworkResponseBudget`.
+    /// `detail` distinguishes a declared `Content-Length` violation from an
+    /// actual accumulated-byte violation so callers can diagnose which check fired.
+    case responseTooLarge(url: String, limitBytes: Int, detail: String)
     case unknown(String)
+
+    /// Stable, machine-recognizable token embedded in `responseTooLarge`'s localized
+    /// description. The JS transport erases typed errors into `localizedDescription`
+    /// strings, so until `JSHTTPResponse` gains a typed field this token is the only
+    /// signal a plugin can use to tell a response-limit violation from an ordinary
+    /// network error or a user cancellation. Cancellation text never contains it.
+    public static let responseLimitMarker = "VENERA_RESPONSE_LIMIT_EXCEEDED"
 
     /// Returns `true` when the error represents an expired login session that can trigger
     /// automatic `reLogin()` in Venera's `retryZone` flow.
@@ -95,6 +106,8 @@ public enum AppError: Error, LocalizedError, Sendable, Equatable, Hashable {
             return "LAN companion server error: \(message)"
         case .cancelled:
             return "Operation was cancelled."
+        case .responseTooLarge(let url, let limitBytes, let detail):
+            return "\(AppError.responseLimitMarker): Response from '\(url)' exceeded the \(limitBytes)-byte limit: \(detail)"
         case .unknown(let message):
             return message
         }
