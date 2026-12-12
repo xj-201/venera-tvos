@@ -93,7 +93,20 @@ public final class NetworkClient: JSHTTPTransport, Sendable {
 
     // MARK: - JSHTTPTransport
 
+    /// Default JS transport entry point. Kept for protocol conformance and all existing
+    /// callers; text requests use the ordinary JS budget, byte requests use the image budget.
     public func sendRequest(_ request: JSHTTPRequest) async throws -> JSHTTPResponse {
+        try await sendRequest(request, budget: request.expectsBytes ? .image : .javascript)
+    }
+
+    /// Incremental entry point with an explicit response budget.
+    ///
+    /// The budget is enforced while body bytes arrive, so an over-limit response is
+    /// cancelled and rejected before a full oversized `Data` is allocated.
+    public func sendRequest(
+        _ request: JSHTTPRequest,
+        budget: NetworkResponseBudget
+    ) async throws -> JSHTTPResponse {
         do {
             let urlRequest = try buildURLRequest(
                 method: request.method,
@@ -105,7 +118,11 @@ public final class NetworkClient: JSHTTPTransport, Sendable {
 
             let sourceKey = request.extra["__veneraSourceKey"]?.stringValue
             let activeSession = proxyStore.session(forSourceKey: sourceKey) ?? directSession
-            let (data, urlResponse) = try await activeSession.data(for: urlRequest)
+            let (data, urlResponse) = try await fetchBudgetedData(
+                using: activeSession,
+                for: urlRequest,
+                budget: budget
+            )
             guard let httpResponse = urlResponse as? HTTPURLResponse else {
                 return JSHTTPResponse(
                     statusCode: nil,
@@ -151,6 +168,8 @@ public final class NetworkClient: JSHTTPTransport, Sendable {
     // MARK: - Direct Binary / Image Fetching
 
     /// Downloads raw response bytes using system networking and persisted `CookieStore` cookies.
+    /// Existing callers keep the default image budget; LAN callers can opt into the explicit
+    /// overload below with `.lanSource` / `.lanIndex`.
     public func fetchData(
         url rawURL: String,
         method: String = "GET",
@@ -158,6 +177,27 @@ public final class NetworkClient: JSHTTPTransport, Sendable {
         bodyData: Data? = nil,
         bodyString: String? = nil,
         sourceKey: String? = nil
+    ) async throws -> (data: Data, statusCode: Int, headers: [String: String]) {
+        try await fetchData(
+            url: rawURL,
+            method: method,
+            headers: headers,
+            bodyData: bodyData,
+            bodyString: bodyString,
+            sourceKey: sourceKey,
+            budget: .image
+        )
+    }
+
+    /// Incremental binary fetch with an explicit response budget.
+    public func fetchData(
+        url rawURL: String,
+        method: String = "GET",
+        headers: [String: String] = [:],
+        bodyData: Data? = nil,
+        bodyString: String? = nil,
+        sourceKey: String? = nil,
+        budget: NetworkResponseBudget
     ) async throws -> (data: Data, statusCode: Int, headers: [String: String]) {
         let body: JSHTTPBody
         if let bodyData {
@@ -177,7 +217,11 @@ public final class NetworkClient: JSHTTPTransport, Sendable {
         )
 
         let activeSession = proxyStore.session(forSourceKey: sourceKey) ?? directSession
-        let (data, urlResponse) = try await activeSession.data(for: urlRequest)
+        let (data, urlResponse) = try await fetchBudgetedData(
+            using: activeSession,
+            for: urlRequest,
+            budget: budget
+        )
         guard let httpResponse = urlResponse as? HTTPURLResponse else {
             throw AppError.invalidResponse("Non-HTTP response for \(rawURL)")
         }
@@ -192,6 +236,134 @@ public final class NetworkClient: JSHTTPTransport, Sendable {
             headers: Self.extractHeaders(from: httpResponse)
         )
     }
+
+    // MARK: - Response Budget Enforcement
+
+    private enum ParsedContentLength {
+        case absent
+        case valid(Int)
+        case invalid(String)
+    }
+
+    /// Parses a single Content-Length field. Multiple values (duplicate or conflicting),
+    /// non-numeric and negative values are all protocol errors and must not be trusted as
+    /// a size hint.
+    private static func parseContentLength(_ rawValue: String?) -> ParsedContentLength {
+        guard let rawValue else { return .absent }
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .absent }
+
+        let components = trimmed.split(separator: ",", omittingEmptySubsequences: false)
+        guard components.count == 1 else { return .invalid(rawValue) }
+
+        let token = components[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty,
+              token.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+              let value = Int(token) else {
+            return .invalid(rawValue)
+        }
+        return .valid(value)
+    }
+
+    private static func requestDescription(_ request: URLRequest) -> String {
+        request.url?.absoluteString ?? "<unknown URL>"
+    }
+
+    /// Validates the declared length before any body bytes are read.
+    private func precheckContentLength(
+        of response: URLResponse,
+        budget: NetworkResponseBudget,
+        urlRequest: URLRequest,
+        onViolation: () -> Void
+    ) throws {
+        guard let httpResponse = response as? HTTPURLResponse else { return }
+        let headers = Self.extractHeaders(from: httpResponse)
+        switch Self.parseContentLength(headers["content-length"]) {
+        case .absent:
+            return
+        case .invalid(let raw):
+            onViolation()
+            throw AppError.invalidResponse("Invalid or conflicting Content-Length header: \(raw)")
+        case .valid(let declared) where declared > budget.maxBytes:
+            onViolation()
+            throw AppError.responseTooLarge(
+                url: Self.requestDescription(urlRequest),
+                limitBytes: budget.maxBytes,
+                detail: "declared Content-Length \(declared) exceeds limit"
+            )
+        case .valid:
+            return
+        }
+    }
+
+#if canImport(FoundationNetworking)
+    /// FoundationNetworking (non-Apple) fallback — **not a bounded read**.
+    ///
+    /// This platform still downloads the ENTIRE response body into `Data` via
+    /// `session.data(for:)` and only THEN applies the budget. Both checks below still
+    /// hold: the declared `Content-Length` precheck and the final `data.count` check
+    /// reject an over-limit response with `AppError.responseTooLarge`. But there is no
+    /// incremental reader on this path, so the transfer is NOT cancelled mid-flight and
+    /// a runaway/infinite body is fully downloaded and fully allocated before the limit
+    /// is enforced. This is an honest, documented platform limitation — not a bounded
+    /// read — and is listed under NOT_RUN / limitations in the WP-08A report.
+    private func fetchBudgetedData(
+        using session: URLSession,
+        for urlRequest: URLRequest,
+        budget: NetworkResponseBudget
+    ) async throws -> (data: Data, response: URLResponse) {
+        try Task.checkCancellation()
+        let (data, response) = try await session.data(for: urlRequest)
+        try precheckContentLength(of: response, budget: budget, urlRequest: urlRequest, onViolation: {})
+        if data.count > budget.maxBytes {
+            throw AppError.responseTooLarge(
+                url: Self.requestDescription(urlRequest),
+                limitBytes: budget.maxBytes,
+                // Keep wording identical to the Apple branch so portable tests can
+                // assert on it regardless of which platform's reader ran.
+                detail: "received more than \(budget.maxBytes) bytes"
+            )
+        }
+        return (data: data, response: response)
+    }
+#else
+    /// Apple path: iterate the streaming byte sequence and enforce the budget as bytes
+    /// arrive. The underlying task is cancelled at the first violating byte, so a full
+    /// over-limit `Data` is never materialized. The response is still accumulated into a
+    /// single `Data` for existing callers — this is a bounded download, not a streaming
+    /// rewrite of the JS/image/LAN interfaces.
+    private func fetchBudgetedData(
+        using session: URLSession,
+        for urlRequest: URLRequest,
+        budget: NetworkResponseBudget
+    ) async throws -> (data: Data, response: URLResponse) {
+        try Task.checkCancellation()
+        let (bytes, response) = try await session.bytes(for: urlRequest)
+        try precheckContentLength(
+            of: response,
+            budget: budget,
+            urlRequest: urlRequest,
+            onViolation: { bytes.task.cancel() }
+        )
+
+        var data = Data()
+        data.reserveCapacity(Swift.min(budget.maxBytes, 1024 * 1024))
+        for try await byte in bytes {
+            // Check before append: exactly `maxBytes` bytes are accepted, and the
+            // (maxBytes + 1)-th byte triggers cancellation plus a typed error.
+            if data.count >= budget.maxBytes {
+                bytes.task.cancel()
+                throw AppError.responseTooLarge(
+                    url: Self.requestDescription(urlRequest),
+                    limitBytes: budget.maxBytes,
+                    detail: "received more than \(budget.maxBytes) bytes"
+                )
+            }
+            data.append(byte)
+        }
+        return (data: data, response: response)
+    }
+#endif
 
     // MARK: - Request & Response Helpers
 
