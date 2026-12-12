@@ -1195,6 +1195,40 @@ extension ComicSourceParser {
         }
         return nil
     }
+
+    /// Parses counts such as `12`, `1.2万`, `3k`. Lives in this internal extension
+    /// (rather than the private parsing helpers below) so boundary tests can assert
+    /// the overflow behaviour directly. Returns `nil` for anything that is not a
+    /// finite, in-range count.
+    static func parseScaledNumber(_ raw: String, unit: String? = nil) -> Int? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: "")
+            .lowercased()
+        var multiplier = 1.0
+        if let unit = unit?.lowercased() {
+            if unit == "万" || unit == "w" {
+                multiplier = 10_000.0
+            } else if unit == "k" {
+                multiplier = 1_000.0
+            }
+        } else if cleaned.hasSuffix("万") {
+            multiplier = 10_000.0
+            cleaned.removeLast()
+        } else if cleaned.hasSuffix("w") {
+            multiplier = 10_000.0
+            cleaned.removeLast()
+        } else if cleaned.hasSuffix("k") {
+            multiplier = 1_000.0
+            cleaned.removeLast()
+        }
+        guard let base = Double(cleaned), base.isFinite else { return nil }
+        // `base * multiplier` can overflow to infinity even when `base` is finite
+        // (e.g. a plugin reporting "1e300万"), and `Int(_:)` would trap there.
+        // An out-of-range like/comment count is meaningless, so report nil instead of
+        // clamping to Int.max and rendering 9.2e18 in the UI.
+        let scaled = (base * multiplier).rounded()
+        return Int(exactly: scaled)
+    }
 }
 
 private extension ComicSourceParser {
@@ -1845,39 +1879,6 @@ private extension ComicSourceParser {
             unit = nil
         }
         return (String(text[numRange]), unit)
-    }
-
-    /// Parses counts such as `12`, `1.2万`, `3k`. Internal (not private) so boundary
-    /// tests can assert the overflow behaviour directly. Returns `nil` for anything
-    /// that is not a finite, in-range count.
-    static func parseScaledNumber(_ raw: String, unit: String? = nil) -> Int? {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: "")
-            .lowercased()
-        var multiplier = 1.0
-        if let unit = unit?.lowercased() {
-            if unit == "万" || unit == "w" {
-                multiplier = 10_000.0
-            } else if unit == "k" {
-                multiplier = 1_000.0
-            }
-        } else if cleaned.hasSuffix("万") {
-            multiplier = 10_000.0
-            cleaned.removeLast()
-        } else if cleaned.hasSuffix("w") {
-            multiplier = 10_000.0
-            cleaned.removeLast()
-        } else if cleaned.hasSuffix("k") {
-            multiplier = 1_000.0
-            cleaned.removeLast()
-        }
-        guard let base = Double(cleaned), base.isFinite else { return nil }
-        // `base * multiplier` can overflow to infinity even when `base` is finite
-        // (e.g. a plugin reporting "1e300万"), and `Int(_:)` would trap there.
-        // An out-of-range like/comment count is meaningless, so report nil instead of
-        // clamping to Int.max and rendering 9.2e18 in the UI.
-        let scaled = (base * multiplier).rounded()
-        return Int(exactly: scaled)
     }
 
     static func parseComicPageResult(from value: JSValue, sourceKey: String, currentPage: Int?) -> ComicPageResult {

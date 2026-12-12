@@ -26,7 +26,9 @@ final class StoragePerformanceWP06Tests: XCTestCase {
         }
 
         func load(_ path: String) async -> String? {
-            invocations.append((path, Thread.isMainThread))
+            // `Thread.isMainThread` (the class property) is unavailable from async
+            // contexts under Swift 6; the instance property carries the same meaning.
+            invocations.append((path, Thread.current.isMainThread))
             let waitersForPath = pathWaiters.removeValue(forKey: path) ?? []
             for waiter in waitersForPath { waiter.resume() }
             let waitersForCount = countWaiters
@@ -283,7 +285,9 @@ final class StoragePerformanceWP06Tests: XCTestCase {
 
         let saveCount = await backend.saveCount
         XCTAssertEqual(saveCount, 1)
-        let known = try XCTUnwrap(try await store.find(comicId: "known", sourceKey: "src"))
+        // `XCTUnwrap` takes an autoclosure that cannot host an `await`, so resolve first.
+        let found = try await store.find(comicId: "known", sourceKey: "src")
+        let known = try XCTUnwrap(found)
         XCTAssertEqual(known.title, "after")
         XCTAssertEqual(known.subtitle, "s")
     }

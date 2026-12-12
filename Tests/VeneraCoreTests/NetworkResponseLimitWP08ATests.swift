@@ -30,8 +30,12 @@ private final class BudgetTestURLProtocol: URLProtocol {
     }
 
     private static let lock = NSLock()
-    private static var stubs: [String: Stub] = [:]
-    private static var started: [String] = []
+    // Every read/write below happens inside `lock`; `nonisolated(unsafe)` is the
+    // sanctioned way to tell the Swift 6 concurrency checker that synchronization is
+    // external to the language. URLProtocol callbacks arrive on arbitrary queues, so
+    // the lock (not an actor) is the right primitive here.
+    nonisolated(unsafe) private static var stubs: [String: Stub] = [:]
+    nonisolated(unsafe) private static var started: [String] = []
 
     static func reset() {
         lock.lock()
@@ -128,11 +132,13 @@ private final class BudgetTestURLProtocol: URLProtocol {
 /// must stop early.
 private final class ChunkedBudgetTestURLProtocol: URLProtocol {
     private static let lock = NSLock()
-    private static var body = Data()
-    private static var chunkSize = 8
-    private static var deliveredChunks = 0
-    private static var totalChunks = 0
-    private static var stopCount = 0
+    // See `BudgetTestURLProtocol`: all access is lock-guarded, delivery runs on a
+    // background queue, so `nonisolated(unsafe)` documents the external synchronization.
+    nonisolated(unsafe) private static var body = Data()
+    nonisolated(unsafe) private static var chunkSize = 8
+    nonisolated(unsafe) private static var deliveredChunks = 0
+    nonisolated(unsafe) private static var totalChunks = 0
+    nonisolated(unsafe) private static var stopCount = 0
 
     static func configure(body: Data, chunkSize: Int) {
         lock.lock()

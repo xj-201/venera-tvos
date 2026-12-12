@@ -44,7 +44,7 @@ final class CategoryRandomSelectionTests: XCTestCase {
     func testSameInputProducesIdenticalResultAcrossRepeatedCalls() {
         let items = makeItems(count: 12)
 
-        let results = (0..<32).map { select(items) }
+        let results = (0..<32).map { _ in select(items) }
 
         XCTAssertEqual(Set(results.map { $0.map(\.id) }).count, 1,
                        "同一组输入必须始终返回同一批、同一顺序的项")
