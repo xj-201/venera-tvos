@@ -806,14 +806,22 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
     private let zoomContainerView = UIView()
     private let scrollView = UIScrollView()
-    private let stackView = UIStackView()
-    private var stackWidthConstraint: NSLayoutConstraint?
 
     private var currentChapterId: String = ""
     private var pageCount: Int = 0
     private var widthRatio: Double = 1.0
-    private var slots: [WebtoonSlotView] = []
-    private var slotHeightConstraints: [NSLayoutConstraint] = []
+
+    // WP-09B：固定容量复用池。真实 WebtoonSlotView 数量恒为 capacity，与章节页数无关。
+    // `slotViews` 是池；`slotViewByIndex` 只记录当前 materialization 窗口内的绑定。
+    private var slotViews: [WebtoonSlotView] = []
+    private var slotViewByIndex: [Int: WebtoonSlotView] = [:]
+    private var materializedWindow: ReaderWindowPolicy.Window = .empty
+
+    // 每页高度与顶部 Y 用轻量 CGFloat 数值数组保存（不是 UIView，也不是约束）。
+    // 它们撑起 contentSize、供 O(log n) 定位可见页，O(pageCount) 仅是数值内存。
+    private var slotHeights: [CGFloat] = []   // index -> 高度
+    private var slotMinYs: [CGFloat] = []     // index -> 顶部 Y（前缀和）
+
     private var knownAspectRatios: [Int: Double] = [:]
     private var measuredAspectRatioIndices: Set<Int> = []
     private var activeImageTasks: [Int: Task<Void, Never>] = [:]
@@ -824,7 +832,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
     // WP-09A: layout change versions. `widthVersion` follows the resolved
     // column width (widthRatio + bounds.width); `ratioVersion` follows the
-    // per-page aspect ratios. `applied*` record what slotHeightConstraints
+    // per-page aspect ratios. `applied*` record what slotHeights
     // already reflect, so a no-op configure/layout does no whole-chapter work.
     private var appliedColumnWidth: CGFloat = 0
     private var widthVersion: Int = 0
@@ -885,16 +893,6 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         scrollView.delegate = self
         zoomContainerView.addSubview(scrollView)
 
-        stackView.translatesAutoresizingMaskIntoConstraints = false
-        stackView.axis = .vertical
-        stackView.alignment = .fill
-        stackView.distribution = .fill
-        stackView.spacing = 0
-        scrollView.addSubview(stackView)
-
-        let widthConstraint = stackView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, multiplier: 1.0)
-        stackWidthConstraint = widthConstraint
-
         NSLayoutConstraint.activate([
             zoomContainerView.topAnchor.constraint(equalTo: topAnchor),
             zoomContainerView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -904,13 +902,21 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             scrollView.topAnchor.constraint(equalTo: zoomContainerView.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: zoomContainerView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: zoomContainerView.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: zoomContainerView.bottomAnchor),
-
-            stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            stackView.centerXAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerXAnchor),
-            widthConstraint
+            scrollView.bottomAnchor.constraint(equalTo: zoomContainerView.bottomAnchor)
         ])
+
+        // WP-09B：固定容量池只建一次，生命周期与容器一致。容量取 materialization
+        // 窗口的最大宽度（保留窗口 + 两侧余量），因此任意滚动位置都够绑定，且从不
+        // 随章节页数增长。槽位用 frame 定位在 scrollView 的 content 坐标系。
+        let capacity = ReaderWindowPolicy.retainBeforeCenter
+            + ReaderWindowPolicy.retainAfterCenter + 1
+            + 2 * ReaderWindowPolicy.materializationMargin
+        for _ in 0..<capacity {
+            let slot = WebtoonSlotView(pageNumber: 0)
+            slot.isHidden = true
+            scrollView.addSubview(slot)
+            slotViews.append(slot)
+        }
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
@@ -964,8 +970,10 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         // Version-gated: a plain bounds change with the same resolved width no
-        // longer walks every slot height constraint on the chapter.
+        // longer walks every slot height on the chapter.
         recalculateSlotHeightsIfNeeded()
+        // 幂等且廉价：bounds 变化时刷新 contentSize 与窗口内槽位的居中/高度。
+        layoutMaterializedSlots()
         attemptPendingJumpIfReady()
     }
 
@@ -1019,7 +1027,6 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             pendingJumpRequest = jumpRequest
         }
 
-        let widthRatioChanged = abs(self.widthRatio - widthRatio) > 0.001
         let chapterChanged = self.currentChapterId != chapterId || self.pageCount != pageCount
 
         self.widthRatio = WebtoonWidthPreset.clampedRatio(widthRatio)
@@ -1037,16 +1044,8 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             ratioVersion += 1
         }
 
-        if widthRatioChanged, let existingConstraint = stackWidthConstraint {
-            existingConstraint.isActive = false
-            let updated = stackView.widthAnchor.constraint(
-                equalTo: scrollView.frameLayoutGuide.widthAnchor,
-                multiplier: CGFloat(self.widthRatio)
-            )
-            updated.isActive = true
-            stackWidthConstraint = updated
-            layoutIfNeeded()
-        }
+        // 列宽变化由 recalculateSlotHeightsIfNeeded() 内的 syncColumnWidthVersion()
+        // 探测并触发全量重算；槽宽/槽高与 contentSize 由 layoutMaterializedSlots 统一写入。
 
         if chapterChanged {
             rebuildSlots(chapterId: chapterId, pageCount: pageCount, initialRatios: pageAspectRatios)
@@ -1057,7 +1056,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                 // Ratio-only arrival: refresh just the affected slots.
                 let indices = ReaderWindowPolicy.indicesNeedingHeightUpdate(
                     changedRatioIndices: changedRatioIndices,
-                    count: slots.count
+                    count: pageCount
                 )
                 updateSlotHeights(for: indices)
                 appliedRatioVersion = ratioVersion
@@ -1071,18 +1070,19 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     private func attemptPendingJumpIfReady() {
         guard let pending = pendingJumpRequest else { return }
         guard window != nil, bounds.width > 0, bounds.height > 0 else { return }
-        guard slots.indices.contains(pending.pageIndex) else {
+        guard pending.pageIndex >= 0, pending.pageIndex < pageCount,
+              slotMinYs.indices.contains(pending.pageIndex) else {
             pendingJumpRequest = nil
             lastJumpToken = pending.token
             return
         }
 
         recalculateSlotHeightsIfNeeded()
-        zoomContainerView.layoutIfNeeded()
-        scrollView.layoutIfNeeded()
+        layoutMaterializedSlots()
 
         guard scrollView.contentSize.height > 0 else { return }
-        if pending.pageIndex > 0 && slots[pending.pageIndex].frame.minY <= 0 && scrollView.contentSize.height > scrollView.bounds.height {
+        // slotMinYs 在重建时即可用（无需等待 Auto Layout 把 frame 落位）。
+        if pending.pageIndex > 0 && slotMinYs[pending.pageIndex] <= 0 && scrollView.contentSize.height > scrollView.bounds.height {
             return
         }
 
@@ -1102,42 +1102,117 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         self.pageCount = pageCount
         lastReportedPage = pendingJumpRequest?.pageIndex ?? 0
 
-        for slot in slots {
-            stackView.removeArrangedSubview(slot)
-            slot.removeFromSuperview()
-        }
-        slots.removeAll()
-        slotHeightConstraints.removeAll()
+        // 解绑所有复用视图回到池中；视图对象不销毁，数量恒定为池容量。
+        recycleAllMaterializedSlots()
 
-        // Every slot is recreated with the current width/ratios, so the current
-        // versions are already reflected in the new constraints.
+        // 新槽位按当前宽度/比例构建，版本即已反映，无需再触发全量重算。
         syncColumnWidthVersion()
         appliedWidthVersion = widthVersion
         appliedRatioVersion = ratioVersion
-        // Force the next syncSlotStates to reconcile images for this chapter
-        // (or the pending jump target) rather than reusing the previous window.
         lastAppliedWindow = .empty
+        materializedWindow = .empty
 
-        let targetWidth = currentColumnWidth
-        for index in 0..<pageCount {
-            // 视图层换算：策略层只处理 0-based slot index，漫画逻辑页码为 index + 1。
-            let slot = WebtoonSlotView(pageNumber: index + 1)
-            let height = CGFloat(ReaderWindowPolicy.slotHeight(
-                columnWidth: Double(targetWidth),
-                aspectRatio: knownAspectRatios[index]
+        // 轻量数值数组：默认高度按 0.72 比例，再覆盖已知比例的页。
+        // O(pageCount) 只是 CGFloat 数值内存，不创建 UIView / 约束。
+        let targetWidth = Double(currentColumnWidth)
+        let defaultHeight = CGFloat(ReaderWindowPolicy.slotHeight(
+            columnWidth: targetWidth, aspectRatio: nil
+        ))
+        slotHeights = Array(repeating: defaultHeight, count: pageCount)
+        for (idx, ratio) in initialRatios where idx >= 0 && idx < pageCount {
+            slotHeights[idx] = CGFloat(ReaderWindowPolicy.slotHeight(
+                columnWidth: targetWidth, aspectRatio: ratio
             ))
-            let heightConstraint = slot.heightAnchor.constraint(equalToConstant: height)
-            heightConstraint.isActive = true
-
-            stackView.addArrangedSubview(slot)
-            slots.append(slot)
-            slotHeightConstraints.append(heightConstraint)
         }
+        rebuildSlotMinYs()
 
         scrollView.setContentOffset(.zero, animated: false)
         if pendingJumpRequest == nil {
+            syncMaterializedWindow()
             updateVisibleWindowImages()
         }
+        layoutMaterializedSlots()
+    }
+
+    // MARK: - WP-09B slot 池 / 轻量高度布局
+
+    /// 由 slotHeights 顺序累加得到每页顶部 Y（前缀和）。高度变化时顺延更新。
+    private func rebuildSlotMinYs() {
+        slotMinYs = Array(repeating: 0, count: slotHeights.count)
+        var running: CGFloat = 0
+        for i in slotHeights.indices {
+            slotMinYs[i] = running
+            running += slotHeights[i]
+        }
+    }
+
+    private var totalContentHeight: CGFloat {
+        guard let lastY = slotMinYs.last, let lastHeight = slotHeights.last else { return 0 }
+        return lastY + lastHeight
+    }
+
+    /// 把 materialization 窗口内的槽位绑定为真实视图并用 frame 定位；
+    /// contentSize 由数值前缀和撑起，窗口外没有任何 UIView / 约束。
+    private func layoutMaterializedSlots() {
+        let columnWidth = currentColumnWidth
+        scrollView.contentSize = CGSize(width: columnWidth, height: totalContentHeight)
+        guard !slotViewByIndex.isEmpty else { return }
+        let originX = max(0, (bounds.width - columnWidth) / 2)
+        for (idx, slot) in slotViewByIndex {
+            guard slotHeights.indices.contains(idx), slotMinYs.indices.contains(idx) else { continue }
+            slot.frame = CGRect(
+                x: originX,
+                y: slotMinYs[idx],
+                width: columnWidth,
+                height: slotHeights[idx]
+            )
+        }
+    }
+
+    /// 回收单个索引：清图、取消图片任务、解除绑定并隐藏放回池中。
+    /// 同时清除已应用状态，保证滑回时 `.failed` 等状态会被重新应用而非停留在 loading。
+    private func recycleSlot(at index: Int) {
+        guard let slot = slotViewByIndex.removeValue(forKey: index) else { return }
+        loadedImageIndices.remove(index)
+        activeImageTasks[index]?.cancel()
+        activeImageTasks[index] = nil
+        appliedSlotStates.removeValue(forKey: index)
+        slot.clearImageForReuse()
+        slot.isHidden = true
+    }
+
+    private func recycleAllMaterializedSlots() {
+        for idx in Array(slotViewByIndex.keys) {
+            recycleSlot(at: idx)
+        }
+        materializedWindow = .empty
+    }
+
+    /// 让真实视图窗口跟随可见中心：回收滑出的、为进入的绑定空闲视图。
+    private func syncMaterializedWindow() {
+        let target = ReaderWindowPolicy.materializationRange(
+            centerIndex: effectiveVisiblePageIndex,
+            count: pageCount
+        )
+        guard target.isValid else {
+            recycleAllMaterializedSlots()
+            layoutMaterializedSlots()
+            return
+        }
+        guard target != materializedWindow else { return }
+
+        for idx in Array(slotViewByIndex.keys) where !target.contains(idx) {
+            recycleSlot(at: idx)
+        }
+        for idx in target.lower...target.upper where slotViewByIndex[idx] == nil {
+            guard let slot = slotViews.first(where: { $0.isHidden }) else { continue }
+            slot.bind(pageNumber: idx + 1)  // 0-based slot -> 1-based 页码
+            slot.isHidden = false
+            slotViewByIndex[idx] = slot
+        }
+        materializedWindow = target
+        // 新绑定的槽位立即落到正确 Y，避免两次 layoutSubviews 之间闪现在原点。
+        layoutMaterializedSlots()
     }
 
     private var currentColumnWidth: CGFloat {
@@ -1175,51 +1250,56 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
     /// Refreshes only the given 0-based slot indices (ratio-only arrivals).
     private func updateSlotHeights(for indices: [Int]) {
-        guard !slots.isEmpty else { return }
-        let targetWidth = currentColumnWidth
+        guard !slotHeights.isEmpty else { return }
+        let targetWidth = Double(currentColumnWidth)
         for index in indices {
-            guard slotHeightConstraints.indices.contains(index) else { continue }
+            guard slotHeights.indices.contains(index) else { continue }
             let proposed = CGFloat(ReaderWindowPolicy.slotHeight(
-                columnWidth: Double(targetWidth),
+                columnWidth: targetWidth,
                 aspectRatio: knownAspectRatios[index]
             ))
             if ReaderWindowPolicy.heightNeedsUpdate(
-                current: Double(slotHeightConstraints[index].constant),
+                current: Double(slotHeights[index]),
                 proposed: Double(proposed)
             ) {
-                slotHeightConstraints[index].constant = proposed
+                slotHeights[index] = proposed
             }
         }
+        rebuildSlotMinYs()
+        layoutMaterializedSlots()
     }
 
     private func recalculateAllSlotHeights() {
-        guard !slots.isEmpty else { return }
-        let targetWidth = currentColumnWidth
-        for index in slots.indices {
+        guard !slotHeights.isEmpty else { return }
+        let targetWidth = Double(currentColumnWidth)
+        for index in slotHeights.indices {
             let proposed = CGFloat(ReaderWindowPolicy.slotHeight(
-                columnWidth: Double(targetWidth),
+                columnWidth: targetWidth,
                 aspectRatio: knownAspectRatios[index]
             ))
             if ReaderWindowPolicy.heightNeedsUpdate(
-                current: Double(slotHeightConstraints[index].constant),
+                current: Double(slotHeights[index]),
                 proposed: Double(proposed)
             ) {
-                slotHeightConstraints[index].constant = proposed
+                slotHeights[index] = proposed
             }
         }
+        rebuildSlotMinYs()
+        layoutMaterializedSlots()
     }
 
     private func syncSlotStates(pageStates: [Int: ReaderPageLoadState]) {
-        guard !slots.isEmpty else { return }
-        // Resolve the active range once. Slots far outside the retained window
-        // are never walked; their state is reconciled when they scroll in.
+        guard pageCount > 0 else { return }
+        // 先确保窗口内索引都已绑定真实视图，再按状态签名同步（避免空闲槽位取不到）。
+        syncMaterializedWindow()
         let active = ReaderWindowPolicy.imageRetentionRange(
             centerIndex: effectiveVisiblePageIndex,
-            count: slots.count
+            count: pageCount
         )
         guard active.isValid else { return }
 
         for index in active.lower...active.upper {
+            guard let slot = slotViewByIndex[index] else { continue }
             let state = pageStates[index] ?? .idle
             let signature = SlotStateSignature(state)
             guard appliedSlotStates[index] != signature else { continue }
@@ -1227,20 +1307,19 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
             switch state {
             case .loading, .idle:
-                if slots[index].imageView.image == nil {
-                    slots[index].showLoading()
+                if slot.imageView.image == nil {
+                    slot.showLoading()
                 }
             case .failed(let message):
-                slots[index].showError(message)
+                // 显式保持失败文案与重试入口；回收时已清除 applied 状态，滑回会重新应用。
+                slot.showError(message)
             case .loaded:
-                if slots[index].imageView.image == nil, activeImageTasks[index] == nil {
+                if slot.imageView.image == nil, activeImageTasks[index] == nil {
                     loadImageIfVisibleOrNearby(index: index)
                 }
             }
         }
 
-        // The baseline refreshed the whole visible window on every call.
-        // Reconcile only when the window actually moved.
         if active != lastAppliedWindow {
             updateVisibleWindowImages()
         }
@@ -1250,24 +1329,26 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     /// ReaderViewModel 侧同样使用 0-based index；页码 +1 只在视图显示时换算。
     private var effectiveVisiblePageIndex: Int {
         if let pending = pendingJumpRequest {
-            return ReaderWindowPolicy.visibleIndex(rawIndex: pending.pageIndex, count: slots.count)
+            return ReaderWindowPolicy.visibleIndex(rawIndex: pending.pageIndex, count: pageCount)
         }
         return computeCurrentVisiblePageIndex()
     }
 
     private func updateVisibleWindowImages() {
-        guard !slots.isEmpty else { return }
+        guard pageCount > 0 else { return }
+        // 图片窗口由可见中心推进；先让真实视图窗口跟上，再回收/加载图片。
+        syncMaterializedWindow()
         let keep = ReaderWindowPolicy.imageRetentionRange(
             centerIndex: effectiveVisiblePageIndex,
-            count: slots.count
+            count: pageCount
         )
         guard keep.isValid else { return }
         lastAppliedWindow = keep
 
-        // Snapshot before mutation; out-of-range indices are dropped defensively.
+        // 回收仍绑定但已滑出保留窗口的图片（余量区视图本身保留，仅清位图）。
         for idx in Array(loadedImageIndices) where !keep.contains(idx) {
-            if slots.indices.contains(idx) {
-                slots[idx].clearImageForReuse()
+            if let slot = slotViewByIndex[idx] {
+                slot.clearImageForReuse()
             }
             loadedImageIndices.remove(idx)
             activeImageTasks[idx]?.cancel()
@@ -1275,22 +1356,22 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         }
 
         for idx in keep.lower...keep.upper {
-            if slots[idx].imageView.image == nil && activeImageTasks[idx] == nil {
+            if let slot = slotViewByIndex[idx],
+               slot.imageView.image == nil,
+               activeImageTasks[idx] == nil {
                 loadImageIfVisibleOrNearby(index: idx)
             }
         }
     }
 
     private func loadImageIfVisibleOrNearby(index: Int) {
-        guard index >= 0, index < slots.count else { return }
+        guard index >= 0, index < pageCount else { return }
         guard let provider = imageProvider else { return }
         guard ReaderWindowPolicy.shouldPrefetch(
             index: index,
             centerIndex: effectiveVisiblePageIndex,
-            count: slots.count
-        ) else {
-            return
-        }
+            count: pageCount
+        ) else { return }
 
         let targetChapter = currentChapterId
         activeImageTasks[index]?.cancel()
@@ -1298,16 +1379,20 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             guard let self else { return }
             let result = await provider(index)
             self.activeImageTasks[index] = nil
-            guard !Task.isCancelled, self.currentChapterId == targetChapter, index < self.slots.count else {
-                return
-            }
+            // 滑出窗口后槽位被回收、绑定解除：此时即使图片任务侥幸未取消也不得串页。
+            guard !Task.isCancelled,
+                  self.currentChapterId == targetChapter,
+                  index < self.pageCount,
+                  let slot = self.slotViewByIndex[index] else { return }
             guard let result else { return }
 
-            self.slots[index].setLoadedImage(result.image)
+            // 防止旧图串页：复用槽先清空旧位图，再装新图。
+            slot.clearImageForReuse()
+            slot.setLoadedImage(result.image)
             self.loadedImageIndices.insert(index)
 
             let ratio = result.aspectRatio
-            // 比例逐页到达：判定通过后只更新该槽位，不做整章重算。
+            // 比例逐页到达：判定通过后只更新该页数值，不做整章重算。
             let needsApply = ReaderWindowPolicy.shouldApplyMeasuredRatio(
                 ratio: ratio,
                 previousRatio: self.knownAspectRatios[index],
@@ -1315,20 +1400,22 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             )
             if needsApply {
                 self.measuredAspectRatioIndices.insert(index)
-                let oldHeight = self.slotHeightConstraints[index].constant
+                let oldHeight = self.slotHeights[index]
                 let newHeight = CGFloat(ReaderWindowPolicy.slotHeight(
                     columnWidth: Double(self.currentColumnWidth),
                     aspectRatio: ratio
                 ))
                 self.knownAspectRatios[index] = ratio
-                self.slotHeightConstraints[index].constant = newHeight
+                self.slotHeights[index] = newHeight
+                self.rebuildSlotMinYs()
+                self.layoutMaterializedSlots()
                 self.ratioVersion += 1
                 self.appliedRatioVersion = self.ratioVersion
                 self.onPageAspectRatio?(index, ratio)
 
                 // Preserve reading position if a slot above the viewport changes height.
-                let slotFrame = self.slots[index].frame
-                if slotFrame.maxY < self.scrollView.contentOffset.y + 40 {
+                let slotMaxY = self.slotMinYs[index] + newHeight
+                if slotMaxY < self.scrollView.contentOffset.y + 40 {
                     let delta = newHeight - oldHeight
                     let adjustedY = max(0, self.scrollView.contentOffset.y + delta)
                     self.scrollView.contentOffset.y = adjustedY
@@ -1338,12 +1425,12 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     }
 
     private func scrollToPage(index: Int, animated: Bool) {
-        guard index >= 0, index < slots.count else { return }
-        zoomContainerView.layoutIfNeeded()
-        scrollView.layoutIfNeeded()
-        let targetY = min(max(0, slots[index].frame.minY), maxOffsetY)
+        guard index >= 0, index < pageCount, slotMinYs.indices.contains(index) else { return }
+        layoutMaterializedSlots()
+        let targetY = min(max(0, slotMinYs[index]), maxOffsetY)
         scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: animated)
         lastReportedPage = index
+        syncMaterializedWindow()
         updateVisibleWindowImages()
     }
 
@@ -1367,14 +1454,21 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     }
 
     private func computeCurrentVisiblePageIndex() -> Int {
-        guard !slots.isEmpty else { return 0 }
+        guard !slotMinYs.isEmpty else { return 0 }
         let probeY = scrollView.contentOffset.y + scrollView.bounds.height * 0.3
-        for (index, slot) in slots.enumerated() {
-            if slot.frame.maxY >= probeY {
-                return index
+        // slotMaxY[i] == slotMinYs[i+1]；找第一个 i 使 slotMaxY[i] >= probeY。
+        // 前缀和单调，二分把滚动热路径从 O(页数) 降到 O(log 页数)。
+        var low = 1
+        var high = slotMinYs.count
+        while low < high {
+            let mid = (low + high) / 2
+            if slotMinYs[mid] >= probeY {
+                high = mid
+            } else {
+                low = mid + 1
             }
         }
-        return max(0, slots.count - 1)
+        return max(0, min(slotMinYs.count - 1, low - 1))
     }
 
     // MARK: - Zoom & Pan Transform Helpers
@@ -1696,7 +1790,7 @@ private final class WebtoonSlotView: UIView {
     let imageView = UIImageView()
     private let indicator = UIActivityIndicatorView(style: .medium)
     private let statusLabel = UILabel()
-    private let pageNumber: Int
+    private var pageNumber: Int
 
     init(pageNumber: Int) {
         self.pageNumber = pageNumber
@@ -1741,6 +1835,15 @@ private final class WebtoonSlotView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// 复用绑定：切换页号并重置为干净占位态（清图、停转、显示页码）。
+    func bind(pageNumber: Int) {
+        self.pageNumber = pageNumber
+        imageView.image = nil
+        indicator.stopAnimating()
+        statusLabel.text = "第 \(pageNumber) 页"
+        statusLabel.isHidden = false
+    }
+
     func showLoading() {
         statusLabel.text = "第 \(pageNumber) 页"
         statusLabel.isHidden = false
@@ -1763,6 +1866,7 @@ private final class WebtoonSlotView: UIView {
         imageView.image = nil
         statusLabel.text = "第 \(pageNumber) 页"
         statusLabel.isHidden = false
+        indicator.stopAnimating()
     }
 }
 #endif

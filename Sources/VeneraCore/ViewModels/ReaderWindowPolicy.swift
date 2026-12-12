@@ -168,4 +168,49 @@ public enum ReaderWindowPolicy {
     public static func heightNeedsUpdate(current: Double, proposed: Double) -> Bool {
         abs(current - proposed) > heightEpsilon
     }
+
+    // MARK: - Materialization window (WP-09B)
+
+    /// Extra pages materialized beyond the image-retention window on each side
+    /// so a fast scroll never reveals an index without a bound real view.
+    /// The base window itself is reused from `imageRetentionRange`; this is the
+    /// only additional constant and represents explicit scroll headroom, not a
+    /// second independent window definition.
+    public static let materializationMargin = 1
+
+    /// The contiguous 0-based slot range that must own a real image view.
+    /// Equal to the image-retention window widened by `extraMargin`, clamped to
+    /// `[0, count-1]`. Its width is bounded by a constant, so the number of real
+    /// views never grows with chapter length. Overflow-safe for extreme input.
+    public static func materializationRange(
+        centerIndex: Int,
+        count: Int,
+        extraMargin: Int = materializationMargin
+    ) -> Window {
+        let keep = imageRetentionRange(centerIndex: centerIndex, count: count)
+        guard keep.isValid else { return .empty }
+        let margin = max(0, extraMargin)
+
+        // `keep` is already clamped inside [0, count-1]; widening is the only
+        // place an extreme `extraMargin` could overflow, so guard it explicitly.
+        let (lowerRaw, lowerOverflow) = keep.lower.subtractingReportingOverflow(margin)
+        let lower = lowerOverflow ? 0 : max(0, lowerRaw)
+        let (upperRaw, upperOverflow) = keep.upper.addingReportingOverflow(margin)
+        let upper = upperOverflow ? count - 1 : min(count - 1, upperRaw)
+        return Window(lower: lower, upper: upper)
+    }
+
+    /// The `materializationRange` expressed as a set of 0-based slot indices.
+    /// Pure and `Sendable`; the UIKit layer reconciles its fixed view pool
+    /// against this set, while tests assert a constant bound independent of
+    /// chapter length and consistency with the retention/prefetch windows.
+    public static func materializationIndices(
+        centerIndex: Int,
+        count: Int,
+        extraMargin: Int = materializationMargin
+    ) -> Set<Int> {
+        let range = materializationRange(centerIndex: centerIndex, count: count, extraMargin: extraMargin)
+        guard range.isValid else { return [] }
+        return Set(range.lower...range.upper)
+    }
 }
