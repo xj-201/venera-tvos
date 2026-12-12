@@ -235,6 +235,12 @@ public final class ReaderViewModel {
         initialPageIndex: Int = 0,
         jumpToLastPage: Bool = false
     ) async {
+        // Fresh lifecycle entry (initial `start()` load or a chapter switch): allow a
+        // future `cleanupOnDisappear` to flush this segment's progress again. Never
+        // clear mid-teardown, otherwise two cleanup tasks could re-open the race window.
+        if !isCleanupInFlight {
+            cleanupTask = nil
+        }
         cancelAllPageTasks()
         resetPreviewState()
         activeLoadGeneration &+= 1
@@ -727,6 +733,34 @@ public final class ReaderViewModel {
 
     // MARK: - History Persistence
 
+    /// Identity of the progress most recently written to history. Used to avoid a second
+    /// full-history write when `onDisappear` fires more than once without new progress.
+    private struct PersistedProgressSignature: Equatable {
+        let chapterNumber: Int
+        let chapterId: String?
+        let chapterTitle: String?
+        let pageNumber: Int
+        let groupIndex: Int?
+        let maxPage: Int?
+    }
+
+    private var lastPersistedProgress: PersistedProgressSignature?
+
+    /// Signature of the write currently awaiting `recordProgress`. Registered before the
+    /// first await (optimistic single-flight) so a concurrent caller skips instead of
+    /// double-writing the same progress (TOCTOU guard).
+    private var inFlightProgressSignature: PersistedProgressSignature?
+
+    /// Single-flight teardown handle. The first caller creates the task; every later
+    /// caller awaits this SAME task's `value` instead of returning early, so `dismiss()`
+    /// can never race ahead of an in-flight flush. Intentionally NOT cleared when the
+    /// task finishes — that keeps repeated `cleanupOnDisappear` idempotent. It is reset
+    /// only at a fresh lifecycle entry (see `loadChapter(at:)`).
+    private var cleanupTask: Task<Void, Never>?
+    /// Mirrors whether `cleanupTask` is still running so a chapter switch during teardown
+    /// cannot clear the shared handle and re-open the race window.
+    private var isCleanupInFlight = false
+
     /// Immediately persists reading progress and cancels background prefetch tasks when closing the reader.
     public func flushProgress() async {
         historySaveTask?.cancel()
@@ -734,10 +768,25 @@ public final class ReaderViewModel {
         await persistProgressNow()
     }
 
+    /// Single-flight, idempotent teardown. The first `onDisappear`/`onClose` caller owns
+    /// the flush; a second caller waits for that exact task rather than returning while
+    /// the first flush is still in flight. Repeated cleanup after completion is a no-op.
     public func cleanupOnDisappear() async {
-        await flushProgress()
-        cancelAllPageTasks()
-        resetPreviewState()
+        if let cleanupTask {
+            // Later caller: wait for the SAME result (no early return → no dismiss race).
+            await cleanupTask.value
+            return
+        }
+        isCleanupInFlight = true
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.flushProgress()
+            self.cancelAllPageTasks()
+            self.resetPreviewState()
+            self.isCleanupInFlight = false
+        }
+        cleanupTask = task
+        await task.value
     }
 
     private func scheduleProgressSave() {
@@ -750,27 +799,61 @@ public final class ReaderViewModel {
     }
 
     private func persistProgressNow() async {
-        guard !comicId.isEmpty, sourceKey != "local", let context = currentChapterContext else {
+        guard !comicId.isEmpty, sourceKey != "local", currentChapterContext != nil else {
             return
         }
-        let pageNumber = pages.isEmpty ? 1 : (currentPageIndex + 1)
         let title = comicTitle.isEmpty ? (details?.title ?? comicId) : comicTitle
         let cover = comicCover.isEmpty ? (details?.cover ?? "") : comicCover
         let subtitle = details?.subtitle ?? details?.findAuthor()
 
-        _ = try? await historyStore.recordProgress(
-            comicId: comicId,
-            sourceKey: sourceKey,
-            title: title,
-            subtitle: subtitle,
-            cover: cover,
-            chapterIndex: context.chapterNumber,
-            chapterId: context.chapterId,
-            chapterTitle: context.chapterTitle,
-            pageIndex: pageNumber,
-            groupIndex: context.groupNumber,
-            maxPage: pages.isEmpty ? nil : pages.count
-        )
+        // Settle loop: only one writer is in flight at a time. After each successful
+        // write we recompute the signature from LIVE state, so progress that advanced
+        // while the write was awaiting is written next instead of being lost to an
+        // older snapshot. A second concurrent caller sees the in-flight marker and skips.
+        while true {
+            guard let context = currentChapterContext else { return }
+            let pageNumber = pages.isEmpty ? 1 : (currentPageIndex + 1)
+            let maxPage = pages.isEmpty ? nil : pages.count
+            let signature = PersistedProgressSignature(
+                chapterNumber: context.chapterNumber,
+                chapterId: context.chapterId,
+                chapterTitle: context.chapterTitle,
+                pageNumber: pageNumber,
+                groupIndex: context.groupNumber,
+                maxPage: maxPage
+            )
+            // HistoryStore.recordProgress always rewrites the whole store. Skip when the
+            // visible reading position has not advanced since the last successful write.
+            guard lastPersistedProgress != signature else { return }
+            guard inFlightProgressSignature == nil else { return }
+
+            // Optimistic single-flight registration BEFORE the first await: a concurrent
+            // cleanup / debounce caller now skips instead of passing the same comparison.
+            inFlightProgressSignature = signature
+            let saved = try? await historyStore.recordProgress(
+                comicId: comicId,
+                sourceKey: sourceKey,
+                title: title,
+                subtitle: subtitle,
+                cover: cover,
+                chapterIndex: context.chapterNumber,
+                chapterId: context.chapterId,
+                chapterTitle: context.chapterTitle,
+                pageIndex: pageNumber,
+                groupIndex: context.groupNumber,
+                maxPage: maxPage
+            )
+            if saved != nil {
+                lastPersistedProgress = signature
+                inFlightProgressSignature = nil
+                // Loop once more: if a newer page/chapter signature appeared during the
+                // write, persist that newest value rather than leaving stale progress.
+                continue
+            }
+            // Failure: roll back the in-flight marker so a later flush can retry.
+            inFlightProgressSignature = nil
+            return
+        }
     }
 
     // MARK: - Private Page & Preview Loading
