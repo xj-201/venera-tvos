@@ -196,7 +196,14 @@ public final class JSEngine: Sendable {
     /// Executes `ImageLoadingConfig.modifyImage` inside an isolated JSContext with `init.js` + `Image` APIs.
     public func modifyImage(data: Data, script: String) async throws -> Data {
         let initScript = try resolvedInitScript()
-        return try await ImageManipulationBridge.modifyImage(data: data, script: script, initScript: initScript)
+        // Pass the runtime environment so the isolated modifyImage context reports the
+        // real appVersion instead of the bridge's default (WP-08B integration wiring).
+        return try await ImageManipulationBridge.modifyImage(
+            data: data,
+            script: script,
+            initScript: initScript,
+            environment: dependencies.environment
+        )
     }
 
     /// Runs `operation` with a cooperative deadline. On timeout the underlying Task is
