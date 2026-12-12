@@ -81,11 +81,20 @@ public struct StoredCookie: Identifiable, Hashable, Codable, Sendable {
     public let maxAge: Int?
     public let isSecure: Bool
     public let isHTTPOnly: Bool
+    /// RFC 6265 host-only cookie. When `true` the cookie is sent only to the exact host;
+    /// when `false` the (possibly dot-prefixed) `domain` is domain-matched against subdomains.
+    public let hostOnly: Bool
 
     public var isSession: Bool {
         expires == nil && maxAge == nil
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case name, value, domain, path, expires, maxAge, isSecure, isHTTPOnly, hostOnly
+    }
+
+    /// Default `hostOnly` is `false` so existing callers (JS bridge, LAN import, header parsing)
+    /// keep their previous domain-cookie behavior without an interface break.
     public init(
         name: String,
         value: String,
@@ -94,7 +103,8 @@ public struct StoredCookie: Identifiable, Hashable, Codable, Sendable {
         expires: Date? = nil,
         maxAge: Int? = nil,
         isSecure: Bool = false,
-        isHTTPOnly: Bool = false
+        isHTTPOnly: Bool = false,
+        hostOnly: Bool = false
     ) {
         self.name = name
         self.value = value
@@ -104,6 +114,26 @@ public struct StoredCookie: Identifiable, Hashable, Codable, Sendable {
         self.maxAge = maxAge
         self.isSecure = isSecure
         self.isHTTPOnly = isHTTPOnly
+        self.hostOnly = hostOnly
+    }
+
+    /// Backward-compatible decode for `cookies.json` files written before `hostOnly` existed.
+    ///
+    /// Migration rule: a missing `hostOnly` decodes as `false`. Before this field existed every
+    /// stored cookie was domain-matched (including cookies whose domain had no leading dot), so
+    /// `false` preserves the exact previous matching behavior and keeps old cookies usable.
+    /// New files encode `hostOnly` via the synthesized `encode(to:)`.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        value = try container.decode(String.self, forKey: .value)
+        domain = try container.decode(String.self, forKey: .domain)
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? "/"
+        expires = try container.decodeIfPresent(Date.self, forKey: .expires)
+        maxAge = try container.decodeIfPresent(Int.self, forKey: .maxAge)
+        isSecure = try container.decodeIfPresent(Bool.self, forKey: .isSecure) ?? false
+        isHTTPOnly = try container.decodeIfPresent(Bool.self, forKey: .isHTTPOnly) ?? false
+        hostOnly = try container.decodeIfPresent(Bool.self, forKey: .hostOnly) ?? false
     }
 }
 
