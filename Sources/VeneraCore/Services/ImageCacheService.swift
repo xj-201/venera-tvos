@@ -45,6 +45,17 @@ public enum ImageCachePreferences {
     }
 }
 
+/// A single in-flight download shared by every waiter of one cache key.
+///
+/// Ownership: the registration lives in `ImageCacheService.inFlightDataTasks` until the
+/// download task itself terminates. No waiter's return or cancellation removes it early.
+/// `token` is a fresh UUID per download, letting the task remove only its own registration
+/// and never a later replacement registered for the same key (and it is `Sendable`).
+private struct InFlightDownload {
+    let task: Task<Data, any Error>
+    let token: UUID
+}
+
 /// Online-only image caching and 4K tvOS downsampling service.
 ///
 /// Combines a memory `NSCache` (bounded by byte cost), a bounded disk cache inside the system
@@ -55,13 +66,21 @@ public actor ImageCacheService {
     public let cacheDirectory: URL
     private let networkClient: NetworkClient
     private let sourceManager: ComicSourceManager?
+    /// Optional test seam. When set, it replaces the network-backed page/thumbnail loader but
+    /// keeps the exact same dedup, validation and cache-write lifecycle. Defaults to `nil`, so
+    /// production behaviour (and every existing caller) still goes through `NetworkClient`.
+    private let customDownloadLoader: (@Sendable (String) async throws -> Data)?
 
     private let dataCache = LockedDataMemoryCache()
     #if canImport(CoreGraphics)
     private let decodedImageCache = LockedCGImageMemoryCache()
     #endif
 
-    private var inFlightDataTasks: [String: Task<Data, any Error>] = [:]
+    private var inFlightDataTasks: [String: InFlightDownload] = [:]
+    /// Diagnostic-only tally of successful token-checked removals per key (internal, @testable).
+    /// A correct lifecycle removes exactly once per shared download; a "any waiter return removes"
+    /// regression would either bypass this counter (count stays 0) or double-count (count > 1).
+    private var registrationRemovals: [String: Int] = [:]
     private var maxDiskSizeBytes: Int64
     private var autoCleanupEnabled: Bool
     private var maxDiskAgeDays: Int
@@ -79,10 +98,12 @@ public actor ImageCacheService {
         maxMemoryDecodedMB: Int = 128,
         maxDiskSizeMB: Int = ImageCachePreferences.defaultMaxCacheSizeMB,
         autoCleanupEnabled: Bool = ImageCachePreferences.defaultAutoClearEnabled,
-        maxDiskAgeDays: Int = ImageCachePreferences.defaultMaxAgeDays
+        maxDiskAgeDays: Int = ImageCachePreferences.defaultMaxAgeDays,
+        downloadLoader: (@Sendable (String) async throws -> Data)? = nil
     ) {
         self.networkClient = networkClient
         self.sourceManager = sourceManager
+        self.customDownloadLoader = downloadLoader
         if let cacheDirectory {
             self.cacheDirectory = cacheDirectory
         } else {
@@ -442,9 +463,18 @@ public actor ImageCacheService {
     }
 
     /// Purges both memory `NSCache` entries and the online disk cache directory.
+    ///
+    /// Interaction with the owner semantics: `clearCache()` is the ONLY public path that cancels the
+    /// service-owned shared download itself (waiter cancellation never does). It cancels every
+    /// in-flight task and then drops all registrations with `removeAll()` under actor isolation, so
+    /// no owner entry/token can survive the clear. Each cancelled task later unwinds through
+    /// `makeDownloadTask`'s `catch`, whose `removeInFlightRegistration` is a no-op because the entry
+    /// is already gone; and if a fresh download for the same key were registered in between, the
+    /// token check would stop the stale task from removing that newer entry. Net: no residue, and
+    /// every waiter of a cleared download observes a cancellation error rather than stale bytes.
     public func clearCache() throws {
-        for task in inFlightDataTasks.values {
-            task.cancel()
+        for download in inFlightDataTasks.values {
+            download.task.cancel()
         }
         inFlightDataTasks.removeAll()
         recentActivePageFileNames.removeAll()
@@ -483,6 +513,14 @@ public actor ImageCacheService {
 
     // MARK: - Private Download & Deduplication
 
+    /// Returns cached bytes, or joins/creates one shared download for `cacheKey`.
+    ///
+    /// Waiter-cancellation policy: cancelling any waiter's task never cancels the shared
+    /// download. The download belongs to this service, not to the caller that happened to
+    /// create it, so an abandoned prefetch cannot tear down a download other readers need.
+    /// `Task.value` does not observe the awaiting task's cancellation flag, so a cancelled
+    /// waiter still receives the same shared result (or the same error); no waiter can make
+    /// a second download start for the same key.
     private func fetchCachedOrDownload(
         cacheKey: String,
         loader: @escaping @Sendable () async throws -> Data
@@ -491,25 +529,79 @@ public actor ImageCacheService {
             return cached
         }
 
-        if let existingTask = inFlightDataTasks[cacheKey] {
-            return try await existingTask.value
+        let download: InFlightDownload
+        if let existing = inFlightDataTasks[cacheKey] {
+            download = existing
+        } else {
+            let token = UUID()
+            let task = makeDownloadTask(cacheKey: cacheKey, token: token, loader: loader)
+            download = InFlightDownload(task: task, token: token)
+            inFlightDataTasks[cacheKey] = download
         }
 
-        let task = Task<Data, any Error> {
-            try await loader()
-        }
-        inFlightDataTasks[cacheKey] = task
+        // There is deliberately no `defer { removeValue }` here: this frame is a waiter,
+        // not the owner. The download task removes its own registration on termination.
+        return try await download.task.value
+    }
 
-        defer {
-            inFlightDataTasks.removeValue(forKey: cacheKey)
+    /// Creates the one structured-owner download task for a cache key.
+    ///
+    /// `Task {}` inherits this actor's isolation and priority but NOT the creator's
+    /// cancellation (unlike `async let`/task groups), which is what makes the "waiter cancel
+    /// does not affect the shared download" policy hold. Validation and the single cache
+    /// write happen here, inside the task, so every waiter observes identical semantics.
+    private func makeDownloadTask(
+        cacheKey: String,
+        token: UUID,
+        loader: @escaping @Sendable () async throws -> Data
+    ) -> Task<Data, any Error> {
+        let injectedLoader = customDownloadLoader
+        return Task { [weak self] in
+            guard let self else {
+                throw AppError.cancelled
+            }
+            do {
+                let data: Data
+                if let injectedLoader {
+                    data = try await injectedLoader(cacheKey)
+                } else {
+                    data = try await loader()
+                }
+                guard !data.isEmpty else {
+                    throw AppError.imageLoadFailed("Downloaded image payload was empty")
+                }
+                // Single cache-write point: validated bytes are stored exactly once, by the
+                // shared task, before its registration is removed. Failures (including user
+                // cancellation) never reach this line, so bad data is never persisted.
+                await self.storeData(data, forKey: cacheKey)
+                await self.removeInFlightRegistration(forKey: cacheKey, token: token)
+                return data
+            } catch {
+                // Registration is removed here too, so a failed/cancelled download never
+                // leaves a stale entry that would mask a later retry.
+                await self.removeInFlightRegistration(forKey: cacheKey, token: token)
+                throw error
+            }
         }
+    }
 
-        let data = try await task.value
-        guard !data.isEmpty else {
-            throw AppError.imageLoadFailed("Downloaded image payload was empty")
-        }
-        storeData(data, forKey: cacheKey)
-        return data
+    /// Removes a registration only if it still belongs to the terminating task's token.
+    private func removeInFlightRegistration(forKey cacheKey: String, token: UUID) {
+        guard let current = inFlightDataTasks[cacheKey], current.token == token else { return }
+        inFlightDataTasks.removeValue(forKey: cacheKey)
+        registrationRemovals[cacheKey, default: 0] += 1
+    }
+
+    /// Lifecycle diagnostic used by `ImageCacheLifecycleWP08CTests` (internal, @testable only).
+    /// Reports whether a shared download is registered for `cacheKey` right now.
+    internal func isDownloadInFlight(forKey cacheKey: String) -> Bool {
+        inFlightDataTasks[cacheKey] != nil
+    }
+
+    /// Lifecycle diagnostic used by `ImageCacheLifecycleWP08CTests` (internal, @testable only).
+    /// How many token-checked removals have completed for `cacheKey`; must be exactly 1 per download.
+    internal func registrationRemovalCount(forKey cacheKey: String) -> Int {
+        registrationRemovals[cacheKey] ?? 0
     }
 
     private func downloadPageImageData(
