@@ -13,6 +13,7 @@ concurrency:
 
 jobs:
   test-core:
+    timeout-minutes: 20
     name: Swift Test (VeneraCore)
     runs-on: macos-15
 
@@ -43,6 +44,7 @@ jobs:
         run: swift test
 
   build-tvos-ipa:
+    timeout-minutes: 30
     name: Build Unsigned tvOS IPA
     runs-on: macos-15
     needs: test-core

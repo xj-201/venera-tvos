@@ -43,26 +43,6 @@ public enum AppDialogPrompt: Identifiable, Sendable {
     }
 }
 
-/// Owns the set of active JS loading IDs. A value type used only under `@MainActor`;
-/// the public count is derived from it so duplicate/missing cancels cannot drift.
-internal struct LoadingIDTracker: Sendable {
-    private var ids: Set<Int> = []
-
-    var count: Int { ids.count }
-
-    /// - Returns: `true` when the id was newly inserted (a duplicate start is a no-op).
-    @discardableResult
-    mutating func start(_ id: Int) -> Bool {
-        ids.insert(id).inserted
-    }
-
-    /// - Returns: `true` when the id was present (an unknown/repeated stop is a no-op).
-    @discardableResult
-    mutating func stop(_ id: Int) -> Bool {
-        ids.remove(id) != nil
-    }
-}
-
 /// Root `@Observable` `@MainActor` coordinator owning core tvOS services,
 /// child tab ViewModels, startup plugin loading, global alerts/toasts,
 /// and cross-screen ViewModel factories.
@@ -102,9 +82,7 @@ public final class AppViewModel {
     public var toastMessage: String?
     public var activeDialog: AppDialogPrompt?
     public var isLANCompanionPresented: Bool = false
-    /// Derived from `activeLoadingIDs`; never mutated directly by JS callbacks.
-    public private(set) var activeJSLoadingCount: Int = 0
-    @ObservationIgnored private var activeLoadingIDs = LoadingIDTracker()
+    public var activeJSLoadingCount: Int = 0
 
     private let userDefaultsSuiteName: String?
     private let jsUIDelegateBridge: AppJSUIDelegateBridge
@@ -277,16 +255,10 @@ public final class AppViewModel {
                     self?.showToast("请使用手机浏览器打开: \(urlString)")
                 }
             },
-            onLoadingStarted: { [weak self] loadingID in
+            onLoadingDelta: { [weak self] delta in
                 Task { @MainActor [weak self] in
-                    guard let self, self.activeLoadingIDs.start(loadingID) else { return }
-                    self.activeJSLoadingCount = self.activeLoadingIDs.count
-                }
-            },
-            onLoadingStopped: { [weak self] loadingID in
-                Task { @MainActor [weak self] in
-                    guard let self, self.activeLoadingIDs.stop(loadingID) else { return }
-                    self.activeJSLoadingCount = self.activeLoadingIDs.count
+                    guard let self else { return }
+                    self.activeJSLoadingCount = max(0, self.activeJSLoadingCount + delta)
                 }
             },
             onPresentPrompt: { [weak self] prompt in
@@ -632,28 +604,23 @@ public final class AppViewModel {
 private final class AppJSUIDelegateBridge: JSUIDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var nextLoadingID: Int = 1
-    private var activeLoadingIDs: Set<Int> = []
-    private var cancelHandlers: [Int: @Sendable () -> Void] = [:]
     private var onShowMessage: (@Sendable (String) -> Void)?
     private var onLaunchURL: (@Sendable (String) -> Void)?
-    private var onLoadingStarted: (@Sendable (Int) -> Void)?
-    private var onLoadingStopped: (@Sendable (Int) -> Void)?
+    private var onLoadingDelta: (@Sendable (Int) -> Void)?
     private var onPresentPrompt: (@Sendable (AppDialogPrompt) -> Void)?
     private var onDismissPrompt: (@Sendable (UUID) -> Void)?
 
     func configure(
         onShowMessage: @escaping @Sendable (String) -> Void,
         onLaunchURL: @escaping @Sendable (String) -> Void,
-        onLoadingStarted: @escaping @Sendable (Int) -> Void,
-        onLoadingStopped: @escaping @Sendable (Int) -> Void,
+        onLoadingDelta: @escaping @Sendable (Int) -> Void,
         onPresentPrompt: @escaping @Sendable (AppDialogPrompt) -> Void,
         onDismissPrompt: @escaping @Sendable (UUID) -> Void
     ) {
         lock.lock()
         self.onShowMessage = onShowMessage
         self.onLaunchURL = onLaunchURL
-        self.onLoadingStarted = onLoadingStarted
-        self.onLoadingStopped = onLoadingStopped
+        self.onLoadingDelta = onLoadingDelta
         self.onPresentPrompt = onPresentPrompt
         self.onDismissPrompt = onDismissPrompt
         lock.unlock()
@@ -677,36 +644,17 @@ private final class AppJSUIDelegateBridge: JSUIDelegate, @unchecked Sendable {
         lock.lock()
         let id = nextLoadingID
         nextLoadingID += 1
-        activeLoadingIDs.insert(id)
-        let started = onLoadingStarted
-        if let onCancel {
-            cancelHandlers[id] = { [weak self] in
-                guard let self else { return }
-                self.finishLoading(id: id)
-                onCancel()
-            }
-        }
+        let deltaHandler = onLoadingDelta
         lock.unlock()
-        started?(id)
+        deltaHandler?(1)
         return id
     }
 
     func cancelLoading(id: Int) {
         lock.lock()
-        let handler = cancelHandlers.removeValue(forKey: id)
+        let deltaHandler = onLoadingDelta
         lock.unlock()
-        finishLoading(id: id)
-        handler?()
-    }
-
-    /// Marks `id` stopped only if it was active, so repeated cancels cannot
-    /// under-count other live loadings.
-    private func finishLoading(id: Int) {
-        lock.lock()
-        let wasActive = activeLoadingIDs.remove(id) != nil
-        let stopped = onLoadingStopped
-        lock.unlock()
-        if wasActive { stopped?(id) }
+        deltaHandler?(-1)
     }
 
     private func currentPromptHandlers() -> ((@Sendable (AppDialogPrompt) -> Void)?, (@Sendable (UUID) -> Void)?) {
