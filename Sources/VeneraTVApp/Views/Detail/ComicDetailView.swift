@@ -31,6 +31,13 @@ struct ComicDetailView: View {
     private typealias ComicDetailFocusID = TVRowFocusItem<ComicDetailFocusRow>
     @FocusState private var focusedItem: ComicDetailFocusID?
 
+    // WP-05: the default read-button focus is applied at most once, and only while the
+    // user has not directed focus anywhere. These flags are deliberately @State so the
+    // deferred focus write can be re-checked before it lands.
+    @State private var didScheduleInitialFocus = false
+    @State private var userDidChangeFocus = false
+    private static let primaryReadFocusID = ComicDetailFocusID(row: .actions, index: 0, id: "read")
+
     init(
         appViewModel: AppViewModel,
         comicId: String,
@@ -70,19 +77,15 @@ struct ComicDetailView: View {
             }
             if let details = viewModel.details {
                 appViewModel.metadataEnricher.recordLoadedDetails(details)
-                if focusedItem == nil {
-                    focusPrimaryReadButton()
-                }
             }
+            scheduleInitialFocusIfNeeded()
         }
         .onAppear {
-            if focusedItem == nil {
-                focusPrimaryReadButton()
-            }
+            scheduleInitialFocusIfNeeded()
         }
         .onChange(of: viewModel.details != nil) { _, hasDetails in
-            if hasDetails && focusedItem == nil {
-                focusPrimaryReadButton()
+            if hasDetails {
+                scheduleInitialFocusIfNeeded()
             }
         }
         .sheet(isPresented: $isCommentsPresented) {
@@ -170,6 +173,11 @@ struct ComicDetailView: View {
                 .padding(.vertical, TVLayout.verticalPadding)
             }
             .onChange(of: focusedItem) { _, newValue in
+                // Any focus target other than our one-shot default is a user direction
+                // press (or Focus Engine restoration); honour it and never re-apply default.
+                if let newValue, newValue != Self.primaryReadFocusID {
+                    userDidChangeFocus = true
+                }
                 if let newValue, newValue.row == .actions {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         scrollProxy.scrollTo("detail-top", anchor: .top)
@@ -360,9 +368,16 @@ struct ComicDetailView: View {
         return "开始阅读"
     }
 
-    private func focusPrimaryReadButton() {
-        DispatchQueue.main.async {
-            focusedItem = ComicDetailFocusID(row: .actions, index: 0, id: "read")
+    /// Schedules the default read-button focus once. The deferred write re-checks both
+    /// flags before landing so it cannot override a direction press that arrived between
+    /// scheduling and execution.
+    private func scheduleInitialFocusIfNeeded() {
+        guard !didScheduleInitialFocus, focusedItem == nil, !userDidChangeFocus else { return }
+        didScheduleInitialFocus = true
+        Task { @MainActor in
+            await Task.yield()
+            guard focusedItem == nil, !userDidChangeFocus else { return }
+            focusedItem = Self.primaryReadFocusID
         }
     }
 
