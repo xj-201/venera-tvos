@@ -85,9 +85,7 @@ private final class GatedSearchTransport: JSHTTPTransport, @unchecked Sendable {
     private var enteredCount = 0
 
     func sendRequest(_ request: JSHTTPRequest) async throws -> JSHTTPResponse {
-        lock.lock()
-        enteredCount += 1
-        lock.unlock()
+        lock.withLock { enteredCount += 1 }
         try await gate.wait()
         return JSHTTPResponse(statusCode: 200, headers: [:], bodyText: "{}")
     }

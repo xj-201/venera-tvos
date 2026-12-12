@@ -103,9 +103,7 @@ private final class IgnoreCancellationTransport: JSHTTPTransport, @unchecked Sen
                 continuation.resume()
             }
         }
-        lock.lock()
-        returnCount += 1
-        lock.unlock()
+        lock.withLock { returnCount += 1 }
         return response
     }
 
@@ -318,7 +316,7 @@ final class JSBridgePromiseLifecycleTests: XCTestCase {
         gate.open()
         await waitUntil("HTTP promise settled") { fixture.settleCountSnapshot() >= 1 }
 
-        XCTAssertEqual(fixture.settledSnapshot()?.intValue, 200)
+        XCTAssertEqual(fixture.settledSnapshot().map { Int($0.toInt32()) }, 200)
         let after = fixture.bridge.diagnosticSnapshot()
         XCTAssertEqual(after.pendingPromises, 0)
         XCTAssertEqual(gate.observedForwardCount(), 0)
@@ -363,8 +361,8 @@ final class JSBridgePromiseLifecycleTests: XCTestCase {
 
         // Cancellation is now genuinely observable in JS: a rejected Promise whose
         // error carries cancel semantics, settled exactly once.
-        XCTAssertEqual(fixture.settledSnapshot()?.stringValue, "rejected")
-        let errorText = fixture.settledErrorSnapshot()?.stringValue ?? ""
+        XCTAssertEqual(ArrayBufferBridge.stringValue(fixture.settledSnapshot()), "rejected")
+        let errorText = ArrayBufferBridge.stringValue(fixture.settledErrorSnapshot()) ?? ""
         XCTAssertTrue(errorText.localizedCaseInsensitiveContains("cancel"),
                       "expected cancel semantics in rejection error, got: \(errorText)")
         XCTAssertEqual(fixture.settleCountSnapshot(), 1)
@@ -392,8 +390,8 @@ final class JSBridgePromiseLifecycleTests: XCTestCase {
 
         await fixture.reset()
 
-        XCTAssertEqual(fixture.settledSnapshot()?.stringValue, "rejected")
-        let errorText = fixture.settledErrorSnapshot()?.stringValue ?? ""
+        XCTAssertEqual(ArrayBufferBridge.stringValue(fixture.settledSnapshot()), "rejected")
+        let errorText = ArrayBufferBridge.stringValue(fixture.settledErrorSnapshot()) ?? ""
         XCTAssertTrue(errorText.localizedCaseInsensitiveContains("cancel"),
                       "expected cancel semantics in rejection error, got: \(errorText)")
         XCTAssertEqual(fixture.settleCountSnapshot(), 1)
@@ -421,7 +419,7 @@ final class JSBridgePromiseLifecycleTests: XCTestCase {
         XCTAssertEqual(fixture.bridge.diagnosticSnapshot().pendingPromises, 1)
 
         await fixture.reset()
-        XCTAssertEqual(fixture.settledSnapshot()?.stringValue, "rejected")
+        XCTAssertEqual(ArrayBufferBridge.stringValue(fixture.settledSnapshot()), "rejected")
         XCTAssertEqual(fixture.settleCountSnapshot(), 1)
         XCTAssertEqual(fixture.bridge.diagnosticSnapshot().pendingPromises, 0)
 
@@ -436,7 +434,7 @@ final class JSBridgePromiseLifecycleTests: XCTestCase {
 
         // JS side was NOT written by the late response.
         XCTAssertEqual(fixture.settleCountSnapshot(), 1)
-        XCTAssertEqual(fixture.settledSnapshot()?.stringValue, "rejected")
+        XCTAssertEqual(ArrayBufferBridge.stringValue(fixture.settledSnapshot()), "rejected")
         XCTAssertTrue(fixture.resolvedStatusSnapshot()?.isNull ?? true,
                       "late response must not resolve the Promise with a status")
 
