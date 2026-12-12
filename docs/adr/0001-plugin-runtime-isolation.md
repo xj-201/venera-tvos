@@ -433,7 +433,7 @@ public enum PluginIsolationMarker {
 
 - **方案 M（迁移）**：按每个源的声明域（descriptor `url` 主机 + `linkHandler.domains`）把旧 `cookies.json` 中可唯一归属的 Cookie 复制进该源 jar；域冲突或多源共享域时不自动归属，转人工/放弃。旧文件**永不删除**，只读保留。
 - **方案 R（让用户重登）**：不复制 Cookie；旧 `cookies.json` 保留只读；对 `_authKind ∈ {cookies, webview}` 的源把登录态显式降级为 `.loggedOut` 并在 UI 显示“隔离升级，请重新登录”，保留 `_localStorage`、设置与账号记录；密码源依靠既有 `reLogin` 自动恢复。
-- **R 方案清除“需重新登录”标记的挂点（P2-3 修正）**：登录成功回调属于 `ComicSourceParser`：`login(sourceKey:account:password:)`（基线 `ComicSourceParser.swift:258`）与 `reLogin(sourceKey:)`（基线 `:340`）成功后、`importWebviewSession`（基线 `:298-338`）的 WebView/LAN 导入成功路径、**`validateCookies(sourceKey:values:)`（基线 `:279`）的 Cookie 校验成功分支（成功时调用 `persistence.markSessionLoggedIn(.loggedInWithCookies)`，基线 `:287`；这是 Cookie 登录 / LAN Cookie 导入的唯一登录成功入口，漏挂则 Cookie 登录成功后 `requiresReLogin` 不会被清除，源会一直显示“需重新登录”）**、以及 `withLoginExpiredRetry` 的自动 reLogin（基线 `:1130`）。`validateCookies` 的调用方 `BookshelfViewModel.validateCookies`（基线 `BookshelfViewModel.swift:181`）、`SettingsViewModel.validateCookies`（基线 `SettingsViewModel.swift:458`）、`LANCompanionServer`（基线 `LANCompanionServer.swift:261`）与 `SourceManagementView`（基线 `SourceManagementView.swift:518`）都只调用 Parser；密码登录/重登挂点的调用方 `BookshelfViewModel.loginWithPassword`（基线 `:137`）/`reLoginSelectedSource`（基线 `:197`）与 `SettingsViewModel.loginWithPassword`（基线 `:441`）也都只调用 Parser。Parser 内变更属 WP-11B2/WP-11B4 可批准范围，全部 ViewModel 与 UI 无需修改。详见迁移文档 M-ICR-2。
+- **R 方案清除“需重新登录”标记的挂点（P2-3 修正）**：登录成功回调属于 `ComicSourceParser`：`login(sourceKey:account:password:)`（基线 `ComicSourceParser.swift:258`）与 `reLogin(sourceKey:)`（基线 `:340`）成功后、`importWebviewSession`（基线 `:298-338`）的 WebView/LAN 导入成功路径、**`validateCookies(sourceKey:values:)`（基线 `:279`）的 Cookie 校验成功分支（成功时调用 `persistence.markSessionLoggedIn(.loggedInWithCookies)`，基线 `:287`；这是 Cookie 登录 / LAN Cookie 导入的唯一登录成功入口，漏挂则 Cookie 登录成功后 `requiresReLogin` 不会被清除，源会一直显示“需重新登录”）**、以及 `withLoginExpiredRetry` 的自动 reLogin（基线 `:1130`）。`validateCookies` 的调用方中，直接调用 Parser 的是 `BookshelfViewModel.validateAndLoginWithCookies()`（基线 `BookshelfViewModel.swift:163`，调用 Parser 的位置 `:181`）、`SettingsViewModel.validateCookies`（基线 `SettingsViewModel.swift:455`，转发 `sourceManager.parser.validateCookies` 在 `:458`）与 `LANCompanionServer`（基线 `LANCompanionServer.swift:261`）；`SourceManagementView`（基线 `SourceManagementView.swift:518`）调用的是 `SettingsViewModel.validateCookies`，经其间接调用 Parser；密码登录/重登挂点的调用方 `BookshelfViewModel.loginWithPassword`（基线 `:137`）/`reLoginSelectedSource`（基线 `:197`）与 `SettingsViewModel.loginWithPassword`（基线 `:441`）也都只调用 Parser。Parser 内变更属 WP-11B2/WP-11B4 可批准范围，全部 ViewModel 与 UI 无需修改。详见迁移文档 M-ICR-2。
 
 **推荐：先实施方案 R**（理由、代价表、以及在什么条件下改选 M/混合方案，见迁移文档第 4 节）。**本 ADR 不替产品负责人拍板**；在 D-002 选定前，按 `DECISIONS.md`，WP-11B3/WP-11B4 不得开始。
 
@@ -527,7 +527,7 @@ WP-07A 已冻结（`agent-reports/WP-07A.md` “冻结给 WP-07B 的约定”；
 |---|---|---|---|---|---|---|
 | S1 | WP-11B1 | `PluginRuntime.swift`（含 registry、identity、limits、metrics、errors、`PluginRuntimePolicy`）、`JSEngine.shutdown()`、registry 测试、`WP-11B1-INTERFACE.md` | ADR 获批 + D-002 至少给出“B3 所需布局”结论（见下） | 同源并发共享 1 runtime；lease 阻止销毁；失效代际拒绝新操作；容量淘汰符合策略；未改 Manager/Bridge/Cookie | 不单独发布（纯新增、未被调用，可与集成分支合并） | revert 单个 merge commit；无数据变更 |
 | S2 | WP-11B2 | Manager/Parser 路由；recipe 生命周期；`retainOnly` 清理；契约测试适配；`networkSourceHookJS` 按 P2-6 冻结方案保留（含 `__veneraSourceKey` 注入与代理归属），不移除；临时 runtime 数据策略按 P2-7 冻结（`load_setting` 回退，其余 fail-closed） | S1 合入、`WP-11B1-INTERFACE.md` 冻结 | 两源独立 context 正常；删除/重载旧 Promise 被丢弃；重复 loadAll 不保留已删源；ViewModel 零改动；每源代理会话行为与基线一致（hook 未移除）；顶层 `loadSetting` 插件可导入（ISO-L14）、顶层 `loadData` 仍 fail-closed（ISO-L15） | **不可发布**（Bridge 仍信任 JS key；跨源网络拦截面未消除） | revert；运行时无持久化变化 |
-| S3 | WP-11B3 | Bridge 原生身份、保留字、移除 `networkSourceHookJS`（与原生 `__veneraSourceKey` 注入同批；按 ICR-9 取得 Parser 写范围扩展后方可实施）、持久化跨源拒绝、Cookie per-source jar + realm、NetworkClient sourceKey 贯通、攻击矩阵 B3 部分 | S2 合入 + WP-02 合入 + D-002 选定（DECISIONS 要求） | 跨源 data/settings/account/cookie 全被拒绝；合法单源登录/收藏/Hook 正常；伪造 `__veneraSourceKey` 无效；ISO-X7 通过（hook 移除后代理归属仍正确） | **不可发布**（Cookie 未迁移，旧会话不可见） | revert；新 jar 文件可保留（旧代码忽略），旧 `cookies.json` 未被改写 |
+| S3 | WP-11B3 | Bridge 原生身份、保留字、移除 `networkSourceHookJS`（与原生 `__veneraSourceKey` 注入同批；按 ICR-9 取得 Parser 写范围扩展后方可实施）、持久化跨源拒绝、Cookie per-source jar + realm、NetworkClient sourceKey 贯通、攻击矩阵 B3 部分 | S2 合入 + WP-02 合入 + D-002 选定（DECISIONS 要求） | 跨源 data/settings/account/cookie 全被拒绝；合法单源登录/收藏/Hook 正常；伪造 `__veneraSourceKey` 无效；ISO-X7 通过（hook 移除后代理归属仍正确）。ICR-9 未获集成负责人批准时，B3 不得删除 `networkSourceHookJS`，ISO-X7 改为验证“hook 保留前提下代理归属仍正确”，并把 hook 移除列为本阶段未完成项、不得声称已移除 | **不可发布**（Cookie 未迁移，旧会话不可见） | revert；新 jar 文件可保留（旧代码忽略），旧 `cookies.json` 未被改写 |
 | S4 | WP-11B4 | D-002 执行（迁移或重登降级）、备份/校验/幂等/恢复、全攻击矩阵、性能与兼容证据、`WP-11B4-VERIFICATION.md` | S3 合入 + D-002 获批 | 迁移原子/幂等/可恢复或重登提示生效；性能不超预算；发布限制文档齐备 | **唯一发布门槛** | 见迁移文档“回滚矩阵”；代码 revert + 旧数据保留 |
 
 **B1 能否与 D-002 解耦**：`DECISIONS.md` 规定“D-002 选定前 WP-11B3/B4 不得开始”。B1/B2 技术上不依赖 D-002，但 B3 的 jar 布局（`plugin_cookies/<key>.json`）在 ADR 中已冻结，D-002 只影响“是否把旧 Cookie 复制进来”。因此建议产品负责人在批准 ADR 时至少先确认“接受新 jar 布局 + 旧 `cookies.json` 只读保留”，以便 B3 不被 D-002 阻塞；这仍需产品明确写回 DECISIONS.md（WP-11A 无权修改）。
@@ -592,7 +592,7 @@ swift test --filter PluginIsolationPerformanceWP11B4Tests
 | ISO-L3 | `testLeasePreventsEviction`（B1） | `maxActiveRuntimes=2`；持 A 租约（A 无排队操作），再申请 B、C | A 即使空闲（无排队操作、仅持租约）也不被淘汰，`activeLeaseCount == 1`；LRU 淘汰 B；`metrics.liveRuntimeCount <= 2` |
 | ISO-L4 | `testInvalidateDrainsThenDestroysAndCancelsInFlight`（B1） | A 的 evaluate 用 gate 卡住 Promise（租约仍由 `withLease` 持有）；调用 `invalidate("alpha")` | drain 只等待租约归零，不把挂起 Promise 当作空闲；宽限内返回或超时后强制取消；continuation 收到 `.cancelled`；`shutdown` 调用一次；槽位销毁；无悬挂 Task |
 | ISO-L5 | `testInvalidatedIdentityCannotLeaseOrPassIsCurrent`（B1） | `invalidate` 后 `isCurrent(oldIdentity)`；重新 `lease` | 旧 identity false；新 identity 的 instanceID 不同 |
-| ISO-L6 | `testCapacityExceededWhenAllRuntimesBusy`（B1） | 上限 2，两个 runtime 都被租约占用，第三次 lease（等待上限调小到 50 ms） | 抛 `leaseTimedOut`（等待超时；`runtimeCapacityExceeded` 仅用于内存预算的非等待式拒绝，不在此路径）；错误可诊断；不淘汰被租用 runtime |
+| ISO-L6 | `testLeaseTimedOutWhenAllRuntimesBusy`（B1） | 上限 2，两个 runtime 都被租约占用，第三次 lease（等待上限调小到 50 ms） | 抛 `leaseTimedOut`（等待超时；`runtimeCapacityExceeded` 仅用于内存预算的非等待式拒绝，不在此路径）；错误可诊断；不淘汰被租用 runtime |
 | ISO-L7 | `testLatePromiseAfterReloadDoesNotWriteNewRuntime`（B2） | A 的 search 返回未决 Promise；执行 `manager.reload()`；旧 Promise 在旧 context 上被 resolve（或 shutdown 取消） | 旧调用抛 `.cancelled`/`.runtimeInvalidated`；新 runtime 的 `init` 只执行一次；新 search 结果正确；A 的持久化无写入 |
 | ISO-L8 | `testReloadDropsDeletedSourceRuntime`（B2） | 两源加载后删除 beta 的 `.js` 并 `reload()` | `metrics.liveRuntimeCount == 1`；`manager.source(forKey:"beta") == nil`；alpha 正常 |
 | ISO-L9 | `testDisableDestroysRuntimeAndEnableRebuilds`（B2） | `setSourceEnabled(false)`；检查 registry；再 `true` 并调用 search | 禁用后无该源 runtime；启用后惰性重建成功；settings/账号仍在 |
@@ -613,7 +613,7 @@ swift test --filter PluginIsolationPerformanceWP11B4Tests
 | ISO-X4 | `testSourceACannotInterceptSourceBNetworkResponses` | A 包装 `Network.sendRequest` 记录调用；B 发请求；mock transport 计数 | transport 只收到 B 的一次请求；A 的记录器计数为 0；B 返回未被改写 |
 | ISO-X5 | `testImageHookTokenIsBoundToOwningRuntime` | B 注册 image hook 得到 token；调用 `facade.invokeImageOnResponse(sourceKey:"alpha", hookToken: token, ...)` | 抛 `runtimeInvalidated`/拒绝；B 自己调用成功；alpha 无法释放 B 的 hook |
 | ISO-X6 | `testSourceACannotMutateSourceBSettingsDefaultsInJS` | A 的 context 中不存在 B 实例；`ComicSource.sources` 只有 A；`manager.effectiveSettingValue` 不受 A 影响 | 断言 A context 的 `Object.keys(ComicSource.sources)` 仅含 `alpha`；B 的设置值不变 |
-| ISO-X7 | `testHookRemovalAndNativeSourceKeyInjectionStayInSameBatch`（B3） | 移除 `networkSourceHookJS` 后，A 调 `Network.sendRequest` 且 `extra` 不含任何身份字段；同时断言 `NetworkClient` 的代理归属 | Bridge 原生补 `__veneraSourceKey == "alpha"`；`proxyStore.session(forSourceKey:"alpha")` 被选中，而不是回退 direct/global；`sourceKey == nil` 的回退只允许出现在无 runtime 身份的原生调用。该用例与 hook 移除必须在同一 B3 提交（P2-6 冻结方案） |
+| ISO-X7 | `testHookRemovalAndNativeSourceKeyInjectionStayInSameBatch`（B3） | 移除 `networkSourceHookJS` 后，A 调 `Network.sendRequest` 且 `extra` 不含任何身份字段；同时断言 `NetworkClient` 的代理归属 | Bridge 原生补 `__veneraSourceKey == "alpha"`；`proxyStore.session(forSourceKey:"alpha")` 被选中，而不是回退 direct/global；`sourceKey == nil` 的回退只允许出现在无 runtime 身份的原生调用。该用例与 hook 移除必须在同一 B3 提交（P2-6 冻结方案）。ICR-9 未获集成负责人批准时，B3 不得删除 `networkSourceHookJS`，ISO-X7 改为验证“hook 保留前提下代理归属仍正确”，并把 hook 移除列为本阶段未完成项、不得声称已移除 |
 
 ### 3.5 聚合搜索与预算（B1/B4）
 
@@ -790,7 +790,7 @@ public final class JSEngine: Sendable {
 | WP-11B3 | `JSBridgeProtocols.swift`、`SendMessageBridge.swift`、`FileSourceDataPersistence.swift`、`CookieStore.swift`、两个新测试文件 | `Sources/VeneraCore/JSBridge/JSEngine.swift`（仅把 `nativeSourceKey` 传给 `SendMessageBridge.init`；与 B1 改动区域不重叠） | Bridge 需要原生身份 |
 | WP-11B3 | 同上 | `Sources/VeneraCore/Services/NetworkClient.swift`（Cookie 按 sourceKey 选择 jar；重定向 delegate 归属） | 否则插件 HTTP 仍读写全局 jar，隔离形同虚设 |
 | WP-11B3 | 同上 | `Sources/VeneraCore/Sources/ComicSourceParser.swift`（仅 `importWebviewSession` 一处改用带 sourceKey 的 cookie 写入；另按 **ICR-9** 扩展：移除 `networkSourceHookJS` 常量与 `parse` 内的安装点） | LAN 导入必须写入选中的源 jar；hook 移除是 P2-6 冻结方案（与 Bridge 原生注入同批），但 WP-11B3 任务卡 §6 禁改 Parser，故须经 ICR-9 由集成负责人批准写范围扩展，否则 B3 不得删除 |
-| WP-11B3 | 同上 | `Sources/VeneraCore/Sources/ComicSourceManager.swift`（仅 `deleteSource` 调 `removeJar`） | 删除源时清理 jar |
+| WP-11B3 | 同上 | `Sources/VeneraCore/Sources/ComicSourceManager.swift`（仅 `deleteSource` 在 `deletePersistedData == true` 分支调用 `PluginCookieJarStore.removeJar(sourceKey:)`；另按 **ICR-10** 扩展） | 删除源时清理 jar；但 WP-11B3 任务卡 §6 禁改 Manager，须经 ICR-10 由集成负责人批准写范围扩展，否则 B3 不得实施 |
 | WP-11B4 | `AccountModels.swift`（仅按 ADR 必需）、`FileSourceDataPersistence.swift`（仅迁移）、`CookieStore.swift`（仅迁移）、两个测试、本文档、`WP-11B4-VERIFICATION.md` | 视 D-002 结论可能需要 `ComicSourceParser.swift`（仅 M-ICR-2 登录成功回调，含 `login`/`reLogin`/`validateCookies` 成功分支与 `importWebviewSession`；Parser 内变更属 B2/B4 可批准范围）、`HistoryViewModel.swift`/`ComicMetadataEnricher.swift`（仅 ICR-8 传 `.backgroundBatch`：HistoryViewModel 2 行 `:124`/`:145`、ComicMetadataEnricher 1 行 `:333`，共 3 个调用行）与 UI 文件；ViewModel 的源调用方式无需改 | 重登提示/白名单查看撤销属于用户可见行为；M-ICR-2 的挂点在 Parser（`login`/`reLogin`/`validateCookies`/`importWebviewSession`），不在 ViewModel |
 
 > 若技术负责人不批准上述增补，对应卡片的 DoD 无法达成，必须在报告中保留“未完成/降级”结论，不得声称隔离完成。
@@ -808,6 +808,7 @@ public final class JSEngine: Sendable {
 | ICR-7 | `PluginRuntimeError`/`PluginIsolationMarker` 若需在 UI 展示为本地化文案，需要 `AppError` 映射或本地化资源 | ViewModel/UI | `AppError.swift` 或本地化文件 | 移除映射，回退到通用错误 |
 | ICR-8 | 全局准入的后台批处理标注：`ComicSourceParser.loadComicInfo` 增加可选 `leaseClass: PluginRuntimeLeaseClass = .foreground` 参数（源码兼容，ViewModel 现有调用不变）；历史刷新与元数据补全改传 `.backgroundBatch` | `HistoryViewModel`（`HistoryViewModel.swift:124`、`:145`，2 个调用行）与 `ComicMetadataEnricher`（`ComicMetadataEnricher.swift:333`，1 个调用行），共 3 个调用行，各加 `.backgroundBatch` | `ComicSourceParser.swift`（B2 增加默认参数，不改变现有签名语义）、`HistoryViewModel.swift`、`ComicMetadataEnricher.swift` | 删除参数与 3 处标注，恢复全部前台；争用保障（ISO-P6）随之失效，必须报告 |
 | ICR-9 | B3 移除 `ComicSourceParser.networkSourceHookJS` 与 `parse` 内的安装点：申请把 WP-11B3 对 `Sources/VeneraCore/Sources/ComicSourceParser.swift` 的写范围从“仅 `importWebviewSession` 一处”扩展为“`importWebviewSession` + 删除 `networkSourceHookJS` 常量与 `parse` 安装点”（P2-6：hook 移除与 Bridge 原生 `__veneraSourceKey` 注入同批；WP-11B3 任务卡 §6 禁改 Parser，**需集成负责人批准**） | `ComicSourceParser.parse`，经 `ComicSourceManager.loadAll`/`reload` 调用 | `Sources/VeneraCore/Sources/ComicSourceParser.swift`（仅删除 hook 常量与 `parse` 安装点；基线安装点 `:131`、常量 `:201-254`）、B3 测试文件（ISO-X7） | 恢复 hook 常量与安装点；无数据变更 |
+| ICR-10 | B3 删除源时清理该源 jar：`ComicSourceManager.deleteSource` 在 `deletePersistedData == true` 分支（基线 `:197`）调用 `PluginCookieJarStore.removeJar(sourceKey:)`（§2.6 冻结草案）。基线 `deleteSource`（基线 `ComicSourceManager.swift:182`）只调 `persistence.removeAllData`（基线 `FileSourceDataPersistence.swift:91-99`，仅删 `<key>.data`），不删 `plugin_cookies/<key>.json`；基线不存在任何 `removeJar` API。申请把 WP-11B3 对 `Sources/VeneraCore/Sources/ComicSourceManager.swift` 的写范围从“无”扩展为“仅 `deleteSource` 的 jar 清理调用”（WP-11B3 任务卡 §6 禁改 Manager，**需集成负责人批准**） | `ComicSourceManager.deleteSource`，经 `SettingsViewModel.deleteSource`（基线 `SettingsViewModel.swift:284`）→ `SourceManagementView` 删除入口调用 | `Sources/VeneraCore/Sources/ComicSourceManager.swift`（仅 `deleteSource` 内 jar 删除；基线 `:182`）、B3 测试文件（ISO-C8） | 删除 jar 清理调用（jar 文件残留，旧代码忽略）；无数据变更 |
 
 ---
 
@@ -835,7 +836,7 @@ public final class JSEngine: Sendable {
 | 编号 | 内容 |
 |---|---|
 | T-1 | 第 4.1/4.2 节冻结接口与 `PluginRuntimeError` 错误族（不新增 `AppError` case）；含临时 runtime 数据操作策略（P2-7：`load_setting` 回退默认值/`undefined`，其余 fail-closed）。`load_setting` 回退是兼容性取舍而非行为等价：基线构造期可读到已保存值，隔离后读不到，列入 §6.3 第 10 条已知限制 |
-| T-2 | 第 4.3 节 Write scope 增补（尤其 `JSEngine.swift`、`NetworkClient.swift`、`ImageCacheService.swift`）与 ICR-1～ICR-9 |
+| T-2 | 第 4.3 节 Write scope 增补（尤其 `JSEngine.swift`、`NetworkClient.swift`、`ImageCacheService.swift`）与 ICR-1～ICR-10 |
 | T-3 | K8 预算与淘汰策略、进程总预算、全局准入与后台批处理上限（`maxBackgroundRuntimes`）、聚合搜索并发上限；全部数值需真机/Instruments 核实 |
 | T-4 | 保留字清单、`VENERA_ISOLATION_VIOLATION` 等标记文案 |
 | T-5 | 分阶段“B2/B3 不可发布”的发布纪律与 B4 门槛 |
@@ -891,7 +892,7 @@ public final class JSEngine: Sendable {
 - [ ] 产品负责人确认信任模型（D-001 已确认）与旧数据迁移选择（D-002）。
 - [ ] 产品负责人确认重登/迁移的用户可见行为（P-2/P-3）。
 - [ ] 技术负责人确认冻结接口、预算数值、分阶段步骤与回滚方案（T-1～T-5）。
-- [ ] 技术负责人确认 Write scope 增补与 ICR-1～ICR-9；集成负责人批准 ICR-9（B3 移除 `networkSourceHookJS` 的 Parser 写范围扩展）。
+- [ ] 技术负责人确认 Write scope 增补与 ICR-1～ICR-10；集成负责人批准 ICR-9（B3 移除 `networkSourceHookJS` 的 Parser 写范围扩展）与 ICR-10（B3 在 `deleteSource` 清理 jar 的 Manager 写范围扩展）。
 - [ ] 集成负责人按本 ADR 填实 WP-11B 的最终 Write scope 后，B1 方可开始。
 - [ ] 新增 UI 任务卡（ICR-5）已排入发布范围，否则“用户查看/撤销授权”不成立。
 
