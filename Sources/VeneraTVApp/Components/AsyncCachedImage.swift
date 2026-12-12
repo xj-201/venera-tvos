@@ -68,6 +68,11 @@ struct AsyncCachedImage: View {
             return
         }
 
+        // A changed taskIdentity cancels the previous task but reuses this view's state.
+        // Drop the old bitmap so a new URL/size never shows the previous image while loading.
+        #if canImport(CoreGraphics)
+        cgImage = nil
+        #endif
         isLoading = true
         didFail = false
 
@@ -79,11 +84,17 @@ struct AsyncCachedImage: View {
                 comicId: comicId,
                 maxPixelSize: maxPixelSize
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                isLoading = false
+                return
+            }
             cgImage = decoded
             isLoading = false
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                isLoading = false
+                return
+            }
             cgImage = nil
             didFail = true
             isLoading = false

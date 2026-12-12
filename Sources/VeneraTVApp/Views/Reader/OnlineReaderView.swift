@@ -223,12 +223,14 @@ struct OnlineReaderView: View {
                                 maxPixelSize: 3840,
                                 alignment: .trailing
                             )
+                            .id(leftIndex)
                             ReaderPageImageView(
                                 viewModel: viewModel,
                                 pageIndex: rightIndex,
                                 maxPixelSize: 3840,
                                 alignment: .leading
                             )
+                            .id(rightIndex)
                         }
                     } else if let singleIndex = indices.first {
                         let targetWidth = viewModel.readingMode.isSinglePage
@@ -240,6 +242,7 @@ struct OnlineReaderView: View {
                             maxPixelSize: 3840,
                             alignment: .center
                         )
+                        .id(singleIndex)
                         .frame(width: targetWidth, height: canvasSize.height)
                         .frame(width: canvasSize.width, height: canvasSize.height, alignment: .center)
                     }
@@ -430,6 +433,7 @@ struct OnlineReaderView: View {
                         maxPixelSize: 3840,
                         alignment: .center
                     )
+                    .id(page.index)
                     .onAppear {
                         viewModel.preloadWindow(around: page.index)
                     }
@@ -907,6 +911,7 @@ private struct ReaderPageImageView: View {
     #if canImport(CoreGraphics)
     @State private var cgImage: CGImage?
     #endif
+    @State private var decodeFailed = false
 
     private var loadState: ReaderPageLoadState {
         viewModel.pageState(at: pageIndex)
@@ -933,6 +938,9 @@ private struct ReaderPageImageView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+            } else if decodeFailed {
+                decodeFailurePlaceholder
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 statusPlaceholder
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -945,6 +953,23 @@ private struct ReaderPageImageView: View {
         .task(id: stateRenderKey) {
             await refreshDecodedImage()
         }
+    }
+
+    @ViewBuilder
+    private var decodeFailurePlaceholder: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.title)
+                .foregroundStyle(.orange)
+            Text("第 \(pageIndex + 1) 页解码失败")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Button("重试该页") {
+                viewModel.retryPage(at: pageIndex)
+            }
+            .buttonStyle(TVPillButtonStyle(isSelected: true))
+        }
+        .padding(40)
     }
 
     @ViewBuilder
@@ -978,16 +1003,22 @@ private struct ReaderPageImageView: View {
     @MainActor
     private func refreshDecodedImage() async {
         #if canImport(CoreGraphics) && canImport(ImageIO)
-        guard case .loaded = loadState else {
-            cgImage = nil
-            return
-        }
+        // Drop any bitmap from the previous page/state before a new decode begins so a
+        // preloaded `.loaded` page never flashes the outgoing page while it is decoding.
+        cgImage = nil
+        decodeFailed = false
+        guard case .loaded = loadState else { return }
         let decoded = await viewModel.downsampledPageImage(at: pageIndex, maxPixelSize: maxPixelSize)
         guard !Task.isCancelled else { return }
-        cgImage = decoded
         if let decoded {
+            cgImage = decoded
+            decodeFailed = false
             let ratio = Double(decoded.width) / Double(max(1, decoded.height))
             viewModel.updatePageAspectRatio(ratio, forPageAt: pageIndex)
+        } else {
+            // Decode failure must show a placeholder, never the previous page's bitmap.
+            cgImage = nil
+            decodeFailed = true
         }
         #endif
     }
