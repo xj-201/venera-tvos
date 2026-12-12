@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "task_id": "WP-10A",
+  "base_ref": "integration/venera-tvos-multiagent",
+  "profiles": ["core", "build"],
+  "focused_filters": ["LANParserWP10ATests", "LANRendererWP10ATests"],
+  "offline": true,
+  "acceptance": [
+    "正常 Content-Length、缺失/重复/冲突长度、header 不完整、8MiB 边界均有测试",
+    "chunked 按所选策略验证，不丢弃实际 body 后报误导错误",
+    "恶意源名称和描述不形成 HTML 注入",
+    "公共 Server 的 start/stop/eventStream/handleHTTPRequest 签名保持兼容"
+  ],
+  "timeout_minutes": 30,
+  "report_to": {
+    "team_task": "task-ci-WP-10A",
+    "pr": 1
+  }
+}
