@@ -8,6 +8,10 @@ import Observation
 public final class DiscoverViewModel {
     private let sourceManager: ComicSourceManager
 
+    /// Incremented whenever the active source / explore page / category / ranking option changes,
+    /// or a page-1 reload supersedes an in-flight request. Captured by every load and checked after `await`.
+    private var loadGeneration: Int = 0
+
     // MARK: - Sources & Selection
 
     public var availableSources: [ComicSourceDescriptor] = []
@@ -128,6 +132,7 @@ public final class DiscoverViewModel {
         if let first = availableSources.first {
             await selectSource(first.key)
         } else {
+            bumpGeneration()
             selectedSourceKey = nil
             clearAllContent()
         }
@@ -135,6 +140,7 @@ public final class DiscoverViewModel {
 
     public func selectSource(_ sourceKey: String) async {
         guard let source = availableSources.first(where: { $0.key == sourceKey }) else { return }
+        bumpGeneration()
         selectedSourceKey = source.key
         clearAllContent()
         syncDescriptorState(for: source)
@@ -175,19 +181,37 @@ public final class DiscoverViewModel {
             return
         }
 
+        bumpGeneration()
+        let generation = loadGeneration
+        let sourceKey = source.key
+        let pageIndex = page.index
         isLoadingExplore = true
         exploreErrorMessage = nil
-        defer { isLoadingExplore = false }
+        defer {
+            if loadGeneration == generation {
+                isLoadingExplore = false
+            }
+        }
 
         do {
             let content = try await sourceManager.parser.loadExplorePage(
-                sourceKey: source.key,
-                pageIndex: page.index,
+                sourceKey: sourceKey,
+                pageIndex: pageIndex,
                 page: 1,
                 nextToken: nil
             )
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedExploreIndex == pageIndex else {
+                return
+            }
             applyExploreContent(content, appending: false)
         } catch {
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedExploreIndex == pageIndex else {
+                return
+            }
             exploreErrorMessage = error.localizedDescription
         }
     }
@@ -198,20 +222,40 @@ public final class DiscoverViewModel {
             return
         }
 
+        let generation = loadGeneration
+        let sourceKey = source.key
+        let pageIndex = page.index
+        let basePageNumber = explorePageNumber
+        let nextPageNumber = basePageNumber + 1
         isLoadingMoreExplore = true
-        defer { isLoadingMoreExplore = false }
+        defer {
+            if loadGeneration == generation {
+                isLoadingMoreExplore = false
+            }
+        }
 
         do {
-            let nextPageNumber = explorePageNumber + 1
             let content = try await sourceManager.parser.loadExplorePage(
-                sourceKey: source.key,
-                pageIndex: page.index,
+                sourceKey: sourceKey,
+                pageIndex: pageIndex,
                 page: nextPageNumber,
                 nextToken: exploreNextToken
             )
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedExploreIndex == pageIndex,
+                  explorePageNumber == basePageNumber else {
+                return
+            }
             explorePageNumber = nextPageNumber
             applyExploreContent(content, appending: true)
         } catch {
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedExploreIndex == pageIndex,
+                  explorePageNumber == basePageNumber else {
+                return
+            }
             exploreErrorMessage = error.localizedDescription
         }
     }
@@ -220,12 +264,15 @@ public final class DiscoverViewModel {
 
     public func loadDynamicCategoriesIfNeeded() async {
         guard let source = selectedSource, let categoryData else { return }
+        let generation = loadGeneration
+        let sourceKey = source.key
         for (index, part) in categoryData.parts.enumerated() where part.type == .dynamic {
             if dynamicCategoryItemsByPartIndex[index] != nil { continue }
             if let items = try? await sourceManager.parser.loadDynamicCategoryItems(
-                sourceKey: source.key,
+                sourceKey: sourceKey,
                 partIndex: index
             ) {
+                guard loadGeneration == generation, selectedSourceKey == sourceKey else { return }
                 dynamicCategoryItemsByPartIndex[index] = items
             }
         }
@@ -252,6 +299,10 @@ public final class DiscoverViewModel {
             return
         }
 
+        bumpGeneration()
+        let generation = loadGeneration
+        let sourceKey = source.key
+
         selectedCategory = category
         selectedCategoryParam = param
         categoryComics = []
@@ -259,38 +310,61 @@ public final class DiscoverViewModel {
         categoryMaxPage = nil
         categoryErrorMessage = nil
         isLoadingCategory = true
-        defer { isLoadingCategory = false }
+        defer {
+            if loadGeneration == generation {
+                isLoadingCategory = false
+            }
+        }
 
         do {
             let rawGroups: [CategoryOptionGroup]
             if source.hasDynamicCategoryOptions {
                 rawGroups = try await sourceManager.parser.loadCategoryOptions(
-                    sourceKey: source.key,
+                    sourceKey: sourceKey,
                     category: category,
                     param: param
                 )
+                guard loadGeneration == generation,
+                      selectedSourceKey == sourceKey,
+                      selectedCategory == category,
+                      selectedCategoryParam == param else {
+                    return
+                }
             } else {
                 rawGroups = source.categoryOptions
             }
 
             let visibleGroups = rawGroups.filter { $0.isVisible(forCategory: category) }
             categoryOptionGroups = visibleGroups
-            selectedCategoryOptions = Self.alignedOptionValues(
+            let requestOptions = Self.alignedOptionValues(
                 groups: visibleGroups,
                 preset: presetOptions
             )
+            selectedCategoryOptions = requestOptions
 
             let result = try await sourceManager.parser.loadCategoryComics(
-                sourceKey: source.key,
+                sourceKey: sourceKey,
                 category: category,
                 param: param,
-                options: selectedCategoryOptions,
+                options: requestOptions,
                 page: 1
             )
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedCategory == category,
+                  selectedCategoryParam == param else {
+                return
+            }
             categoryComics = result.comics
             categoryMaxPage = result.maxPage
             categoryPageNumber = 1
         } catch {
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedCategory == category,
+                  selectedCategoryParam == param else {
+                return
+            }
             categoryErrorMessage = error.localizedDescription
         }
     }
@@ -307,25 +381,46 @@ public final class DiscoverViewModel {
 
     public func reloadSelectedCategoryComics() async {
         guard let source = selectedSource, let category = selectedCategory else { return }
+        bumpGeneration()
+        let generation = loadGeneration
+        let sourceKey = source.key
+        let param = selectedCategoryParam
+        let requestOptions = selectedCategoryOptions
         categoryComics = []
         categoryPageNumber = 1
         categoryMaxPage = nil
         categoryErrorMessage = nil
         isLoadingCategory = true
-        defer { isLoadingCategory = false }
+        defer {
+            if loadGeneration == generation {
+                isLoadingCategory = false
+            }
+        }
 
         do {
             let result = try await sourceManager.parser.loadCategoryComics(
-                sourceKey: source.key,
+                sourceKey: sourceKey,
                 category: category,
-                param: selectedCategoryParam,
-                options: selectedCategoryOptions,
+                param: param,
+                options: requestOptions,
                 page: 1
             )
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedCategory == category,
+                  selectedCategoryParam == param else {
+                return
+            }
             categoryComics = result.comics
             categoryMaxPage = result.maxPage
             categoryPageNumber = 1
         } catch {
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedCategory == category,
+                  selectedCategoryParam == param else {
+                return
+            }
             categoryErrorMessage = error.localizedDescription
         }
     }
@@ -335,29 +430,53 @@ public final class DiscoverViewModel {
               let source = selectedSource, let category = selectedCategory else {
             return
         }
+        let generation = loadGeneration
+        let sourceKey = source.key
+        let param = selectedCategoryParam
+        let requestOptions = selectedCategoryOptions
+        let basePageNumber = categoryPageNumber
+        let nextPage = basePageNumber + 1
         isLoadingMoreCategory = true
-        defer { isLoadingMoreCategory = false }
+        defer {
+            if loadGeneration == generation {
+                isLoadingMoreCategory = false
+            }
+        }
 
         do {
-            let nextPage = categoryPageNumber + 1
             let result = try await sourceManager.parser.loadCategoryComics(
-                sourceKey: source.key,
+                sourceKey: sourceKey,
                 category: category,
-                param: selectedCategoryParam,
-                options: selectedCategoryOptions,
+                param: param,
+                options: requestOptions,
                 page: nextPage
             )
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedCategory == category,
+                  selectedCategoryParam == param,
+                  categoryPageNumber == basePageNumber else {
+                return
+            }
             categoryComics.append(contentsOf: result.comics)
             categoryPageNumber = nextPage
             if let maxPage = result.maxPage {
                 categoryMaxPage = maxPage
             }
         } catch {
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedCategory == category,
+                  selectedCategoryParam == param,
+                  categoryPageNumber == basePageNumber else {
+                return
+            }
             categoryErrorMessage = error.localizedDescription
         }
     }
 
     public func clearCategorySelection() {
+        bumpGeneration()
         selectedCategory = nil
         selectedCategoryParam = nil
         categoryOptionGroups = []
@@ -388,30 +507,47 @@ public final class DiscoverViewModel {
             rankingErrorMessage = nil
         }
 
+        bumpGeneration()
+        let generation = loadGeneration
+        let sourceKey = source.key
         isLoadingRanking = true
         rankingErrorMessage = nil
-        defer { isLoadingRanking = false }
+        defer {
+            if loadGeneration == generation {
+                isLoadingRanking = false
+            }
+        }
 
         do {
             let result: ComicPageResult
             if ranking.usesNextToken {
                 result = try await sourceManager.parser.loadRankingComicsNext(
-                    sourceKey: source.key,
+                    sourceKey: sourceKey,
                     option: targetOption,
                     nextToken: nil
                 )
             } else {
                 result = try await sourceManager.parser.loadRankingComics(
-                    sourceKey: source.key,
+                    sourceKey: sourceKey,
                     option: targetOption,
                     page: 1
                 )
+            }
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedRankingOption == targetOption else {
+                return
             }
             rankingComics = result.comics
             rankingMaxPage = result.maxPage
             rankingNextToken = result.nextToken
             rankingPageNumber = 1
         } catch {
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedRankingOption == targetOption else {
+                return
+            }
             rankingErrorMessage = error.localizedDescription
         }
     }
@@ -422,35 +558,66 @@ public final class DiscoverViewModel {
               let option = selectedRankingOption else {
             return
         }
+        let generation = loadGeneration
+        let sourceKey = source.key
+        let basePageNumber = rankingPageNumber
+        let nextPage = basePageNumber + 1
         isLoadingMoreRanking = true
-        defer { isLoadingMoreRanking = false }
+        defer {
+            if loadGeneration == generation {
+                isLoadingMoreRanking = false
+            }
+        }
 
         do {
-            let nextPage = rankingPageNumber + 1
             let result: ComicPageResult
             if ranking.usesNextToken {
                 result = try await sourceManager.parser.loadRankingComicsNext(
-                    sourceKey: source.key,
+                    sourceKey: sourceKey,
                     option: option,
                     nextToken: rankingNextToken
                 )
             } else {
                 result = try await sourceManager.parser.loadRankingComics(
-                    sourceKey: source.key,
+                    sourceKey: sourceKey,
                     option: option,
                     page: nextPage
                 )
+            }
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedRankingOption == option,
+                  rankingPageNumber == basePageNumber else {
+                return
             }
             rankingComics.append(contentsOf: result.comics)
             rankingMaxPage = result.maxPage ?? rankingMaxPage
             rankingNextToken = result.nextToken
             rankingPageNumber = nextPage
         } catch {
+            guard loadGeneration == generation,
+                  selectedSourceKey == sourceKey,
+                  selectedRankingOption == option,
+                  rankingPageNumber == basePageNumber else {
+                return
+            }
             rankingErrorMessage = error.localizedDescription
         }
     }
 
     // MARK: - Private Helpers
+
+    /// Invalidates every in-flight load and clears their loading flags so a generation that is
+    /// no longer current can never leave a spinner stuck or clear a newer request's flag.
+    private func bumpGeneration() {
+        loadGeneration &+= 1
+        isLoadingExplore = false
+        isLoadingMoreExplore = false
+        isLoadingCategory = false
+        isLoadingMoreCategory = false
+        isLoadingRanking = false
+        isLoadingMoreRanking = false
+    }
 
     private func syncDescriptorState(for source: ComicSourceDescriptor) {
         explorePages = source.explorePages

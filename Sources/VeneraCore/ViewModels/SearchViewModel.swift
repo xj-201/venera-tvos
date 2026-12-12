@@ -49,6 +49,10 @@ public final class SearchViewModel {
     private var drilldownNextToken: String?
     private var drilldownCategoryItem: CategoryItem?
 
+    /// Incremented whenever the drilldown target or query/options change, or a fresh page-1
+    /// reload supersedes an in-flight request. Captured by drilldown loads and checked after `await`.
+    private var drilldownGeneration: Int = 0
+
     public var hasMoreDrilldown: Bool {
         if drilldownCategoryItem != nil {
             if let drilldownMaxPage {
@@ -344,6 +348,9 @@ public final class SearchViewModel {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
 
+        bumpDrilldownGeneration()
+        let generation = drilldownGeneration
+
         drilldownSource = source
         drilldownKeyword = query
         drilldownCategoryItem = nil
@@ -354,8 +361,10 @@ public final class SearchViewModel {
                 await configureCategoryDrilldown(
                     source: source,
                     categoryItem: catItem,
-                    presetOptions: presetOptions
+                    presetOptions: presetOptions,
+                    generation: generation
                 )
+                guard drilldownGeneration == generation else { return }
                 await reloadDrilldown()
                 return
             }
@@ -396,37 +405,59 @@ public final class SearchViewModel {
             }
         }
 
+        bumpDrilldownGeneration()
+        let generation = drilldownGeneration
+        let sourceKey = source.key
+
         drilldownComics = []
         drilldownPageNumber = 1
         drilldownMaxPage = nil
         drilldownNextToken = nil
         drilldownErrorMessage = nil
         isLoadingDrilldown = true
-        defer { isLoadingDrilldown = false }
+        defer {
+            if drilldownGeneration == generation {
+                isLoadingDrilldown = false
+            }
+        }
 
+        let requestOptions = drilldownSelectedOptions
+        let requestCategoryID = drilldownCategoryItem?.id
         do {
             let result: ComicPageResult
             if let catItem = drilldownCategoryItem {
                 result = try await searchService.searchCategory(
                     source: source,
                     categoryItem: catItem,
-                    options: drilldownSelectedOptions,
+                    options: requestOptions,
                     page: 1
                 )
             } else {
                 result = try await searchService.searchSource(
                     source: source,
                     keyword: query,
-                    options: drilldownSelectedOptions,
+                    options: requestOptions,
                     page: 1,
                     nextToken: nil
                 )
+            }
+            guard drilldownGeneration == generation,
+                  drilldownSource?.key == sourceKey,
+                  drilldownKeyword == query,
+                  drilldownCategoryItem?.id == requestCategoryID else {
+                return
             }
             drilldownComics = result.comics
             drilldownMaxPage = result.maxPage
             drilldownNextToken = result.nextToken
             drilldownPageNumber = 1
         } catch {
+            guard drilldownGeneration == generation,
+                  drilldownSource?.key == sourceKey,
+                  drilldownKeyword == query,
+                  drilldownCategoryItem?.id == requestCategoryID else {
+                return
+            }
             drilldownErrorMessage = error.localizedDescription
         }
     }
@@ -436,38 +467,63 @@ public final class SearchViewModel {
               let source = drilldownSource else {
             return
         }
+        let generation = drilldownGeneration
+        let sourceKey = source.key
+        let keyword = drilldownKeyword
+        let requestOptions = drilldownSelectedOptions
+        let requestCategoryID = drilldownCategoryItem?.id
+        let basePageNumber = drilldownPageNumber
+        let nextPage = basePageNumber + 1
         isLoadingMoreDrilldown = true
-        defer { isLoadingMoreDrilldown = false }
+        defer {
+            if drilldownGeneration == generation {
+                isLoadingMoreDrilldown = false
+            }
+        }
 
         do {
-            let nextPage = drilldownPageNumber + 1
             let result: ComicPageResult
             if let catItem = drilldownCategoryItem {
                 result = try await searchService.searchCategory(
                     source: source,
                     categoryItem: catItem,
-                    options: drilldownSelectedOptions,
+                    options: requestOptions,
                     page: nextPage
                 )
             } else {
                 result = try await searchService.searchSource(
                     source: source,
-                    keyword: drilldownKeyword,
-                    options: drilldownSelectedOptions,
+                    keyword: keyword,
+                    options: requestOptions,
                     page: nextPage,
                     nextToken: drilldownNextToken
                 )
+            }
+            guard drilldownGeneration == generation,
+                  drilldownSource?.key == sourceKey,
+                  drilldownKeyword == keyword,
+                  drilldownCategoryItem?.id == requestCategoryID,
+                  drilldownPageNumber == basePageNumber else {
+                return
             }
             drilldownComics.append(contentsOf: result.comics)
             drilldownMaxPage = result.maxPage ?? drilldownMaxPage
             drilldownNextToken = result.nextToken
             drilldownPageNumber = nextPage
         } catch {
+            guard drilldownGeneration == generation,
+                  drilldownSource?.key == sourceKey,
+                  drilldownKeyword == keyword,
+                  drilldownCategoryItem?.id == requestCategoryID,
+                  drilldownPageNumber == basePageNumber else {
+                return
+            }
             drilldownErrorMessage = error.localizedDescription
         }
     }
 
     public func closeDrilldown() {
+        bumpDrilldownGeneration()
         drilldownSource = nil
         drilldownKeyword = ""
         drilldownOptionGroups = []
@@ -505,6 +561,13 @@ public final class SearchViewModel {
 
     // MARK: - Private Drilldown & UserDefaults Helpers
 
+    /// Invalidates every in-flight drilldown load and clears their loading flags.
+    private func bumpDrilldownGeneration() {
+        drilldownGeneration &+= 1
+        isLoadingDrilldown = false
+        isLoadingMoreDrilldown = false
+    }
+
     private func configureKeywordDrilldown(
         source: ComicSourceDescriptor,
         presetOptions: [String]?
@@ -521,7 +584,8 @@ public final class SearchViewModel {
     private func configureCategoryDrilldown(
         source: ComicSourceDescriptor,
         categoryItem: CategoryItem,
-        presetOptions: [String]?
+        presetOptions: [String]?,
+        generation: Int
     ) async {
         drilldownCategoryItem = categoryItem
         let categoryGroups = (try? await searchService.loadCategoryOptionGroups(
@@ -529,6 +593,11 @@ public final class SearchViewModel {
             categoryItem: categoryItem
         )) ?? source.categoryOptions.filter {
             $0.isVisible(forCategory: categoryItem.target.category ?? categoryItem.label)
+        }
+        guard drilldownGeneration == generation,
+              drilldownSource?.key == source.key,
+              drilldownCategoryItem?.id == categoryItem.id else {
+            return
         }
         drilldownOptionGroups = categoryGroups.map { group in
             SearchOptionGroup(
