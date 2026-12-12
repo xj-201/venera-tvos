@@ -34,6 +34,15 @@ public actor LANCompanionServer {
     private var currentQRCodePNG: Data?
     private var observers: [UUID: AsyncStream<LANCompanionEvent>.Continuation] = [:]
 
+    /// Session TTL bookkeeping. Kept as actor state (not on the public
+    /// `LANCompanionSessionInfo` DTO) so the public session model and its JSON
+    /// contract stay unchanged — see WP-10B report.
+    private var sessionCreatedAt: Date?
+    private var sessionExpiresAt: Date?
+    /// Injectable clock for deterministic tests; `nil` means real time. Never
+    /// sleeps or waits — tests advance this value directly.
+    private var testClock: Date?
+
     #if canImport(Network)
     private var listenerCoordinator: NWListenerCoordinator?
     #endif
@@ -131,16 +140,13 @@ public actor LANCompanionServer {
         urlComponents.queryItems = queryItems
         let urlString = urlComponents.string ?? "http://\(ip):\(boundPort)/?token=\(token)"
 
-        let session = LANCompanionSessionInfo(
-            urlString: urlString,
+        let session = installSession(
             token: token,
             port: boundPort,
             targetSourceKey: targetSourceKey,
-            isRunning: true,
-            lastEventMessage: nil
+            urlString: urlString,
+            qrScale: 10
         )
-        self.currentSession = session
-        self.currentQRCodePNG = Self.generateQRCodePNG(from: urlString, scale: 10)
         broadcast(.started(session))
         return session
         #else
@@ -157,6 +163,10 @@ public actor LANCompanionServer {
         let wasRunning = currentSession?.isRunning ?? false
         currentSession = nil
         currentQRCodePNG = nil
+        // A stopped session has no valid token or deadline; a restart installs a
+        // fresh pair, so any token from the previous session fails immediately.
+        sessionCreatedAt = nil
+        sessionExpiresAt = nil
         if wasRunning {
             broadcast(.stopped)
         }
@@ -168,8 +178,61 @@ public actor LANCompanionServer {
         targetSourceKey: String? = nil,
         port: UInt16 = 8080
     ) -> LANCompanionSessionInfo {
-        let session = LANCompanionSessionInfo(
+        return installSession(
+            token: token,
+            port: port,
+            targetSourceKey: targetSourceKey,
             urlString: "http://127.0.0.1:\(port)/?token=\(token)",
+            qrScale: 8
+        )
+    }
+
+    /// Simulates a fresh `stop()` -> `start()` session without binding a socket.
+    /// Uses the same token generator and TTL assembly as the real `start()` path,
+    /// so restart semantics (new token + new deadline) are covered by tests.
+    func startMockSessionForTesting(
+        targetSourceKey: String? = nil,
+        port: UInt16 = 8080
+    ) -> LANCompanionSessionInfo {
+        let token = Self.generateSessionToken()
+        return installSession(
+            token: token,
+            port: port,
+            targetSourceKey: targetSourceKey,
+            urlString: "http://127.0.0.1:\(port)/?token=\(token)",
+            qrScale: 8
+        )
+    }
+
+    /// Overrides the session clock for deterministic tests. `nil` restores real time.
+    func setClockForTesting(_ date: Date?) {
+        testClock = date
+    }
+
+    var currentDate: Date {
+        testClock ?? Date()
+    }
+
+    /// Exposes the internal session deadline for deterministic tests without
+    /// changing the public `LANCompanionSessionInfo` JSON/schema contract.
+    var sessionDeadlineForTesting: (createdAt: Date?, expiresAt: Date?) {
+        (sessionCreatedAt, sessionExpiresAt)
+    }
+
+    /// Single assembly point for every session (real, mock and restart). This is
+    /// where creation time and expiry are stamped, so no caller can forget them.
+    private func installSession(
+        token: String,
+        port: UInt16,
+        targetSourceKey: String?,
+        urlString: String,
+        qrScale: CGFloat
+    ) -> LANCompanionSessionInfo {
+        let created = currentDate
+        sessionCreatedAt = created
+        sessionExpiresAt = created.addingTimeInterval(LANLifecycleDefaults.sessionTTL)
+        let session = LANCompanionSessionInfo(
+            urlString: urlString,
             token: token,
             port: port,
             targetSourceKey: targetSourceKey,
@@ -177,7 +240,7 @@ public actor LANCompanionServer {
             lastEventMessage: nil
         )
         currentSession = session
-        currentQRCodePNG = Self.generateQRCodePNG(from: session.urlString, scale: 8)
+        currentQRCodePNG = Self.generateQRCodePNG(from: urlString, scale: qrScale)
         return session
     }
 
@@ -195,7 +258,15 @@ public actor LANCompanionServer {
         let path = parsedComponents?.path ?? target
         let queryItems = parsedComponents?.queryItems ?? []
 
-        guard isAuthorized(headers: headers, queryItems: queryItems, body: body) else {
+        switch authorizationStatus(headers: headers, queryItems: queryItems, body: body) {
+        case .authorized:
+            break
+        case .expired:
+            return Self.jsonError(
+                status: 403,
+                message: "Companion session has expired. Restart the LAN companion to get a new QR code."
+            )
+        case .invalidToken:
             return Self.jsonError(status: 403, message: "Invalid or missing companion token.")
         }
 
@@ -252,6 +323,8 @@ public actor LANCompanionServer {
         guard !sourceKey.isEmpty, let descriptor = await sourceManager.source(forKey: sourceKey) else {
             return Self.jsonError(status: 404, message: "Source '\(request.sourceKey)' not found.")
         }
+
+        if Task.isCancelled { return Self.clientGoneResponse() }
 
         // Branch A: Explicit `cookieFields` validation (AccountConfig.loginWithCookies.validate)
         if let cookieValues = request.cookieValues,
@@ -346,6 +419,9 @@ public actor LANCompanionServer {
             localStorage: localStorageMap
         )
 
+        // Re-check right before the mutating import in case cancellation arrived
+        // while parsing cookies / localStorage above.
+        if Task.isCancelled { return Self.clientGoneResponse() }
         do {
             try await sourceManager.parser.importWebviewSession(
                 sourceKey: sourceKey,
@@ -400,6 +476,7 @@ public actor LANCompanionServer {
             return Self.jsonError(status: 400, message: "请提供有效的 http/https .js 漫画源 URL。")
         }
 
+        if Task.isCancelled { return Self.clientGoneResponse() }
         do {
             let response = try await networkClient.fetchData(
                 url: urlString,
@@ -426,6 +503,7 @@ public actor LANCompanionServer {
             return Self.jsonError(status: 400, message: "Invalid index fetch request.")
         }
 
+        if Task.isCancelled { return Self.clientGoneResponse() }
         let indexURL = Self.nonEmpty(request.indexURL) ?? ComicSourceIndexParser.defaultIndexURL
         do {
             let payloadData: Data
@@ -467,6 +545,7 @@ public actor LANCompanionServer {
     }
 
     private func importSourceScript(script: String, fileName: String) async -> (Int, String, Data) {
+        if Task.isCancelled { return Self.clientGoneResponse() }
         do {
             let descriptor = try await sourceManager.importSource(script: script, fileName: fileName)
             let msg = "已成功导入漫画源「\(descriptor.name)」(v\(descriptor.version))"
@@ -500,27 +579,41 @@ public actor LANCompanionServer {
         )
     }
 
-    private func isAuthorized(
+    private enum SessionAuthorization {
+        case authorized
+        case invalidToken
+        case expired
+    }
+
+    /// Authorization now distinguishes an expired session from a bad token so
+    /// callers and tests get an unambiguous, diagnosable rejection reason.
+    private func authorizationStatus(
         headers: [String: String],
         queryItems: [URLQueryItem],
         body: Data
-    ) -> Bool {
-        guard let expectedToken = currentSession?.token, !expectedToken.isEmpty else {
-            return false
+    ) -> SessionAuthorization {
+        guard let session = currentSession, !session.token.isEmpty else {
+            return .invalidToken
         }
+        // Checked before token matching: even a correct token from an old QR code
+        // must be refused once the deadline has passed.
+        if let expiresAt = sessionExpiresAt, currentDate >= expiresAt {
+            return .expired
+        }
+        let expectedToken = session.token
         if let queryToken = queryItems.first(where: { $0.name == "token" })?.value,
            queryToken == expectedToken {
-            return true
+            return .authorized
         }
         if let headerToken = headers["x-companion-token"], headerToken == expectedToken {
-            return true
+            return .authorized
         }
         if !body.isEmpty,
            let tokenWrapper = try? JSONDecoder().decode(TokenOnlyDTO.self, from: body),
            tokenWrapper.token == expectedToken {
-            return true
+            return .authorized
         }
-        return false
+        return .invalidToken
     }
 
     // MARK: - QR Code Generation & LAN IP Discovery
@@ -623,6 +716,13 @@ public actor LANCompanionServer {
 
     private static func jsonError(status: Int, message: String) -> (Int, String, Data) {
         jsonResponse(status: status, payload: GenericErrorResponseDTO(ok: false, error: message))
+    }
+
+    /// A cancelled request task means the client disconnected or the server
+    /// stopped. The coordinator drops the response, but route handlers must also
+    /// stop before mutating state so a gone client cannot finish an import.
+    private static func clientGoneResponse() -> (Int, String, Data) {
+        jsonError(status: 499, message: "Client disconnected before the request completed.")
     }
 }
 
@@ -733,10 +833,22 @@ private final class NWListenerCoordinator: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.venera.lancompanion.http", qos: .userInitiated)
     private let requestHandler: RequestHandler
+    private let registry: LANConnectionRegistry
+    private let now: @Sendable () -> Date
     private var listener: NWListener?
+    /// All of these are confined to `queue` (the only place they are mutated).
+    private var contexts: [UUID: LANConnectionContext] = [:]
+    private var requestTasks: [UUID: Task<Void, Never>] = [:]
+    private var isStopped = false
 
-    init(requestHandler: @escaping RequestHandler) {
+    init(
+        requestHandler: @escaping RequestHandler,
+        registry: LANConnectionRegistry = LANConnectionRegistry(),
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.requestHandler = requestHandler
+        self.registry = registry
+        self.now = now
     }
 
     func start(port: UInt16) async throws -> UInt16 {
@@ -756,9 +868,16 @@ private final class NWListenerCoordinator: @unchecked Sendable {
                             let boundPort = self?.listener?.port?.rawValue ?? port
                             once.resume(returning: boundPort)
                         case .failed(let error):
+                            // Listener died: no connection or request may survive it.
+                            self?.cleanupAllConnections()
                             once.resume(throwing: AppError.lanCompanionError(error.localizedDescription))
                         case .cancelled:
+                            self?.cleanupAllConnections()
                             once.resume(throwing: AppError.cancelled)
+                        case .waiting:
+                            // Binding/rebinding (e.g. after a Wi-Fi address change):
+                            // transitional only, there is nothing to release yet.
+                            break
                         default:
                             break
                         }
@@ -778,74 +897,192 @@ private final class NWListenerCoordinator: @unchecked Sendable {
 
     func stop() {
         queue.async { [self] in
+            isStopped = true
             listener?.cancel()
             listener = nil
+            // Cancel every in-flight read and request task, not just the listener.
+            cleanupAllConnections()
         }
     }
 
+    // MARK: Connection lifecycle
+
     private func handleConnection(_ connectionBox: ConnectionBox) {
+        guard !isStopped else {
+            connectionBox.connection.cancel()
+            return
+        }
         connectionBox.connection.start(queue: queue)
-        receiveHTTPRequest(on: connectionBox, state: HTTPConnectionParseState())
+        let id = UUID()
+        do {
+            try registry.register(id: id, now: now())
+        } catch {
+            // Resource cap reached: refuse explicitly rather than let a stuck
+            // peer silently hold a slot forever.
+            sendJSONError(statusCode: 503, message: "Companion server is busy; try again.", on: connectionBox)
+            return
+        }
+        let context = LANConnectionContext(id: id, box: connectionBox, parseState: HTTPConnectionParseState())
+        contexts[id] = context
+        connectionBox.connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .cancelled, .failed:
+                // Client disconnected: cancel its request task and free the slot.
+                self?.teardownConnection(id: id)
+            default:
+                break
+            }
+        }
+        scheduleIdleTimeout(for: id)
+        receiveHTTPRequest(context: context)
     }
 
-    private func receiveHTTPRequest(on connectionBox: ConnectionBox, state: HTTPConnectionParseState) {
-        connectionBox.connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] chunk, _, isComplete, error in
+    /// Re-arms a per-connection deadline. Each read refreshes `lastActivity`, so a
+    /// live-but-slow peer is never evicted; a silent one is cancelled after the
+    /// configured idle timeout. Implemented with `asyncAfter` (no blocking sleep).
+    private func scheduleIdleTimeout(for id: UUID) {
+        queue.asyncAfter(deadline: .now() + registry.idleTimeoutSeconds) { [weak self] in
+            guard let self, !self.isStopped, self.contexts[id] != nil else { return }
+            if self.registry.isIdle(id: id, now: self.now()) {
+                self.teardownConnection(id: id)
+            } else {
+                self.scheduleIdleTimeout(for: id)
+            }
+        }
+    }
+
+    /// Drops registry bookkeeping and cancels request tasks, but does not cancel
+    /// the socket (used when a response still needs to flush).
+    @discardableResult
+    private func forgetConnection(id: UUID) -> [UUID] {
+        let tokens = registry.remove(id: id)
+        contexts.removeValue(forKey: id)
+        cancelRequestTasks(tokens: tokens)
+        return tokens
+    }
+
+    /// Full teardown for a disconnect or read error: bookkeeping + socket cancel.
+    private func teardownConnection(id: UUID) {
+        let box = contexts[id]?.connectionBox
+        forgetConnection(id: id)
+        box?.connection.cancel()
+    }
+
+    private func cleanupAllConnections() {
+        let tokens = registry.removeAll()
+        for context in contexts.values {
+            context.connectionBox.connection.cancel()
+        }
+        contexts.removeAll()
+        cancelRequestTasks(tokens: tokens)
+    }
+
+    private func cancelRequestTasks(tokens: [UUID]) {
+        for token in tokens {
+            requestTasks.removeValue(forKey: token)?.cancel()
+        }
+    }
+
+    private func rejectAndClose(statusCode: Int, message: String, context: LANConnectionContext) {
+        registry.transition(id: context.id, to: .closing, now: now())
+        sendJSONError(statusCode: statusCode, message: message, on: context.connectionBox)
+        // Do not cancel the socket here: let sendResponse's completion flush it.
+        forgetConnection(id: context.id)
+    }
+
+    private func finishRequest(
+        token: UUID,
+        connectionID: UUID,
+        response: (statusCode: Int, contentType: String, body: Data),
+        context: LANConnectionContext
+    ) {
+        requestTasks.removeValue(forKey: token)
+        registry.endRequest(id: connectionID)
+        guard !isStopped, contexts[connectionID] != nil else {
+            // Client disconnected / server stopped while the handler was running.
+            // Never send a response and never let an import continue on this socket.
+            context.connectionBox.connection.cancel()
+            return
+        }
+        registry.transition(id: connectionID, to: .closing, now: now())
+        sendResponse(
+            statusCode: response.statusCode,
+            contentType: response.contentType,
+            body: response.body,
+            on: context.connectionBox
+        )
+        forgetConnection(id: connectionID)
+    }
+
+    // MARK: Request receive loop
+
+    private func receiveHTTPRequest(context: LANConnectionContext) {
+        let id = context.id
+        context.connectionBox.connection.receive(
+            minimumIncompleteLength: 1,
+            maximumLength: 65_536
+        ) { [weak self] chunk, _, isComplete, error in
             guard let self else {
-                connectionBox.connection.cancel()
+                context.connectionBox.connection.cancel()
+                return
+            }
+            guard !self.isStopped, self.contexts[id] != nil else {
+                context.connectionBox.connection.cancel()
                 return
             }
             if error != nil {
-                connectionBox.connection.cancel()
+                self.teardownConnection(id: id)
                 return
             }
 
+            self.registry.touch(id: id, now: self.now())
+            self.registry.transition(id: id, to: .reading, now: self.now())
+
             var result: LANCompanionHTTPParser.Result = .needMoreData
             if let chunk, !chunk.isEmpty {
-                result = state.parser.receive(chunk)
+                result = context.parseState.parser.receive(chunk)
             }
             if case .needMoreData = result, isComplete {
-                result = state.parser.finish()
+                result = context.parseState.parser.finish()
             }
 
             switch result {
             case .request(let parsed):
                 let handler = self.requestHandler
-                Task {
+                guard let token = self.registry.beginRequest(id: id, now: self.now()) else {
+                    self.teardownConnection(id: id)
+                    return
+                }
+                let task = Task { [weak self] in
                     let response = await handler(
                         parsed.method,
                         parsed.target,
                         parsed.headers,
                         parsed.body
                     )
+                    guard let self else { return }
                     self.queue.async {
-                        self.sendResponse(
-                            statusCode: response.statusCode,
-                            contentType: response.contentType,
-                            body: response.body,
-                            on: connectionBox
+                        self.finishRequest(
+                            token: token,
+                            connectionID: id,
+                            response: response,
+                            context: context
                         )
                     }
                 }
+                self.requestTasks[token] = task
                 return
 
             case .failure(let failure):
-                self.sendJSONError(
-                    statusCode: failure.statusCode,
-                    message: failure.message,
-                    on: connectionBox
-                )
+                self.rejectAndClose(statusCode: failure.statusCode, message: failure.message, context: context)
                 return
 
             case .needMoreData:
                 if isComplete {
-                    self.sendJSONError(
-                        statusCode: 400,
-                        message: "Incomplete HTTP request",
-                        on: connectionBox
-                    )
+                    self.rejectAndClose(statusCode: 400, message: "Incomplete HTTP request", context: context)
                     return
                 }
-                self.receiveHTTPRequest(on: connectionBox, state: state)
+                self.receiveHTTPRequest(context: context)
             }
         }
     }
@@ -881,6 +1118,7 @@ private final class NWListenerCoordinator: @unchecked Sendable {
         case 404: reason = "Not Found"
         case 413: reason = "Payload Too Large"
         case 431: reason = "Request Header Fields Too Large"
+        case 499: reason = "Client Closed Request"
         case 501: reason = "Not Implemented"
         case 503: reason = "Service Unavailable"
         default: reason = "Error"
@@ -905,6 +1143,21 @@ private final class NWListenerCoordinator: @unchecked Sendable {
 private final class ConnectionBox: @unchecked Sendable {
     let connection: NWConnection
     init(_ connection: NWConnection) { self.connection = connection }
+}
+
+/// Per-connection bookkeeping. `NWListenerCoordinator.queue` is serial and is the
+/// only place these fields are mutated, so no internal locking is needed; the
+/// `@unchecked Sendable` documents that confinement for `@Sendable` callbacks.
+private final class LANConnectionContext: @unchecked Sendable {
+    let id: UUID
+    let connectionBox: ConnectionBox
+    var parseState: HTTPConnectionParseState
+
+    init(id: UUID, box: ConnectionBox, parseState: HTTPConnectionParseState) {
+        self.id = id
+        self.connectionBox = box
+        self.parseState = parseState
+    }
 }
 
 /// Mutable parsing state for one `NWConnection`.
