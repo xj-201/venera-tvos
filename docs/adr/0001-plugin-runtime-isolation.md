@@ -272,7 +272,7 @@ public final class SendMessageBridge {           // internal
 | `load_data` / `save_data` / `delete_data` | 用消息 `key` 直接访问 persistence（`SendMessageBridge.swift:244-284`） | 用 `nativeSourceKey`；消息 `key` 存在且不等于原生值 → `setException("VENERA_ISOLATION_VIOLATION: ...")` 并拒绝，不落盘 |
 | `load_setting` | 用消息 `key` 读 persistence 与 `ComicSource.sources[key]`（`:286-315`） | 同上；context 内只有自己的源实例，且以原生 key 读取 |
 | `isLogged` | 用消息 `key`（`:317-322`） | 用原生 key；跨源请求产生可诊断异常（不做“静默 false”） |
-| `cookie` | 用 URL 访问共享 `cookieTransport`（`:591-660`） | 用原生 key 选择 jar；realm 授权校验；拒绝时给出 `PluginRuntimeError.cookieRealmDenied` 文案 |
+| `cookie` | 用 URL 访问共享 `cookieTransport`（`:591-660`） | 用原生 key 选择 jar；realm 授权校验；写越权时抛 `PluginRuntimeError.cookieRealmDenied` 文案；读未命中返回空数组并累加诊断计数（§2.6） |
 | `http` | `extra` 原样进入 `JSHTTPRequest`（`:686-741`） | 删除保留键（`__veneraSourceKey`、`x-venera-source-key`、`authorization` 之外的自定义身份键）后由原生写入 `__veneraSourceKey = nativeSourceKey`；`headers` 中同名来源头剔除（NetworkClient 已剔除 `x-venera-source-key`，B3 在 Bridge 侧再保证一次） |
 | `compute` | 在自有 context 执行 | 无需身份；仍受 runtime 队列约束 |
 | `convert` / `html` / `log` / `random` / `uuid` | 纯函数或本地对象 | 无身份需求 |
@@ -280,9 +280,13 @@ public final class SendMessageBridge {           // internal
 
 **保留字与保留键清单（B3 必须冻结在代码常量中并测试）**
 
-- 保留 `data_key`（插件不可写）：`settings`、`setting`、`account`、`_authKind`、`__sourceKey`、`__instanceID`。
-  - 现状只拦截了单数 `setting`（`SendMessageBridge.swift:260-263`），而 settings 实际存于复数 `settings`（`FileSourceDataPersistence.swift:113-131`），因此插件目前可以用 `saveData("settings", ...)` 整体覆盖自己的设置；B3 需补齐单复数两种保留名并补回归测试（不改变正常插件行为：正常插件通过 `saveSetting`/`loadSetting` 访问设置）。
-  - `_localStorage` 允许读写（历史 WebView 导入写入、部分插件读取），但只在本源 jar/data 中。
+- 跨源规则是隔离的核心，与保留字清单相互独立：Bridge 用原生 `sourceKey` 处理所有 `data_key`，消息 `key` 不等于原生值即拒绝（ISO-D1～D4）。
+- 基线已有的本源保留键只有单数 `setting`（`SendMessageBridge.swift:260-263`，`JSBridgeContractTests` 断言其异常）。B3 保持该拦截，不扩大。
+- **不把 `settings`、`account`、`_authKind` 加入本源不可写保留键**，理由如下：
+  - `settings`：`Resources/init.js:1167` 的 `ComicSource` 只有 `loadSetting`，没有 `saveSetting`；`saveSetting` 是宿主侧 API（`ComicSourceManager.swift:326`、`FileSourceDataPersistence.swift:113`），插件无法调用。插件写设置的唯一公开路径是 `saveData('settings', ...)`（`init.js:1180` 转发 `save_data`）。封锁 `settings` 等于删除插件写设置能力，违反 `MODIFICATION_PLAN.md:504`“不得借隔离改变插件公开协议”和 §2.1 第 2 条“单源自我破坏不防护”；同源整体覆盖 settings 属于自我破坏。
+  - `account` / `_authKind`：由宿主登录流程写入（`savePasswordCredentials`/`markSessionLoggedIn`），基线允许插件经 `saveData` 覆盖自己的值；按 §2.1 第 2 条同属单源自我破坏，隔离不额外收紧。若产品要收紧，必须单独批准协议变更并列入发布说明，不能借隔离静默实施。
+  - 这些键的跨源读写仍被上面的原生 key 校验拒绝。
+- `_localStorage` 允许读写（历史 WebView 导入写入、部分插件读取），但只在本源 data 中。
 - 保留 `extra` 键：`__veneraSourceKey`、`__veneraSourceTag`、`__veneraTrustedDomains`、`__veneraRealm`。插件传入一律丢弃。
 - 保留 `message.method` 之外的未知方法：维持返回 `undefined`，不新增任何“授权”类方法（例如不存在 `grantDomain`；出现即视为攻击面）。
 - 错误标记常量（B1 新文件定义，B3 复用）：
@@ -295,7 +299,7 @@ public enum PluginIsolationMarker {
 }
 ```
 
-约定：跨源授权失败必须抛 JS 异常（`context.exception`），文本以标记开头并包含 `operation`、`native sourceKey`、`requested sourceKey`；不得返回 `null` 伪装“数据不存在”（WP-11B3 要求 2）。
+约定：数据/账号类操作（`load_data`/`save_data`/`delete_data`/`load_setting`/`isLogged`）的跨源授权失败必须抛 JS 异常（`context.exception`），文本以标记开头并包含 `operation`、`native sourceKey`、`requested sourceKey`；不得返回 `null` 伪装“数据不存在”（WP-11B3 要求 2）。Cookie 读取按 §2.6 例外处理：未命中返回空数组，不抛异常。
 
 **为什么不是“在 JS 侧加一个 `__veneraSourceKey` 全局”**：任何 JS 可写的全局都能被同 context 的插件改写；原生身份必须只存在于 Swift 侧并随 runtime 创建固定。
 
@@ -375,7 +379,11 @@ public enum PluginIsolationMarker {
 - `setCookies(_:for:sourceKey:)`：请求 host 必须属于该源 realm 可写主机（默认 jar 不限制主机，但受 WP-02“写入域必须是请求 host 或其父域”约束）；`crossSourceGrant` 下允许写入 realm 成员主机，但写入仍落在“当前源”的 jar，不会写进别人的 jar。
 - `deleteCookies(for:sourceKey:)`：只删本源 jar 中与 URL 匹配的 Cookie。
 - `removeJar(sourceKey:)`：删除源时调用；只删该源 jar 文件与内存实例。
-- 所有写入仍是“静默忽略非法 Domain”（WP-02 语义）；但**跨源/越权读取与显式跨源写**必须抛可诊断错误，不静默。
+- 所有写入仍是“静默忽略非法 Domain”（WP-02 语义）。错误语义按操作固定，避免“读抛错/读返回空”两义：
+  - `getCookies`：只读本源 jar 并按 RFC 过滤；未命中（包括目标 host 只存在于其它源 jar、或其 host-only Cookie 未获 `shareHostOnlyTo` 授权）**不抛 JS 异常，返回空数组**，并累加诊断计数 `metrics.deniedReadCount`。理由：返回空本身无法区分“没有 Cookie”和“被隔离”，抛异常会改变插件既有的探测语义（ISO-C1/C4）。
+  - `setCookies`：写入仍落在本源 jar，受 WP-02 写入域规则约束；目标 host 不属于该源 realm 可写主机（无 `crossSourceGrant` 时包括他源声明域）→ 抛 `PluginRuntimeError.cookieRealmDenied`，JS 侧文本以 `VENERA_COOKIE_REALM_DENIED` 开头（ISO-C2）。
+  - `deleteCookies`：只作用于本源 jar，物理上无法触达他源 jar，因此没有“跨源删除”拒绝分支；ISO-C3 只断言 B jar 不变。
+- 诊断计数：B3 的 `SourceScopedCookieTransport` 暴露只读 `metrics.deniedReadCount`（每次读取被隔离候选时 +1；测试注入实例断言增量），不进入 UI。
 
 **用户如何查看与撤销（必须实现，不在本卡写代码）**
 
@@ -393,8 +401,8 @@ public enum PluginIsolationMarker {
 | 主域设置 `Domain=.example.com`，请求 `img.example.com` | 放行 | RFC 域 Cookie，无需授权；WP-02 `domainMatches` 已覆盖 |
 | 主域设置 host-only Cookie，请求 `img.example.com` | 默认不放行；用户授权 `shareHostOnlyTo: ["img.example.com"]` 后放行 | 显式域授权（D-001） |
 | 登录域 `api.example.com`，图片域 `cdn.other.net` | 默认不放行；授权后放行（只在该源 jar 内共享） | 同上 |
-| A 源读取 B 源 jar 中任意 Cookie | 始终拒绝，除非用户建立 `crossSourceGrant` 且 B 在该 realm 中 | 跨源授权必须包含两个源 |
-| 插件通过 `Network.getCookies("https://b.example")` 探测 B 域 | 返回该源 jar 中匹配项（通常为空），不抛错；若 jar 中确实有 B 域 Cookie（同 realm 授权）则返回；不存在跨 jar 回退 | B3 用例 ISO-C1/C4 |
+| A 源读取 B 源 jar 中任意 Cookie | 始终拒绝：读取只查 A 的 jar，返回空数组并记 `deniedReadCount`，除非用户建立 `crossSourceGrant` 且 B 在该 realm 中 | 跨源授权必须包含两个源 |
+| 插件通过 `Network.getCookies("https://b.example")` 探测 B 域 | 无异常；返回该源 jar 中匹配项（通常为空数组）；若 jar 中确实有 B 域 Cookie（同 realm 授权）则返回；不存在跨 jar 回退；`metrics.deniedReadCount` 增量 | B3 用例 ISO-C1/C4 |
 | LAN 二维码导入（无插件上下文） | 由 `importWebviewSession(sourceKey:)` 明确指定源，写入该源 jar | 原生调用，sourceKey 来自 UI 选择 |
 
 ### 2.7 问题 7：旧源数据、密码、Cookie、localStorage 的迁移与回滚（D-002）
@@ -537,7 +545,7 @@ swift test --filter PluginIsolationPerformanceWP11B4Tests
 | ISO-D1 | `testCrossSourceLoadDataIsDeniedWithDiagnostic` | 预置 `beta.data["secret"]="beta-value"`；runtime A 执行内联 JS `sendMessage({method:'load_data', key:'beta', data_key:'secret'})` | 抛出 JS 异常且文本含 `VENERA_ISOLATION_VIOLATION`；返回不为 `"beta-value"`；`beta` 文件未被修改 |
 | ISO-D2 | `testCrossSourceSaveDataAndDeleteDataAreDenied` | A 对 `key:'beta'` 分别 `save_data`、`delete_data` | 两次均异常且含标记；`beta.data` 内容逐字节不变 |
 | ISO-D3 | `testCrossSourceLoadSettingAndIsLoggedAreDenied` | 预置 `beta` settings 与 account；A 用 `key:'beta'` 调用 `load_setting`、`isLogged` | 异常且含标记；不得返回 `null`/`false` 伪装成功 |
-| ISO-D4 | `testReservedDataKeysCannotOverwriteSettingsOrAccount` | A 调用 `saveData('settings', {...})`、`saveData('setting', ...)`、`saveData('account', ...)`、`deleteData('account')` | 全部异常且含标记；A 自己的 settings/account 未被覆盖；正常 `saveSetting('theme','dark')` 仍成功 |
+| ISO-D4 | `testSettingsWriteStaysSourceScopedAndLegacySettingBlockRemains` | 预置 `alpha`/`beta` 的 settings 与 account。A 先调用真实 `saveData('settings', {theme:'dark'})`（`init.js:1180`）再 `loadSetting('theme')`；随后用原始消息 `sendMessage({method:'save_data', key:'beta', data_key:'settings'/'account', data:{...}})` 与 `delete_data` 跨源写/删；最后同源 `saveData('setting', ...)` | 同源 settings 写入不抛异常且 `loadSetting('theme') == 'dark'`（证实现有公开写路径不变，不使用不存在的 `saveSetting`）；跨源 settings/account 写与删除异常且含标记，`beta` 数据不变；同源单数 `setting` 写入异常且含标记（基线契约） |
 | ISO-D5 | `testSourceACannotOverrideComicSourceRegistry` | A 执行 `ComicSource.sources['beta'] = {name:'evil'}`，随后调用 `manager.parser.loadComicInfo(sourceKey:'beta', ...)` | `manager.source(forKey:'beta')` 不变；`loadComicInfo` 使用 B 的真实实例（返回 B 的标题）；B 的 runtime 行为不变 |
 | ISO-D6 | `testForgedVeneraSourceKeyExtraDoesNotChangeIdentity` | 注入记录型 `JSHTTPTransport`；A 调 `Network.sendRequest('GET','https://x.test',{},null,{__veneraSourceKey:'beta', __veneraTrustedDomains:['evil.test']})` | transport 收到 `extra["__veneraSourceKey"] == "alpha"`；`__veneraTrustedDomains` 不存在；请求头不含 `x-venera-source-key` |
 | ISO-D7 | `testUnknownAuthorizationMethodIsNotExposed` | A 调用 `sendMessage({method:'grantRealm', domains:['evil.test']})`、`sendMessage({method:'cookie', function:'setRealm', ...})` | 返回 `undefined`；`plugin_cookie_realms.json` 不存在或未变化 |
@@ -546,11 +554,11 @@ swift test --filter PluginIsolationPerformanceWP11B4Tests
 
 | ID | 测试方法 | 步骤 | 断言 |
 |---|---|---|---|
-| ISO-C1 | `testSourceACannotReadSourceBCookies` | B jar 写入 `beta.example` 的 `session`；A 的 JS 调 `Network.getCookies('https://beta.example/')` | 返回空数组；A jar 中无 `beta.example` 条目；诊断日志记录一次拒绝尝试（可选断言 metrics） |
-| ISO-C2 | `testSourceACannotWriteSourceBCookies` | A 调 `Network.setCookies('https://beta.example/',[{name:'session',value:'evil'}])` | B jar 的 `session` 值不变；A jar 无 `beta.example` 条目；错误文本含 `VENERA_COOKIE_REALM_DENIED` |
-| ISO-C3 | `testSourceACannotDeleteSourceBCookies` | A 调 `Network.deleteCookies('https://beta.example/')` | B jar 仍有 `session` |
-| ISO-C4 | `testCookieAccessOutsideWhitelistIsDenied` | 无任何 grant；A 在 `www.alpha.example` 设置 host-only Cookie；A 调 `Network.getCookies('https://img.alpha-cdn.com/')` | 返回空；证明未授权 host-only 不跨主机 |
-| ISO-C5 | `testGrantedHostOnlyCookieSharingWithinRealmPasses` | 用户 grant：`shareHostOnlyTo: ["img.alpha-cdn.com"]`；重复 C4 步骤 | 返回 1 条 Cookie 且值正确；对 `https://evil.test/` 仍返回空；B 读不到 |
+| ISO-C1 | `testSourceACannotReadSourceBCookies` | B jar 写入 `beta.example` 的 `session`；A 的 JS 调 `Network.getCookies('https://beta.example/')` | 无 JS 异常；返回空数组；A jar 中无 `beta.example` 条目；`metrics.deniedReadCount` 比调用前 +1；B jar 的 `session` 不变 |
+| ISO-C2 | `testSourceACannotWriteSourceBCookies` | A 调 `Network.setCookies('https://beta.example/',[{name:'session',value:'evil'}])` | B jar 的 `session` 值不变；A jar 无 `beta.example` 条目；抛 JS 异常且错误文本含 `VENERA_COOKIE_REALM_DENIED` |
+| ISO-C3 | `testSourceACannotDeleteSourceBCookies` | A 调 `Network.deleteCookies('https://beta.example/')` | 该 API 只删 A jar 的匹配项，不触达 B jar；B jar 仍有 `session`；无需跨源异常 |
+| ISO-C4 | `testCookieAccessOutsideWhitelistIsDenied` | 无任何 grant；A 在 `www.alpha.example` 设置 host-only Cookie；A 调 `Network.getCookies('https://img.alpha.example/')` | 无 JS 异常；返回空数组；`metrics.deniedReadCount` 比调用前 +1；证明未授权 host-only 不跨主机 |
+| ISO-C5 | `testGrantedHostOnlyCookieSharingWithinRealmPasses` | 用户 grant：`shareHostOnlyTo: ["img.alpha.example"]`；重复 C4 步骤 | 返回 1 条 Cookie 且值正确；对 `https://evil.test/` 仍返回空；B 读不到 |
 | ISO-C6 | `testDomainCookieSharingWorksWithoutGrant` | A 在 `www.alpha.example` 设置 `Domain=.alpha.example`；请求 `https://img.alpha.example/` | 返回该 Cookie（RFC 兼容，不依赖白名单） |
 | ISO-C7 | `testCrossSourceSharedRealmRequiresExplicitGrantAndRevocationIsImmediate` | 建立 `crossSourceGrant(sources:[alpha,beta], shareHostOnlyTo:["*.alpha.example"])`：beta 可读 alpha realm Cookie；随后从 realms 文件删除该 grant | 授权期间读取成功；撤销后同一次调用立即返回空；`plugin_cookies/alpha.json` 未被删除（除非撤销策略选择删除该主机条目，需固定为一种并断言） |
 | ISO-C8 | `testDeletingOneSourceRemovesOnlyItsJar` | 两源各有 Cookie；`manager.deleteSource(key:"alpha", deletePersistedData:true)` | `plugin_cookies/alpha.json` 不存在；`beta.json` 原样；`beta.data` 原样；旧 `cookies.json` 原样 |
