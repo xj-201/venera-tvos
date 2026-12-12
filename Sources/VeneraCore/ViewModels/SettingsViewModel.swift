@@ -1,6 +1,17 @@
 import Foundation
 import Observation
 
+/// Injectable script-text reader. Defaults to reading the descriptor's `filePath`;
+/// tests replace it to observe that no disk I/O happens on the main actor.
+public typealias SourceScriptTextLoader = @Sendable (String) async -> String?
+
+/// Minimal, `Sendable` snapshot captured before computing supported display fields
+/// off the main actor. We never capture live descriptors across the actor hop.
+private struct SupportedFieldsSourceSnapshot: Sendable {
+    let key: String
+    let filePath: String
+}
+
 /// ViewModel managing installed `.js` comic sources, per-source settings & accounts,
 /// online image cache limits/clearing, default reading mode, and the LAN QR companion server.
 ///
@@ -13,6 +24,15 @@ public final class SettingsViewModel {
     private let imageCache: ImageCacheService
     private let lanServer: LANCompanionServer
     private let userDefaultsSuiteName: String?
+    private let scriptTextLoader: SourceScriptTextLoader
+
+    /// Incremented on every `updateSources` call; a background computation is only
+    /// applied if its generation still matches when it returns to the main actor.
+    private var sourcesGeneration: UInt64 = 0
+
+    /// Test hook: counts background apply attempts (including stale ones rejected by
+    /// the generation guard) so tests can deterministically wait for completion.
+    private(set) var supportedFieldsApplyAttempts: UInt64 = 0
 
     private static let maxCacheMBDefaultsKey = ImageCachePreferences.maxCacheSizeMBKey
     private static let readingModeDefaultsKey = ReaderPreferenceKeys.readingMode
@@ -91,13 +111,17 @@ public final class SettingsViewModel {
         networkClient: NetworkClient,
         imageCache: ImageCacheService,
         lanServer: LANCompanionServer,
-        userDefaultsSuiteName: String? = nil
+        userDefaultsSuiteName: String? = nil,
+        scriptTextLoader: SourceScriptTextLoader? = nil
     ) {
         self.sourceManager = sourceManager
         self.networkClient = networkClient
         self.imageCache = imageCache
         self.lanServer = lanServer
         self.userDefaultsSuiteName = userDefaultsSuiteName
+        self.scriptTextLoader = scriptTextLoader ?? { path in
+            (try? String(contentsOfFile: path, encoding: .utf8))
+        }
 
         let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         let storedMB = defaults.integer(forKey: Self.maxCacheMBDefaultsKey)
@@ -190,24 +214,53 @@ public final class SettingsViewModel {
 
     // MARK: - Source List Sync & Operations
 
+    /// Synchronous entry point used by `AppViewModel.refreshSources` (including source
+    /// reordering). Disk reads are moved to a background task so reordering sources no
+    /// longer re-reads every script on the main actor.
     public func updateSources(
         _ allSources: [ComicSourceDescriptor],
         loadErrors: [String: String]
     ) {
         sources = allSources
         sourceLoadErrors = loadErrors
-        var supportedMap: [String: [ComicListDisplayField]] = [:]
+
+        sourcesGeneration &+= 1
+        let generation = sourcesGeneration
+
+        // Install an I/O-free, safe default for every source so SwiftUI body evaluation
+        // never blocks on disk while the real values are computed in the background.
+        var defaults: [String: [ComicListDisplayField]] = [:]
         for source in allSources {
-            let scriptText = source.filePath.isEmpty
-                ? nil
-                : (try? String(contentsOfFile: source.filePath, encoding: .utf8))
-            supportedMap[source.key] = ComicListDisplayPreferences.supportedDisplayFields(
-                for: source.key,
-                scriptText: scriptText
-            )
+            defaults[source.key] = ComicListDisplayPreferences.supportedDisplayFields(for: source.key)
         }
-        supportedFieldsBySourceKey = supportedMap
+        supportedFieldsBySourceKey = defaults
+
+        let snapshot = allSources.map {
+            SupportedFieldsSourceSnapshot(key: $0.key, filePath: $0.filePath)
+        }
+        let loader = scriptTextLoader
+        Task.detached(priority: .utility) { [self, snapshot, loader, generation] in
+            var computed: [String: [ComicListDisplayField]] = [:]
+            for source in snapshot {
+                let scriptText = source.filePath.isEmpty ? nil : await loader(source.filePath)
+                computed[source.key] = ComicListDisplayPreferences.supportedDisplayFields(
+                    for: source.key,
+                    scriptText: scriptText
+                )
+            }
+            await self.applySupportedFields(computed, generation: generation)
+        }
         refreshAuthStates()
+    }
+
+    /// Applies background results only when they still belong to the newest source list.
+    private func applySupportedFields(
+        _ fields: [String: [ComicListDisplayField]],
+        generation: UInt64
+    ) {
+        supportedFieldsApplyAttempts &+= 1
+        guard generation == sourcesGeneration else { return }
+        supportedFieldsBySourceKey = fields
     }
 
     public func refreshAuthStates() {
@@ -552,16 +605,10 @@ public final class SettingsViewModel {
         if let cached = supportedFieldsBySourceKey[trimmed] {
             return cached
         }
-        let descriptor = sources.first { $0.key == trimmed }
-        let scriptText = (descriptor?.filePath.isEmpty == false)
-            ? (try? String(contentsOfFile: descriptor!.filePath, encoding: .utf8))
-            : nil
-        let resolved = ComicListDisplayPreferences.supportedDisplayFields(
-            for: trimmed,
-            scriptText: scriptText
-        )
-        supportedFieldsBySourceKey[trimmed] = resolved
-        return resolved
+        // Never read a script from disk while a SwiftUI view body is being evaluated.
+        // `updateSources` precomputes this map off the main actor and installs I/O-free
+        // defaults synchronously, so a cache miss simply returns the safe default.
+        return ComicListDisplayField.selectableCases
     }
 
     public func listDisplayFields(for sourceKey: String?) -> [ComicListDisplayField] {

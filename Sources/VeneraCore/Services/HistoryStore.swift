@@ -1,5 +1,29 @@
 import Foundation
 
+/// One metadata refresh instruction for the batched history update API.
+/// Only title/subtitle/cover are refreshed; reading progress is never included.
+public struct HistoryMetadataUpdate: Sendable {
+    public let comicId: String
+    public let sourceKey: String
+    public let title: String
+    public let subtitle: String?
+    public let cover: String
+
+    public init(
+        comicId: String,
+        sourceKey: String,
+        title: String,
+        subtitle: String?,
+        cover: String
+    ) {
+        self.comicId = comicId
+        self.sourceKey = sourceKey
+        self.title = title
+        self.subtitle = subtitle
+        self.cover = cover
+    }
+}
+
 /// Abstraction over reading-history persistence so the default JSON store
 /// can later be swapped for a SwiftData or SQLite backend without changing callers.
 public protocol HistoryStorageBackend: Sendable {
@@ -216,6 +240,41 @@ public actor HistoryStore {
         itemsByID[key] = existing
         try await persist()
         return existing
+    }
+
+    /// Applies a batch of metadata refreshes with a single persistence write.
+    ///
+    /// Mirrors `removeItems` write amplification semantics: the in-memory map is
+    /// mutated fully before `persist()` is called at most once. Identical refreshes
+    /// are ignored so a no-op batch performs zero writes. Chapter/page progress,
+    /// `chapterId`, `chapterTitle`, `lastReadAt` and `readEpisodes` are preserved.
+    @discardableResult
+    public func updateMetadataBatch(_ updates: [HistoryMetadataUpdate]) async throws -> [HistoryItem] {
+        guard !updates.isEmpty else { return [] }
+        try await ensureLoaded()
+
+        var applied: [HistoryItem] = []
+        var changed = false
+        for update in updates {
+            let key = Self.compositeID(comicId: update.comicId, sourceKey: update.sourceKey)
+            guard var existing = itemsByID[key] else { continue }
+            let newSubtitle = update.subtitle ?? ""
+            guard existing.title != update.title ||
+                    existing.subtitle != newSubtitle ||
+                    existing.cover != update.cover else {
+                continue
+            }
+            existing.title = update.title
+            existing.subtitle = newSubtitle
+            existing.cover = update.cover
+            itemsByID[key] = existing
+            applied.append(existing)
+            changed = true
+        }
+        if changed {
+            try await persist()
+        }
+        return applied
     }
 
     /// Deletes a single comic's reading history entry.

@@ -18,6 +18,11 @@ public final class HistoryViewModel {
     private var allLoadedItems: [HistoryItem] = []
     private var disabledSourceKeys: Set<String> = []
 
+    /// Bounds concurrent `loadComicInfo` calls. A long history list must not fan out
+    /// unbounded JS/network work on tvOS; four in flight balances refresh latency
+    /// against JSEngine and network pressure while keeping the UI responsive.
+    private static let metadataRefreshConcurrencyLimit = 4
+
     public var hiddenDisabledCount: Int {
         max(0, totalStoredCount - items.count)
     }
@@ -82,6 +87,8 @@ public final class HistoryViewModel {
     }
 
     /// Refreshes title, subtitle, and cover from comic sources while preserving reading progress.
+    /// Details are loaded with bounded concurrency; all changed metadata is written back
+    /// in one batch instead of one full-file rewrite per history entry.
     public func refreshAllMetadata() async {
         guard !isRefreshingMetadata else { return }
         isRefreshingMetadata = true
@@ -89,24 +96,77 @@ public final class HistoryViewModel {
         defer { isRefreshingMetadata = false }
 
         let snapshot = items
+        var eligible: [HistoryItem] = []
         for entry in snapshot {
-            guard await sourceManager.source(forKey: entry.sourceKey)?.isEnabled == true else {
-                continue
-            }
-            if let details = try? await sourceManager.parser.loadComicInfo(
-                sourceKey: entry.sourceKey,
-                comicId: entry.comicId
-            ) {
-                _ = try? await historyStore.updateMetadata(
-                    comicId: entry.comicId,
-                    sourceKey: entry.sourceKey,
-                    title: details.title,
-                    subtitle: details.subtitle ?? details.findAuthor(),
-                    cover: details.cover
-                )
+            if await sourceManager.source(forKey: entry.sourceKey)?.isEnabled == true {
+                eligible.append(entry)
             }
         }
+        guard !eligible.isEmpty else {
+            await load()
+            return
+        }
 
+        let parser = sourceManager.parser
+        let limit = Self.metadataRefreshConcurrencyLimit
+        let updates = await withTaskGroup(
+            of: HistoryMetadataUpdate?.self,
+            returning: [HistoryMetadataUpdate].self
+        ) { group in
+            var iterator = eligible.makeIterator()
+            var inFlight = 0
+            var collected: [HistoryMetadataUpdate] = []
+
+            // Best-effort per item matches the previous behavior: an unavailable source
+            // leaves that entry's stored metadata untouched.
+            while inFlight < limit, let entry = iterator.next() {
+                group.addTask {
+                    guard let details = try? await parser.loadComicInfo(
+                        sourceKey: entry.sourceKey,
+                        comicId: entry.comicId
+                    ) else { return nil }
+                    return HistoryMetadataUpdate(
+                        comicId: entry.comicId,
+                        sourceKey: entry.sourceKey,
+                        title: details.title,
+                        subtitle: details.subtitle ?? details.findAuthor(),
+                        cover: details.cover
+                    )
+                }
+                inFlight += 1
+            }
+            while let result = await group.next() {
+                inFlight -= 1
+                if let update = result {
+                    collected.append(update)
+                }
+                if let entry = iterator.next() {
+                    group.addTask {
+                        guard let details = try? await parser.loadComicInfo(
+                            sourceKey: entry.sourceKey,
+                            comicId: entry.comicId
+                        ) else { return nil }
+                        return HistoryMetadataUpdate(
+                            comicId: entry.comicId,
+                            sourceKey: entry.sourceKey,
+                            title: details.title,
+                            subtitle: details.subtitle ?? details.findAuthor(),
+                            cover: details.cover
+                        )
+                    }
+                    inFlight += 1
+                }
+            }
+            return collected
+        }
+
+        if !updates.isEmpty {
+            do {
+                try await historyStore.updateMetadataBatch(updates)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
         await load()
     }
 }
