@@ -115,7 +115,7 @@ WP-02 已修正 Cookie 作用域规则（`CookieStore.ScopeTests`），WP-07A �
 
 ### 2.3 问题 3：`ComicSourceParser` 如何保留外观接口并按 sourceKey 路由
 
-现状证据：`ComicSourceParser` 的全部业务方法第一个参数就是 `sourceKey`（`ComicSourceParser.swift:258-1100`，例如 `login(sourceKey:account:password:)`、`search(sourceKey:...)`、`loadComicInfo(sourceKey:comicId:)`、`getImageLoadingConfig(sourceKey:...)`）。ViewModel 通过 `sourceManager.parser.<method>(sourceKey: source.key, ...)` 调用（Bookshelf/ComicDetail/Comments/Discover/History 共 57 处），**没有任何 ViewModel 直接持有 `JSContext` 或 `JSEngine`**。
+现状证据：`ComicSourceParser` 的全部业务方法第一个参数就是 `sourceKey`（`ComicSourceParser.swift:258-1100`，例如 `login(sourceKey:account:password:)`、`search(sourceKey:...)`、`loadComicInfo(sourceKey:comicId:)`、`getImageLoadingConfig(sourceKey:...)`）。ViewModel 通过 `sourceManager.parser.<method>(sourceKey: source.key, ...)` 调用（Bookshelf 13、ComicDetail 9、Comments 6、Discover 11、Reader 2、Settings 5，共 46 处/6 个文件），**没有任何 ViewModel 直接持有 `JSContext` 或 `JSEngine`**。
 
 因此外观接口可以原样保留，只把类内部从“持有单 engine”改为“持有 registry + 按 key 取租约”：
 
