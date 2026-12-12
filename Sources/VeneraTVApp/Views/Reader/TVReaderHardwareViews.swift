@@ -822,6 +822,37 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     private var pendingJumpRequest: (pageIndex: Int, token: UUID)?
     private var lastReportedPage: Int = 0
 
+    // WP-09A: layout change versions. `widthVersion` follows the resolved
+    // column width (widthRatio + bounds.width); `ratioVersion` follows the
+    // per-page aspect ratios. `applied*` record what slotHeightConstraints
+    // already reflect, so a no-op configure/layout does no whole-chapter work.
+    private var appliedColumnWidth: CGFloat = 0
+    private var widthVersion: Int = 0
+    private var ratioVersion: Int = 0
+    private var appliedWidthVersion: Int = -1
+    private var appliedRatioVersion: Int = -1
+
+    /// Data-free state signature so state changes can be detected without
+    /// comparing potentially large `.loaded(Data)` payloads.
+    private enum SlotStateSignature: Equatable {
+        case idle
+        case loading
+        case loaded
+        case failed(String)
+
+        init(_ state: ReaderPageLoadState) {
+            switch state {
+            case .idle: self = .idle
+            case .loading: self = .loading
+            case .loaded: self = .loaded
+            case .failed(let message): self = .failed(message)
+            }
+        }
+    }
+
+    private var appliedSlotStates: [Int: SlotStateSignature] = [:]
+    private var lastAppliedWindow: ReaderWindowPolicy.Window = .empty
+
     private var isZoomed: Bool = false
     private var currentZoomScale: CGFloat = 1.0
     private var panOffset: CGSize = .zero
@@ -932,7 +963,9 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        recalculateAllSlotHeights()
+        // Version-gated: a plain bounds change with the same resolved width no
+        // longer walks every slot height constraint on the chapter.
+        recalculateSlotHeightsIfNeeded()
         attemptPendingJumpIfReady()
     }
 
@@ -986,15 +1019,25 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             pendingJumpRequest = jumpRequest
         }
 
-        let ratioChanged = abs(self.widthRatio - widthRatio) > 0.001
+        let widthRatioChanged = abs(self.widthRatio - widthRatio) > 0.001
         let chapterChanged = self.currentChapterId != chapterId || self.pageCount != pageCount
 
         self.widthRatio = WebtoonWidthPreset.clampedRatio(widthRatio)
+
+        // Aspect ratios arrive a page at a time. Record only indices that
+        // actually changed so a ratio-only update can touch those slots alone.
+        var changedRatioIndices = Set<Int>()
         for (idx, ratio) in pageAspectRatios where ratio > 0 {
-            knownAspectRatios[idx] = ratio
+            if knownAspectRatios[idx] != ratio {
+                knownAspectRatios[idx] = ratio
+                changedRatioIndices.insert(idx)
+            }
+        }
+        if !changedRatioIndices.isEmpty {
+            ratioVersion += 1
         }
 
-        if ratioChanged, let existingConstraint = stackWidthConstraint {
+        if widthRatioChanged, let existingConstraint = stackWidthConstraint {
             existingConstraint.isActive = false
             let updated = stackView.widthAnchor.constraint(
                 equalTo: scrollView.frameLayoutGuide.widthAnchor,
@@ -1007,8 +1050,18 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
         if chapterChanged {
             rebuildSlots(chapterId: chapterId, pageCount: pageCount, initialRatios: pageAspectRatios)
-        } else if ratioChanged {
-            recalculateAllSlotHeights()
+        } else {
+            // A full recomputation is justified only by a column-width change.
+            let didFullRecalc = recalculateSlotHeightsIfNeeded()
+            if !didFullRecalc && !changedRatioIndices.isEmpty {
+                // Ratio-only arrival: refresh just the affected slots.
+                let indices = ReaderWindowPolicy.indicesNeedingHeightUpdate(
+                    changedRatioIndices: changedRatioIndices,
+                    count: slots.count
+                )
+                updateSlotHeights(for: indices)
+                appliedRatioVersion = ratioVersion
+            }
         }
 
         syncSlotStates(pageStates: pageStates)
@@ -1024,7 +1077,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             return
         }
 
-        recalculateAllSlotHeights()
+        recalculateSlotHeightsIfNeeded()
         zoomContainerView.layoutIfNeeded()
         scrollView.layoutIfNeeded()
 
@@ -1043,6 +1096,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         cancelAllImageTasks()
         loadedImageIndices.removeAll()
         measuredAspectRatioIndices.removeAll()
+        appliedSlotStates.removeAll()
         knownAspectRatios = initialRatios
         currentChapterId = chapterId
         self.pageCount = pageCount
@@ -1055,11 +1109,23 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         slots.removeAll()
         slotHeightConstraints.removeAll()
 
+        // Every slot is recreated with the current width/ratios, so the current
+        // versions are already reflected in the new constraints.
+        syncColumnWidthVersion()
+        appliedWidthVersion = widthVersion
+        appliedRatioVersion = ratioVersion
+        // Force the next syncSlotStates to reconcile images for this chapter
+        // (or the pending jump target) rather than reusing the previous window.
+        lastAppliedWindow = .empty
+
         let targetWidth = currentColumnWidth
         for index in 0..<pageCount {
+            // 视图层换算：策略层只处理 0-based slot index，漫画逻辑页码为 index + 1。
             let slot = WebtoonSlotView(pageNumber: index + 1)
-            let aspect = knownAspectRatios[index] ?? 0.72
-            let height = max(1, round(targetWidth / CGFloat(aspect)))
+            let height = CGFloat(ReaderWindowPolicy.slotHeight(
+                columnWidth: Double(targetWidth),
+                aspectRatio: knownAspectRatios[index]
+            ))
             let heightConstraint = slot.heightAnchor.constraint(equalToConstant: height)
             heightConstraint.isActive = true
 
@@ -1075,25 +1141,90 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     }
 
     private var currentColumnWidth: CGFloat {
-        let baseWidth = bounds.width > 0 ? bounds.width : 1920
-        return max(240, floor(baseWidth * CGFloat(widthRatio)))
+        CGFloat(ReaderWindowPolicy.clampedColumnWidth(
+            baseWidth: Double(bounds.width),
+            widthRatio: widthRatio
+        ))
+    }
+
+    /// Updates the width version when the resolved column width actually moves.
+    private func syncColumnWidthVersion() {
+        let width = currentColumnWidth
+        if ReaderWindowPolicy.heightNeedsUpdate(current: Double(appliedColumnWidth), proposed: Double(width)) {
+            appliedColumnWidth = width
+            widthVersion += 1
+        }
+    }
+
+    /// Recomputes every slot height only when the column-width version advanced.
+    /// - returns: `true` when a full recomputation was actually performed.
+    @discardableResult
+    private func recalculateSlotHeightsIfNeeded() -> Bool {
+        syncColumnWidthVersion()
+        guard ReaderWindowPolicy.shouldRecalculateAllHeights(
+            widthVersion: widthVersion,
+            appliedWidthVersion: appliedWidthVersion
+        ) else {
+            return false
+        }
+        recalculateAllSlotHeights()
+        appliedWidthVersion = widthVersion
+        appliedRatioVersion = ratioVersion
+        return true
+    }
+
+    /// Refreshes only the given 0-based slot indices (ratio-only arrivals).
+    private func updateSlotHeights(for indices: [Int]) {
+        guard !slots.isEmpty else { return }
+        let targetWidth = currentColumnWidth
+        for index in indices {
+            guard slotHeightConstraints.indices.contains(index) else { continue }
+            let proposed = CGFloat(ReaderWindowPolicy.slotHeight(
+                columnWidth: Double(targetWidth),
+                aspectRatio: knownAspectRatios[index]
+            ))
+            if ReaderWindowPolicy.heightNeedsUpdate(
+                current: Double(slotHeightConstraints[index].constant),
+                proposed: Double(proposed)
+            ) {
+                slotHeightConstraints[index].constant = proposed
+            }
+        }
     }
 
     private func recalculateAllSlotHeights() {
         guard !slots.isEmpty else { return }
         let targetWidth = currentColumnWidth
         for index in slots.indices {
-            let aspect = knownAspectRatios[index] ?? 0.72
-            let expectedHeight = max(1, round(targetWidth / CGFloat(aspect)))
-            if abs(slotHeightConstraints[index].constant - expectedHeight) > 0.5 {
-                slotHeightConstraints[index].constant = expectedHeight
+            let proposed = CGFloat(ReaderWindowPolicy.slotHeight(
+                columnWidth: Double(targetWidth),
+                aspectRatio: knownAspectRatios[index]
+            ))
+            if ReaderWindowPolicy.heightNeedsUpdate(
+                current: Double(slotHeightConstraints[index].constant),
+                proposed: Double(proposed)
+            ) {
+                slotHeightConstraints[index].constant = proposed
             }
         }
     }
 
     private func syncSlotStates(pageStates: [Int: ReaderPageLoadState]) {
-        for index in slots.indices {
+        guard !slots.isEmpty else { return }
+        // Resolve the active range once. Slots far outside the retained window
+        // are never walked; their state is reconciled when they scroll in.
+        let active = ReaderWindowPolicy.imageRetentionRange(
+            centerIndex: effectiveVisiblePageIndex,
+            count: slots.count
+        )
+        guard active.isValid else { return }
+
+        for index in active.lower...active.upper {
             let state = pageStates[index] ?? .idle
+            let signature = SlotStateSignature(state)
+            guard appliedSlotStates[index] != signature else { continue }
+            appliedSlotStates[index] = signature
+
             switch state {
             case .loading, .idle:
                 if slots[index].imageView.image == nil {
@@ -1107,30 +1238,43 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                 }
             }
         }
-        updateVisibleWindowImages()
+
+        // The baseline refreshed the whole visible window on every call.
+        // Reconcile only when the window actually moved.
+        if active != lastAppliedWindow {
+            updateVisibleWindowImages()
+        }
     }
 
+    /// 跳转 pending 时以跳转目标（0-based index）为中心，否则取滚动探测结果。
+    /// ReaderViewModel 侧同样使用 0-based index；页码 +1 只在视图显示时换算。
     private var effectiveVisiblePageIndex: Int {
         if let pending = pendingJumpRequest {
-            return max(0, min(max(0, slots.count - 1), pending.pageIndex))
+            return ReaderWindowPolicy.visibleIndex(rawIndex: pending.pageIndex, count: slots.count)
         }
         return computeCurrentVisiblePageIndex()
     }
 
     private func updateVisibleWindowImages() {
         guard !slots.isEmpty else { return }
-        let centerIndex = effectiveVisiblePageIndex
-        let keepLower = max(0, centerIndex - 3)
-        let keepUpper = min(slots.count - 1, centerIndex + 5)
+        let keep = ReaderWindowPolicy.imageRetentionRange(
+            centerIndex: effectiveVisiblePageIndex,
+            count: slots.count
+        )
+        guard keep.isValid else { return }
+        lastAppliedWindow = keep
 
-        for idx in loadedImageIndices where idx < keepLower || idx > keepUpper {
-            slots[idx].clearImageForReuse()
+        // Snapshot before mutation; out-of-range indices are dropped defensively.
+        for idx in Array(loadedImageIndices) where !keep.contains(idx) {
+            if slots.indices.contains(idx) {
+                slots[idx].clearImageForReuse()
+            }
             loadedImageIndices.remove(idx)
             activeImageTasks[idx]?.cancel()
             activeImageTasks[idx] = nil
         }
 
-        for idx in keepLower...keepUpper {
+        for idx in keep.lower...keep.upper {
             if slots[idx].imageView.image == nil && activeImageTasks[idx] == nil {
                 loadImageIfVisibleOrNearby(index: idx)
             }
@@ -1140,8 +1284,11 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     private func loadImageIfVisibleOrNearby(index: Int) {
         guard index >= 0, index < slots.count else { return }
         guard let provider = imageProvider else { return }
-        let centerIndex = effectiveVisiblePageIndex
-        guard index >= max(0, centerIndex - 3) && index <= min(slots.count - 1, centerIndex + 5) else {
+        guard ReaderWindowPolicy.shouldPrefetch(
+            index: index,
+            centerIndex: effectiveVisiblePageIndex,
+            count: slots.count
+        ) else {
             return
         }
 
@@ -1160,14 +1307,23 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             self.loadedImageIndices.insert(index)
 
             let ratio = result.aspectRatio
-            let previousAspect = self.knownAspectRatios[index] ?? 0.72
-            let needsMeasure = !self.measuredAspectRatioIndices.contains(index)
-            if ratio > 0, (needsMeasure || abs(previousAspect - ratio) > 0.0005) {
+            // 比例逐页到达：判定通过后只更新该槽位，不做整章重算。
+            let needsApply = ReaderWindowPolicy.shouldApplyMeasuredRatio(
+                ratio: ratio,
+                previousRatio: self.knownAspectRatios[index],
+                alreadyMeasured: self.measuredAspectRatioIndices.contains(index)
+            )
+            if needsApply {
                 self.measuredAspectRatioIndices.insert(index)
                 let oldHeight = self.slotHeightConstraints[index].constant
-                let newHeight = max(1, round(self.currentColumnWidth / CGFloat(ratio)))
+                let newHeight = CGFloat(ReaderWindowPolicy.slotHeight(
+                    columnWidth: Double(self.currentColumnWidth),
+                    aspectRatio: ratio
+                ))
                 self.knownAspectRatios[index] = ratio
                 self.slotHeightConstraints[index].constant = newHeight
+                self.ratioVersion += 1
+                self.appliedRatioVersion = self.ratioVersion
                 self.onPageAspectRatio?(index, ratio)
 
                 // Preserve reading position if a slot above the viewport changes height.
