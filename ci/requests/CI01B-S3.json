@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "task_id": "CI01B-S3",
+  "base_ref": "main",
+  "profiles": [
+    "core"
+  ],
+  "offline": true,
+  "timeout_minutes": 20,
+  "acceptance": [
+    "样本 3：manifest 含未知字段，期望 NEEDS_REQUEST_FIX"
+  ],
+  "unknown_field": "故意多出来的字段"
+}
