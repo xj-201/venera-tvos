@@ -47,7 +47,7 @@ jobs:
       short_sha: ${{ steps.v.outputs.short_sha }}
     steps:
       - name: Checkout exact SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.target_sha }}
           fetch-depth: 0
@@ -65,11 +65,95 @@ jobs:
           echo "$branches" | grep -Eq '^(origin/(main|integration/|wp/))' \
             || { echo "::error::SHA 不在 main / integration/* / wp/* 上，拒绝执行未推送或未知来源的提交"; exit 1; }
 
-      - name: Validate manifest
+      # 可信 ref 基线：校验器、schema 与 gate 文件清单一律取自 origin/main，
+      # 绝不使用被测 SHA 的副本（否则提交者改校验器即可自我放行，D-C8）。
+      - name: Pin trusted gate baseline from origin/main
+        id: trusted
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          trusted_ref="origin/main"
+          trusted_sha=$(git rev-parse --verify "${trusted_ref}^{commit}")
+
+          gate_dir="${RUNNER_TEMP}/ci-gate"
+          mkdir -p "$gate_dir"
+          for f in scripts/ci/validate_request.py \
+                   scripts/ci/check_gate_consistency.py \
+                   ci/request.schema.json; do
+            git cat-file -e "${trusted_ref}:${f}" \
+              || { echo "::error::${trusted_ref} 缺少门禁文件 ${f}"; exit 1; }
+            git show "${trusted_ref}:${f}" > "${gate_dir}/$(basename "$f")" \
+              || { echo "::error::无法从 ${trusted_ref} 读取 ${f}"; exit 1; }
+          done
+
+          # 可信副本必须与 origin/main 逐字节一致（git show 的产物直接比对 blob 哈希）
+          for f in validate_request.py check_gate_consistency.py request.schema.json; do
+            case "$f" in
+              request.schema.json) src="ci/request.schema.json" ;;
+              *)                   src="scripts/ci/$f" ;;
+            esac
+            expected=$(git rev-parse "${trusted_ref}:${src}")
+            actual=$(git hash-object "${gate_dir}/$f")
+            [ "$expected" = "$actual" ] \
+              || { echo "::error::可信副本 $f 与 ${trusted_ref}:${src} 不一致"; exit 1; }
+          done
+          sha256sum "${gate_dir}/validate_request.py" "${gate_dir}/check_gate_consistency.py" "${gate_dir}/request.schema.json"
+
+          echo "trusted_ref=${trusted_ref}" >> "$GITHUB_OUTPUT"
+          echo "trusted_sha=${trusted_sha}" >> "$GITHUB_OUTPUT"
+          echo "gate_dir=${gate_dir}" >> "$GITHUB_OUTPUT"
+          echo "可信门禁基线：${trusted_ref} @ ${trusted_sha}"
+
+      # gate 文件（workflow / scripts/ci / schema）只能由 main 或 integration/* 携带。
+      # wp/* 分支改了门禁文件 = 试图自我批准，直接 NEEDS_REQUEST_FIX。
+      - name: Gate file integrity check
+        id: gate
+        continue-on-error: true
+        env:
+          TRUSTED_REF: ${{ steps.trusted.outputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          sha="${{ github.event.inputs.target_sha }}"
+          gate_paths=(.github/workflows scripts/ci ci/request.schema.json)
+          # 失败即拒绝：算不出门禁差异不能当成"没改动"（fail-closed）。
+          if ! changed=$(git diff --name-only "${TRUSTED_REF}...${sha}" -- "${gate_paths[@]}"); then
+            echo "::error::NEEDS_REQUEST_FIX：无法计算门禁文件差异（${TRUSTED_REF}...${sha}）"
+            exit 1
+          fi
+          if [ -n "$changed" ]; then
+            echo "被测 SHA 改动了门禁文件："
+            echo "$changed" | sed 's/^/  - /'
+            echo "gate_files_changed=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "被测 SHA 未改动门禁文件。"
+            echo "gate_files_changed=0" >> "$GITHUB_OUTPUT"
+          fi
+
+          # 门禁变更只允许随 main / integration/* 进入；wp/* 上的 gate 变更一律拒绝。
+          branches=$(git branch -r --contains "$sha" | sed 's/^ *//' | grep -v -- '->' || true)
+          if echo "$branches" | grep -Eq '^origin/(main|integration/)'; then
+            echo "该 SHA 位于 main / integration/* 上，门禁变更可接受。"
+            exit 0
+          fi
+          if [ -n "$changed" ]; then
+            echo "::error::NEEDS_REQUEST_FIX：该 SHA 只在 wp/* 等非集成分支上，却改动了门禁文件。门禁文件只能由集成负责人控制的分支修改。"
+            exit 1
+          fi
+          echo "该 SHA 不在 main / integration/* 上，但未改动门禁文件，放行。"
+
+      # 校验器与 schema 必须自洽：两者都取自 origin/main，这里是确定性核对，
+      # 防止可信 ref 上的两份门禁文件出现语义漂移（枚举 / 字段集 / 超时区间）。
+      - name: Verify trusted gate files are self-consistent
+        run: |
+          set -euo pipefail
+          python3 -I "${RUNNER_TEMP}/ci-gate/check_gate_consistency.py" "${RUNNER_TEMP}/ci-gate"
+
+      # 只执行 origin/main 的校验器；manifest 仍从被测 SHA 读（协议设计，不改）。
+      - name: Validate manifest with trusted validator
         id: v
         continue-on-error: true
         run: |
-          python3 scripts/ci/validate_request.py \
+          python3 -I "${RUNNER_TEMP}/ci-gate/validate_request.py" \
             --manifest "${{ github.event.inputs.manifest_path }}" \
             --sha "${{ github.event.inputs.target_sha }}" \
             --require-sha \
@@ -77,8 +161,11 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       - name: Reject invalid request
-        if: steps.v.outputs.status != 'OK'
+        if: steps.gate.outcome != 'success' || steps.v.outputs.status != 'OK'
         run: |
+          if [ "${{ steps.gate.outcome }}" != "success" ]; then
+            echo "::error::NEEDS_REQUEST_FIX：被测 SHA 改动了门禁文件，或门禁差异无法计算"
+          fi
           echo "::error::NEEDS_REQUEST_FIX：manifest 未通过校验，见上一步输出"
           exit 1
 
@@ -100,7 +187,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout exact SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.target_sha }}
 
@@ -116,7 +203,7 @@ jobs:
           swift --version
 
       - name: Cache SwiftPM
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .build
           key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'project.yml') }}
@@ -148,7 +235,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout exact SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.target_sha }}
 
@@ -206,11 +293,11 @@ jobs:
           ls -lh build-output/
 
       - name: Upload unsigned IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: venera-ci-${{ github.event.inputs.task_id }}-${{ needs.validate.outputs.short_sha }}-attempt${{ github.event.inputs.attempt }}
           path: build-output/VeneraTV_unsigned.ipa
-          retention-days: 14
+          retention-days: 30
 
   blocked-target:
     name: Blocked target check
@@ -233,7 +320,7 @@ jobs:
     steps:
       - name: Checkout exact SHA
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.target_sha }}
 
@@ -259,10 +346,18 @@ jobs:
               status = "NEEDS_REQUEST_FIX"
           elif blocked.get("result") == "failure":
               status = "BLOCKED_TEST_TARGET_MISSING"
-          elif "failure" in (core.get("result"), build.get("result")):
-              status = "FAILED"
           else:
-              status = "PASSED"
+              # core / build 的结果必须逐一显式判定，不能让未知状态落进 else。
+              # skipped 有两种含义：未被 manifest 请求（合法）与什么都没跑（异常）。
+              jobs = (core.get("result"), build.get("result"))
+              if any(j in ("cancelled", None) for j in jobs):
+                  status = "STALE"
+              elif "failure" in jobs:
+                  status = "FAILED"
+              elif all(j == "skipped" for j in jobs):
+                  status = "INFRA_ERROR"
+              else:
+                  status = "PASSED"
 
           result = {
               "schema_version": 1,
@@ -294,6 +389,7 @@ jobs:
               f"- blocked-target: {result['checks']['blocked_target']}",
               "",
               "PASS 仅表示允许进入人工集成审查，不代表合并或真机验收。",
+              "PASSED 不保证跑过单元测试：只请求 build 的 manifest 合法，core 会 skipped。",
           ]
           (out / "summary.md").write_text("\n".join(lines) + "\n")
           print("\n".join(lines))
@@ -305,8 +401,8 @@ jobs:
 
       - name: Upload result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: venera-ci-${{ github.event.inputs.task_id }}-${{ github.event.inputs.target_sha }}-summary
           path: ci-result/
-          retention-days: 14
+          retention-days: 30
