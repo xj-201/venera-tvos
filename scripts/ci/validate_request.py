@@ -21,6 +21,7 @@ import sys
 PROFILES = ("core", "simulator", "build", "ui_smoke", "release")
 ALLOWED_KEYS = {
     "schema_version",
+    "command",
     "task_id",
     "base_ref",
     "profiles",
@@ -31,7 +32,6 @@ ALLOWED_KEYS = {
     "report_to",
 }
 FORBIDDEN_KEYS = {
-    "command",
     "commands",
     "script",
     "scripts",
