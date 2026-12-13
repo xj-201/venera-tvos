@@ -40,4 +40,37 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon"
     scheme:
-      testTargets: []
+      testTargets:
+        - VeneraTVAppTests
+
+  # App-layer (tvOS) unit test bundle hosted by the VeneraTV app.
+  #
+  # Why hosted: `Sources/VeneraTVApp` is NOT part of the SwiftPM package (only
+  # `Sources/VeneraCore` is), so app-layer types such as `TVLayout` can only be
+  # reached through `@testable import VeneraTV`, which requires a test host.
+  # `Package.swift` therefore stays unchanged: adding a `.testTarget` there
+  # would make `swift test` try to build a target that cannot see the app module.
+  #
+  # Every source file in `Tests/VeneraTVAppTests/` must be real, compilable
+  # Swift. A target pointing at a missing or broken directory would trade
+  # BLOCKED_TEST_TARGET_MISSING for a compile failure, which is worse.
+  VeneraTVAppTests:
+    type: bundle.unit-test
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests/VeneraTVAppTests
+    dependencies:
+      - target: VeneraTV
+      - package: VeneraTVPackage
+        product: VeneraCore
+    settings:
+      base:
+        PRODUCT_NAME: VeneraTVAppTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.venera.tvos.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "3"
+        # Explicit host binding (XcodeGen also infers this from the app-target
+        # dependency; stating it here keeps the intent reviewable in one place).
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/VeneraTV.app/VeneraTV"
+        BUNDLE_LOADER: "$(TEST_HOST)"

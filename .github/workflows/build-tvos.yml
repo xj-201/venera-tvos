@@ -121,3 +121,140 @@ jobs:
           name: VeneraTV-tvOS-unsigned-ipa
           path: build-output/VeneraTV_unsigned.ipa
           retention-days: 14
+
+  # WP-13 新增：App 层（VeneraTVAppTests）的 tvOS Simulator 测试。
+  #
+  # 状态：**NOT_RUN**。WP-13 的执行环境（Linux）没有 swift / swiftc / xcodebuild /
+  # xcodegen，本 job 从未被实际执行过，因此没有任何 run id 或 "Executed N tests"
+  # 日志可作为证据。本文件不得据此声称 Simulator 测试通过。
+  #
+  # 为什么门控在 workflow_dispatch：
+  # 把一条从未验证过的步骤挂在 push/PR 自动路径上，会让它失败时阻塞所有 Agent 的
+  # PR。首次手动运行成功并记录 run id 后，由 CI 平台维护者决定是否放开到 PR 路径。
+  #
+  # 为什么不动 test-core / build-tvos-ipa：
+  # 本 job 只新增，不替换、不禁用、不修改现有两个 job 的任何一行。
+  test-tvos-simulator:
+    timeout-minutes: 30
+    name: tvOS Simulator Tests (App layer)
+    runs-on: macos-15
+    needs: test-core
+    if: github.event_name == 'workflow_dispatch'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16+
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          else
+            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Verify VeneraTVAppTests is wired into the project
+        run: |
+          set -euo pipefail
+          xcodebuild -list -project VeneraTV.xcodeproj
+          xcodebuild -list -project VeneraTV.xcodeproj -json > scheme-list.json
+          python3 - <<'PY'
+          import json, sys
+
+          data = json.load(open("scheme-list.json"))
+          project = data.get("project", {})
+          targets = project.get("targets", [])
+          schemes = project.get("schemes", [])
+          print("targets:", targets)
+          print("schemes:", schemes)
+          if "VeneraTVAppTests" not in targets:
+              print("::error::VeneraTVAppTests 不在生成的项目 target 列表中——testTargets 未生效")
+              sys.exit(1)
+          if "VeneraTV" not in schemes:
+              print("::error::VeneraTV scheme 未生成")
+              sys.exit(1)
+          PY
+
+      - name: Pick a tvOS simulator destination
+        id: dest
+        run: |
+          set -euo pipefail
+          # 优先 Apple TV 4K；否则退回任意可用 tvOS 设备。
+          PICKED=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+
+          data = json.load(sys.stdin).get("devices", {})
+          candidates = []
+          for runtime, devices in data.items():
+              if "tvOS" not in runtime:
+                  continue
+              for device in devices:
+                  if device.get("isAvailable"):
+                      candidates.append(device)
+          if not candidates:
+              sys.exit(1)
+          preferred = [d for d in candidates if "Apple TV 4K" in d["name"]]
+          chosen = preferred[0] if preferred else candidates[0]
+          print(chosen["udid"] + "|" + chosen["name"])
+          ')
+          UDID=${PICKED%%|*}
+          NAME=${PICKED##*|}
+          echo "selected: $NAME ($UDID)"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Run tvOS Simulator tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project VeneraTV.xcodeproj \
+            -scheme VeneraTV \
+            -destination "platform=tvOS Simulator,id=${{ steps.dest.outputs.udid }}" \
+            -derivedDataPath DerivedData \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee simulator-test.log
+
+      - name: Summarize test counts
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "### tvOS Simulator tests"
+            echo ""
+            echo "- 测试目标：VeneraTVAppTests（host: VeneraTV.app）"
+            echo "- 目的地：${{ steps.dest.outputs.name }}"
+            echo ""
+            echo "---"
+            grep -E "Executed [0-9]+ tests?, with [0-9]+ failures?" simulator-test.log | tail -20 \
+              || echo "(未找到 Executed 行——测试可能未真正执行，不得记为 PASS)"
+            echo "---"
+            echo ""
+            echo "注意：本 job 只覆盖 App 层纯逻辑测试（TVLayout）。"
+            echo "阅读器复用池、焦点引擎、手势与内存表现不在本 job 范围内。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload xcresult and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VeneraTV-tvOS-simulator-xcresult
+          path: |
+            TestResults.xcresult
+            simulator-test.log
+          retention-days: 14
