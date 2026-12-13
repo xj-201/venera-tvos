@@ -1,12 +1,13 @@
 # ADR 0001：插件运行时隔离与受控跨域授权
 
-- 状态：Proposed（待产品负责人与技术负责人批准；批准前 WP-11B1 不得开始）
+- 状态：Proposed（待技术负责人批准；**D-002 已于 2026-12-13 确认为 R**，不再阻塞 WP-11B1/B3/B4）
 - 日期：2026-12-12
 - 基线：`62bc3573ab7cfec8ddaeb82867c5c5adc9b7a8d3`（集成分支 `integration/venera-tvos-multiagent`）
+- **发布列车**：**本轮发布不含 WP-11B（D-C2）。本 ADR 获批不等于进入本轮发布列车。**
 - 决策者：产品负责人（信任模型承诺、D-002 旧数据策略、用户可见行为）、技术负责人（接口、预算、分阶段与回滚）
 - 前置输入：
   - `docs/agent-handoff/DECISIONS.md` D-001（已拍板：半可信 + 可信来源白名单）
-  - `docs/agent-handoff/DECISIONS.md` D-002（未决：旧数据迁移）
+  - `docs/agent-handoff/DECISIONS.md` D-002（**已确认 2026-12-13**：不迁移，让用户重登）
   - `docs/MODIFICATION_PLAN.md` 第 0 节、WP-11A、WP-11B
   - `docs/agent-handoff/WP-11B1`～`WP-11B4` 任务卡
   - WP-02 / WP-07A / WP-08A / WP-08B / WP-08C 已交付报告（复用既有接口与取消模型）
@@ -26,7 +27,7 @@
 | K4 | Runtime Registry 负责创建/租约/容量/淘汰/失效销毁；不新增第二套取消体系 | 本 ADR 决定，待批准 |
 | K5 | Bridge 的 sourceKey 来自原生 runtime 身份；JS 消息里的 `key` 只用于一致性校验，不再作为授权凭据 | 本 ADR 决定，待批准 |
 | K6 | Cookie 默认每源独立 jar；RFC 域 Cookie 保持原语义；跨主机/跨源共享必须由用户显式授权，插件不得自我声明 | D-001 约束 + 本 ADR 细化 |
-| K7 | 旧数据：`${key}.data` 已按源隔离，不需要迁移；仅 Cookie 需要决策（迁移 vs 重登） | D-002 未决，本 ADR 只给方案与推荐 |
+| K7 | 旧数据：`${key}.data` 已按源隔离，不需要迁移；仅 Cookie 需要决策（迁移 vs 重登） | **D-002 已确认 = R（不迁移，用户重登）**；本文 §2.7 与迁移文档第 4 节保留为历史与回退参考 |
 | K8 | 运行时预算：默认最大 4 个活跃 runtime（其中后台批处理最多 2 个）、每 runtime 稳态 24 MiB 目标/32 MiB 告警、进程总预算告警上限 4 × 32 = 128 MiB（稳态目标 96 MiB）、空闲 300 s 淘汰；聚合搜索并发上限 = 运行时上限；所有数值需真机/Instruments 核实 | 建议值，待产品/技术批准并在真机核实 |
 | K9 | 取消只复用 WP-07A 的 `JSOperation`/`JSOperationRegistry`/generation；runtime 层只增加 `instanceID` 身份校验 | 已由 WP-07A 冻结约定约束 |
 | K10 | B1→B2→B3→B4 严格串行；B1/B2/B3 合入集成分支但不作为可发布版本，B4 才是发布门槛 | 本 ADR 决定，待批准 |
@@ -220,7 +221,7 @@ public actor PluginRuntimeRegistry {
 
 **删除 / 禁用 / 重载 / 异常重置**
 
-- 删除（`deleteSource`）：`registry.unregister(key)` → 状态置 `draining`（禁止新 lease）→ 等待活跃租约归零最多 `drainGraceSeconds`（建议 2 s）→ `engine.shutdown()`（取消在途 operation、resume 取消、丢弃 context，不再重建）→ 槽位销毁；随后删除 `.js`、`.data`、jar（按 D-002 结论）。
+- 删除（`deleteSource`）：`registry.unregister(key)` → 状态置 `draining`（禁止新 lease）→ 等待活跃租约归零最多 `drainGraceSeconds`（建议 2 s）→ `engine.shutdown()`（取消在途 operation、resume 取消、丢弃 context，不再重建）→ 槽位销毁；随后删除 `.js`、`.data`、jar（**D-002 = R 不改变这一点：jar 仍需删除**，见 ICR-10）。
 - 禁用：与删除相同地销毁 runtime，但保留 recipe；重新启用后惰性重建。理由：禁用源不应占内存；设置与账号在 `.data` 中不受影响。
 - 重载（文件内容变化/`reload()`）：`invalidateAll()` 后按新文件重建；旧 `instanceID` 全部失效，旧 Promise 结果被 `isCurrent` 拒绝。
 - 异常重置：`JSEngine` 初始化失败、context 丢失、连续 JS 崩溃超过阈值（建议 3 次/10 分钟）→ 标记 `failed` 并销毁；下一次使用重建。**不得**复用半损坏的 context。
@@ -435,7 +436,7 @@ public enum PluginIsolationMarker {
 - **方案 R（让用户重登）**：不复制 Cookie；旧 `cookies.json` 保留只读；对 `_authKind ∈ {cookies, webview}` 的源把登录态显式降级为 `.loggedOut` 并在 UI 显示“隔离升级，请重新登录”，保留 `_localStorage`、设置与账号记录；密码源依靠既有 `reLogin` 自动恢复。
 - **R 方案清除“需重新登录”标记的挂点（P2-3 修正）**：登录成功回调属于 `ComicSourceParser`：`login(sourceKey:account:password:)`（基线 `ComicSourceParser.swift:258`）与 `reLogin(sourceKey:)`（基线 `:340`）成功后、`importWebviewSession`（基线 `:298-338`）的 WebView/LAN 导入成功路径、**`validateCookies(sourceKey:values:)`（基线 `:279`）的 Cookie 校验成功分支（成功时调用 `persistence.markSessionLoggedIn(.loggedInWithCookies)`，基线 `:287`；这是 Cookie 登录 / LAN Cookie 导入的唯一登录成功入口，漏挂则 Cookie 登录成功后 `requiresReLogin` 不会被清除，源会一直显示“需重新登录”）**、以及 `withLoginExpiredRetry` 的自动 reLogin（基线 `:1130`）。`validateCookies` 的调用方中，直接调用 Parser 的是 `BookshelfViewModel.validateAndLoginWithCookies()`（基线 `BookshelfViewModel.swift:163`，调用 Parser 的位置 `:181`）、`SettingsViewModel.validateCookies`（基线 `SettingsViewModel.swift:455`，转发 `sourceManager.parser.validateCookies` 在 `:458`）与 `LANCompanionServer`（基线 `LANCompanionServer.swift:261`）；`SourceManagementView`（基线 `SourceManagementView.swift:518`）调用的是 `SettingsViewModel.validateCookies`，经其间接调用 Parser；密码登录/重登挂点的调用方 `BookshelfViewModel.loginWithPassword`（基线 `:137`）/`reLoginSelectedSource`（基线 `:197`）与 `SettingsViewModel.loginWithPassword`（基线 `:441`）也都只调用 Parser。Parser 内变更属 WP-11B2/WP-11B4 可批准范围，全部 ViewModel 与 UI 无需修改。详见迁移文档 M-ICR-2。
 
-**推荐：先实施方案 R**（理由、代价表、以及在什么条件下改选 M/混合方案，见迁移文档第 4 节）。**本 ADR 不替产品负责人拍板**；在 D-002 选定前，按 `DECISIONS.md`，WP-11B3/WP-11B4 不得开始。
+**结论：D-002 已确认选择方案 R（不迁移，用户重登）**（2026-12-13，产品负责人，见 `DECISIONS.md`）。理由、代价表与 M/混合方案的对比保留在迁移文档第 4 节（已标注废止），仅供历史与回退参考。**B3/B4 已不再受「D-002 选定前不得开始」的阻塞**（`DECISIONS.md` 明文解除）。
 
 **回滚原则（两方案共用）**
 
@@ -525,12 +526,12 @@ WP-07A 已冻结（`agent-reports/WP-07A.md` “冻结给 WP-07B 的约定”；
 
 | 阶段 | 卡片 | 内容 | 入口条件 | 出口条件（DoD） | 可发布？ | 回滚 |
 |---|---|---|---|---|---|---|
-| S1 | WP-11B1 | `PluginRuntime.swift`（含 registry、identity、limits、metrics、errors、`PluginRuntimePolicy`）、`JSEngine.shutdown()`、registry 测试、`WP-11B1-INTERFACE.md` | ADR 获批 + D-002 至少给出“B3 所需布局”结论（见下） | 同源并发共享 1 runtime；lease 阻止销毁；失效代际拒绝新操作；容量淘汰符合策略；未改 Manager/Bridge/Cookie | 不单独发布（纯新增、未被调用，可与集成分支合并） | revert 单个 merge commit；无数据变更 |
+| S1 | WP-11B1 | `PluginRuntime.swift`（含 registry、identity、limits、metrics、errors、`PluginRuntimePolicy`）、`JSEngine.shutdown()`、registry 测试、`WP-11B1-INTERFACE.md` | ADR 获批（**D-002 已确认 = R，不再阻塞**） | 同源并发共享 1 runtime；lease 阻止销毁；失效代际拒绝新操作；容量淘汰符合策略；未改 Manager/Bridge/Cookie | 不单独发布（纯新增、未被调用，可与集成分支合并） | revert 单个 merge commit；无数据变更 |
 | S2 | WP-11B2 | Manager/Parser 路由；recipe 生命周期；`retainOnly` 清理；契约测试适配；`networkSourceHookJS` 按 P2-6 冻结方案保留（含 `__veneraSourceKey` 注入与代理归属），不移除；临时 runtime 数据策略按 P2-7 冻结（`load_setting` 回退，其余 fail-closed） | S1 合入、`WP-11B1-INTERFACE.md` 冻结 | 两源独立 context 正常；删除/重载旧 Promise 被丢弃；重复 loadAll 不保留已删源；ViewModel 零改动；每源代理会话行为与基线一致（hook 未移除）；顶层 `loadSetting` 插件可导入（ISO-L14）、顶层 `loadData` 仍 fail-closed（ISO-L15） | **不可发布**（Bridge 仍信任 JS key；跨源网络拦截面未消除） | revert；运行时无持久化变化 |
-| S3 | WP-11B3 | Bridge 原生身份、保留字、移除 `networkSourceHookJS`（与原生 `__veneraSourceKey` 注入同批；按 ICR-9 取得 Parser 写范围扩展后方可实施）、持久化跨源拒绝、Cookie per-source jar + realm、NetworkClient sourceKey 贯通、攻击矩阵 B3 部分 | S2 合入 + WP-02 合入 + D-002 选定（DECISIONS 要求） | 跨源 data/settings/account/cookie 全被拒绝；合法单源登录/收藏/Hook 正常；伪造 `__veneraSourceKey` 无效；ISO-X7 通过（hook 移除后代理归属仍正确）。ICR-9 未获集成负责人批准时，B3 不得删除 `networkSourceHookJS`，ISO-X7 改为验证“hook 保留前提下代理归属仍正确”，并把 hook 移除列为本阶段未完成项、不得声称已移除 | **不可发布**（Cookie 未迁移，旧会话不可见） | revert；新 jar 文件可保留（旧代码忽略），旧 `cookies.json` 未被改写 |
-| S4 | WP-11B4 | D-002 执行（迁移或重登降级）、备份/校验/幂等/恢复、全攻击矩阵、性能与兼容证据、`WP-11B4-VERIFICATION.md` | S3 合入 + D-002 获批 | 迁移原子/幂等/可恢复或重登提示生效；性能不超预算；发布限制文档齐备 | **唯一发布门槛** | 见迁移文档“回滚矩阵”；代码 revert + 旧数据保留 |
+| S3 | WP-11B3 | Bridge 原生身份、保留字、移除 `networkSourceHookJS`（与原生 `__veneraSourceKey` 注入同批；按 ICR-9 取得 Parser 写范围扩展后方可实施）、持久化跨源拒绝、Cookie per-source jar + realm、NetworkClient sourceKey 贯通、攻击矩阵 B3 部分 | S2 合入 + WP-02 合入（**D-002 已确认 = R，前置已满足**） | 跨源 data/settings/account/cookie 全被拒绝；合法单源登录/收藏/Hook 正常；伪造 `__veneraSourceKey` 无效；ISO-X7 通过（hook 移除后代理归属仍正确）。ICR-9 未获集成负责人批准时，B3 不得删除 `networkSourceHookJS`，ISO-X7 改为验证“hook 保留前提下代理归属仍正确”，并把 hook 移除列为本阶段未完成项、不得声称已移除 | **不可发布**（Cookie 未迁移，旧会话不可见） | revert；新 jar 文件可保留（旧代码忽略），旧 `cookies.json` 未被改写 |
+| S4 | WP-11B4 | **D-002 执行 = 仅重登降级路径（迁移路径已废止）**、重登提示、旧数据只读保留、全攻击矩阵、性能与兼容证据、`WP-11B4-VERIFICATION.md` | S3 合入 + **D-002 已获批（2026-12-13 = R）** | 迁移原子/幂等/可恢复或重登提示生效；性能不超预算；发布限制文档齐备 | **唯一发布门槛** | 见迁移文档“回滚矩阵”；代码 revert + 旧数据保留 |
 
-**B1 能否与 D-002 解耦**：`DECISIONS.md` 规定“D-002 选定前 WP-11B3/B4 不得开始”。B1/B2 技术上不依赖 D-002，但 B3 的 jar 布局（`plugin_cookies/<key>.json`）在 ADR 中已冻结，D-002 只影响“是否把旧 Cookie 复制进来”。因此建议产品负责人在批准 ADR 时至少先确认“接受新 jar 布局 + 旧 `cookies.json` 只读保留”，以便 B3 不被 D-002 阻塞；这仍需产品明确写回 DECISIONS.md（WP-11A 无权修改）。
+**B1 与 D-002 的解耦（已解决）**：D-002 已于 2026-12-13 确认为 **R（不迁移，用户重登）**，`DECISIONS.md` 明文解除了「D-002 选定前 WP-11B3/B4 不得开始」的限制。B3 的 jar 布局（`plugin_cookies/<key>.json`）在本文已冻结，与 D-002 无关——D-002 = R 只意味着不把旧 Cookie 复制进来，新 jar 布局照常落地。B1/B2/B3/B4 均不再被 D-002 阻塞。
 
 **紧急回滚（已发布后的假设场景）**
 
@@ -797,6 +798,14 @@ public final class JSEngine: Sendable {
 
 ### 4.4 集成变更请求（正式条目，供集成负责人录入）
 
+> **ICR-9 / ICR-10 已获批准（用户 2026-12-13 18:05 批准，集成负责人附条件）：**
+>
+> - **ICR-9**：批准。条件 = 必须与 Bridge 原生 `__veneraSourceKey` 注入**同批**落地，同批补 ISO-X7 两类契约测试。
+> - **ICR-10**：批准。条件 = 写范围严格限定在 `deleteSource` 的 `deletePersistedData == true` 分支内新增一行 `PluginCookieJarStore.removeJar(sourceKey:)`，**不得改 `removeAllData` 语义、不得改 Manager 其它方法**。
+> - 两条的实际生效仍需 **B3 任务卡同步更新**，否则任务卡 §6「禁改 Manager/Parser」会与本文打架。
+>
+> **注意（易误解）**：D-002 = R 之后 ICR-10 的必要性**下降但未消失**——即使用户重登，`plugin_cookies/<key>.json` 仍是按源隔离的**新文件**，删源不清照样残留。
+
 | ID | 接口 | 调用方 | 影响文件 | 回滚 |
 |---|---|---|---|---|
 | ICR-1 | 删除 `ComicSourceParser.engine` / `ComicSourceManager.engine`；新增 `ComicSourceManager.pluginHooks: PluginHookFacade`，方法 `invokeImageOnResponse(sourceKey:hookToken:data:)`、`invokeImageOnLoadFailed(sourceKey:hookToken:)`、`releaseImageHook(sourceKey:hookToken:)`、`modifyImage(data:script:)` | `ImageCacheService.downloadPageImageData`/`downloadThumbnailData`：`sourceManager.engine` 共 8 个调用行（逻辑 5 处），逐行为 `:644` `invokeImageOnResponse`、`:650` `modifyImage`、`:657`/`:666`/`:672`/`:696` `releaseImageHook`、`:665` `invokeImageOnLoadFailed`、`:721` `invokeImageOnResponse`（基线 `ImageCacheService.swift`） | `ImageCacheService.swift`（8 个调用行改传 sourceKey） | 恢复 `engine: JSEngine` 与旧调用；无数据变更 |
@@ -823,9 +832,11 @@ public final class JSEngine: Sendable {
 
 ### 5.2 待产品负责人批准
 
+> **D-002 已于 2026-12-13 由产品负责人确认为 R（不迁移，让用户重登），本节不再将其列为待批项。** 原 P-1 保留删除线以留痕。
+
 | 编号 | 内容 | 影响 |
 |---|---|---|
-| P-1 | **D-002**：Cookie 迁移（M） vs 重登（R） vs 混合（H）；推荐 R，详见迁移文档第 4 节 | 决定 WP-11B3 能否开始、B4 工作量与用户升级体验 |
+| ~~P-1~~ | ~~**D-002**：Cookie 迁移（M） vs 重登（R） vs 混合（H）；推荐 R~~ **→ 已于 2026-12-13 确认为 R（不迁移，用户重登），不再列为待批项** | 已解除 WP-11B3/B4 的阻塞 |
 | P-2 | 重登提示文案与降级行为（选择 R 时）：哪些源标为“需重新登录”、是否保留已登录显示 | 用户可见行为 |
 | P-3 | 是否接受“不双写旧 jar”的降级代价 | 降级后的登录恢复范围 |
 | P-4 | 白名单授权的产品形态：是否内置 `bundledCatalog`（随包域名目录） | CDN 开箱兼容 vs 更少默认授权 |
@@ -889,10 +900,10 @@ public final class JSEngine: Sendable {
 
 ## 7. 批准检查表（对应 MODIFICATION_PLAN WP-11A 获批条件）
 
-- [ ] 产品负责人确认信任模型（D-001 已确认）与旧数据迁移选择（D-002）。
+- [x] 产品负责人确认信任模型（**D-001 已确认**）与旧数据迁移选择（**D-002 已确认 = R，2026-12-13**）。
 - [ ] 产品负责人确认重登/迁移的用户可见行为（P-2/P-3）。
 - [ ] 技术负责人确认冻结接口、预算数值、分阶段步骤与回滚方案（T-1～T-5）。
-- [ ] 技术负责人确认 Write scope 增补与 ICR-1～ICR-10；集成负责人批准 ICR-9（B3 移除 `networkSourceHookJS` 的 Parser 写范围扩展）与 ICR-10（B3 在 `deleteSource` 清理 jar 的 Manager 写范围扩展）。
+- [ ] 技术负责人确认 Write scope 增补与 ICR-1～ICR-8；**ICR-9 / ICR-10 已由用户批准（2026-12-13 18:05，集成负责人附条件，见 §4.4）**。
 - [ ] 集成负责人按本 ADR 填实 WP-11B 的最终 Write scope 后，B1 方可开始。
 - [ ] 新增 UI 任务卡（ICR-5）已排入发布范围，否则“用户查看/撤销授权”不成立。
 
