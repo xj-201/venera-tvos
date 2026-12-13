@@ -163,10 +163,19 @@ jobs:
       - name: Reject invalid request
         if: steps.gate.outcome != 'success' || steps.v.outputs.status != 'OK'
         run: |
+          # 两个失败原因互斥，分别报告，避免把「门禁被改」误报成「manifest 非法」
+          # 而把排查的人引去查 manifest（B-3）。
+          gate_failed=0
           if [ "${{ steps.gate.outcome }}" != "success" ]; then
+            gate_failed=1
             echo "::error::NEEDS_REQUEST_FIX：被测 SHA 改动了门禁文件，或门禁差异无法计算"
           fi
-          echo "::error::NEEDS_REQUEST_FIX：manifest 未通过校验，见上一步输出"
+          if [ "${{ steps.v.outputs.status }}" != "OK" ]; then
+            echo "::error::NEEDS_REQUEST_FIX：manifest 未通过校验，见上一步输出"
+          fi
+          if [ "$gate_failed" = "1" ] && [ "${{ steps.v.outputs.status }}" = "OK" ]; then
+            echo "::notice::manifest 本身合法；本次拒绝仅因门禁文件被改动"
+          fi
           exit 1
 
       - name: Check task_id consistency
