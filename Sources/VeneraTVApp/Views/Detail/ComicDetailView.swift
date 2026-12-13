@@ -36,6 +36,11 @@ struct ComicDetailView: View {
     // deferred focus write can be re-checked before it lands.
     @State private var didScheduleInitialFocus = false
     @State private var userDidChangeFocus = false
+    /// 焦点是否已按「布局稳定后」的时机成功落位。
+    /// 与 didScheduleInitialFocus 的区别：后者只保证「调度过一次」，
+    /// 而首次进入时 source 尚未加载，收藏按钮还没插入，此时设的焦点会被
+    /// 随后的布局变化冲掉。这个标记用于在布局真正稳定后补设一次。
+    @State private var didSettleInitialFocus = false
     private static let primaryReadFocusID = ComicDetailFocusID(row: .actions, index: 0, id: "read")
 
     init(
@@ -85,8 +90,13 @@ struct ComicDetailView: View {
         }
         .onChange(of: viewModel.details != nil) { _, hasDetails in
             if hasDetails {
-                scheduleInitialFocusIfNeeded()
+                settleInitialFocusIfNeeded()
             }
+        }
+        // source 到位会改变 supportsFavorites，进而插入/移除收藏按钮——
+        // 这正是首次进入焦点被冲掉的原因（C6）。以它作为「布局稳定」信号补设焦点。
+        .onChange(of: viewModel.supportsFavorites) { _, _ in
+            settleInitialFocusIfNeeded()
         }
         .sheet(isPresented: $isCommentsPresented) {
             if let details = viewModel.details {
@@ -366,6 +376,25 @@ struct ComicDetailView: View {
             return "继续阅读 · \(history.progressDescription)"
         }
         return "开始阅读"
+    }
+
+    /// 布局真正稳定后补设一次初始焦点（C6 修复）。
+    ///
+    /// 首次进入详情页时，`source` 尚未异步加载完成，`supportsFavorites` 为 false，
+    /// 收藏按钮不渲染。等 source 到位后该按钮被插入 HStack，视图树结构变化会让
+    /// Focus Engine 重新解析焦点，把原本落在「阅读」上的焦点挪走。
+    /// 退出再进入时 source 已缓存、无此窗口，所以表现为「只有首次进入会错」。
+    ///
+    /// 这里在布局稳定后强制补设一次，但只要用户已经动过焦点就不再干预。
+    private func settleInitialFocusIfNeeded() {
+        guard !didSettleInitialFocus, !userDidChangeFocus else { return }
+        didSettleInitialFocus = true
+        Task { @MainActor in
+            // 让本轮布局变更先落地，再写焦点。
+            await Task.yield()
+            guard !userDidChangeFocus else { return }
+            focusedItem = Self.primaryReadFocusID
+        }
     }
 
     /// Schedules the default read-button focus once. The deferred write re-checks both
