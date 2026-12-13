@@ -30,9 +30,18 @@ final class WebtoonWindowVirtualizationTests: XCTestCase {
 
         // 中部窗口必须完整包住图片保留窗口 [center-3, center+5]。
         let keep200 = ReaderWindowPolicy.imageRetentionRange(centerIndex: 100, count: 200)
-        XCTAssertTrue(keep200.lower >= on200.lower && keep200.upper <= on200.upper)
+        guard let lower200 = on200.min(), let upper200 = on200.max() else {
+            XCTFail("200 页中部 materialization 集合不应为空")
+            return
+        }
+        XCTAssertTrue(keep200.lower >= lower200 && keep200.upper <= upper200)
+
         let keep500 = ReaderWindowPolicy.imageRetentionRange(centerIndex: 250, count: 500)
-        XCTAssertTrue(keep500.lower >= on500.lower && keep500.upper <= on500.upper)
+        guard let lower500 = on500.min(), let upper500 = on500.max() else {
+            XCTFail("500 页中部 materialization 集合不应为空")
+            return
+        }
+        XCTAssertTrue(keep500.lower >= lower500 && keep500.upper <= upper500)
     }
 
     // MARK: - 首尾页 clamp
