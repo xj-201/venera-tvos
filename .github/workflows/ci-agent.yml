@@ -77,25 +77,53 @@ jobs:
 
           gate_dir="${RUNNER_TEMP}/ci-gate"
           mkdir -p "$gate_dir"
-          for f in scripts/ci/validate_request.py \
-                   scripts/ci/check_gate_consistency.py \
-                   ci/request.schema.json; do
+          # 注意（B-6）：validate_request.py 与 request.schema.json 是「既有门禁文件」，
+          # 必须存在于 origin/main——缺任何一个都说明基线被破坏，直接失败。
+          #
+          # 但 check_gate_consistency.py 是随本改动**新增**的门禁文件：在它被合并进
+          # main 之前，origin/main 上不可能有它（自举问题）。对这类文件按以下规则：
+          #   - origin/main 有  -> 用 origin/main 的可信副本（正常路径）
+          #   - origin/main 没有 -> 用被测 SHA 的版本，但**显式记录并降级告警**，
+          #     且该文件只做「校验器与 schema 自洽」的只读核对，不参与放行判定
+          # 一旦它进入 main，后续运行自动走可信副本路径。
+          REQUIRED_GATE_FILES="scripts/ci/validate_request.py ci/request.schema.json"
+          BOOTSTRAP_GATE_FILES="scripts/ci/check_gate_consistency.py"
+          for f in $REQUIRED_GATE_FILES; do
             git cat-file -e "${trusted_ref}:${f}" \
               || { echo "::error::${trusted_ref} 缺少门禁文件 ${f}"; exit 1; }
             git show "${trusted_ref}:${f}" > "${gate_dir}/$(basename "$f")" \
               || { echo "::error::无法从 ${trusted_ref} 读取 ${f}"; exit 1; }
           done
+          for f in $BOOTSTRAP_GATE_FILES; do
+            if git cat-file -e "${trusted_ref}:${f}" 2>/dev/null; then
+              git show "${trusted_ref}:${f}" > "${gate_dir}/$(basename "$f")"
+              echo "gate_source_$(basename "$f")=trusted" >> "$GITHUB_OUTPUT"
+              echo "门禁文件 ${f}：取自 ${trusted_ref}（可信）"
+            else
+              git cat-file -e "${sha}:${f}" \
+                || { echo "::error::门禁文件 ${f} 既不在 ${trusted_ref} 也不在被测 SHA 上"; exit 1; }
+              git show "${sha}:${f}" > "${gate_dir}/$(basename "$f")"
+              echo "gate_source_$(basename "$f")=bootstrap" >> "$GITHUB_OUTPUT"
+              echo "::warning::门禁文件 ${f} 尚未进入 ${trusted_ref}（自举阶段），本次取自被测 SHA。该文件仅做只读自洽核对，不参与放行判定。"
+            fi
+          done
 
-          # 可信副本必须与 origin/main 逐字节一致（git show 的产物直接比对 blob 哈希）
+          # 可信副本必须与来源 ref 逐字节一致（git show 的产物直接比对 blob 哈希）。
+          # 既有文件比对 origin/main；自举阶段的新增文件比对被测 SHA（来源已在上一步记录）。
           for f in validate_request.py check_gate_consistency.py request.schema.json; do
             case "$f" in
               request.schema.json) src="ci/request.schema.json" ;;
               *)                   src="scripts/ci/$f" ;;
             esac
-            expected=$(git rev-parse "${trusted_ref}:${src}")
+            if git cat-file -e "${trusted_ref}:${src}" 2>/dev/null; then
+              compare_ref="$trusted_ref"
+            else
+              compare_ref="$sha"
+            fi
+            expected=$(git rev-parse "${compare_ref}:${src}")
             actual=$(git hash-object "${gate_dir}/$f")
             [ "$expected" = "$actual" ] \
-              || { echo "::error::可信副本 $f 与 ${trusted_ref}:${src} 不一致"; exit 1; }
+              || { echo "::error::可信副本 $f 与 ${compare_ref}:${src} 不一致"; exit 1; }
           done
           sha256sum "${gate_dir}/validate_request.py" "${gate_dir}/check_gate_consistency.py" "${gate_dir}/request.schema.json"
 
