@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Select Xcode 16+
         run: |
@@ -39,7 +39,7 @@ jobs:
           swift --version
 
       - name: Cache SwiftPM
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .build
           key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'project.yml') }}
@@ -57,7 +57,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Select Xcode 16+
         run: |
@@ -116,8 +116,8 @@ jobs:
           ls -lh build-output/
 
       - name: Upload Unsigned IPA Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: VeneraTV-tvOS-unsigned-ipa
           path: build-output/VeneraTV_unsigned.ipa
-          retention-days: 14
+          retention-days: 30

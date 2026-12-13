@@ -48,7 +48,10 @@ PHASE_BY_JOB = {
 TEST_FAIL_RE = re.compile(r"Test Case '-\[([A-Za-z0-9_.]+) ([A-Za-z0-9_]+)\]' failed")
 ERROR_RE = re.compile(r"(?:^|\s)error: (.+)$")
 ASSERT_RE = re.compile(r"(XCTAssert\w*|XCTFail)\b.*failed")
-COMPILE_RE = re.compile(r"error: .*\.swift:\d+:\d+: error:")
+# 真实 Swift 诊断格式：<path>.swift:<line>:<col>: error: <message>
+# 旧正则写成 r"error: .*\.swift:\d+:\d+: error:"，要求 error: 出现在路径之前，
+# 与真实格式顺序相反，导致 compile_error 恒为 False（缺陷 B-2）。
+COMPILE_RE = re.compile(r"\.swift:\d+:\d+: error: ")
 
 
 def run(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
@@ -167,6 +170,23 @@ def classify(run_json: dict, log_text: str) -> tuple[str, str, list[str]]:
 
     if any(job_phase(j["name"]) == "prepare" for j in failed_jobs):
         return "NEEDS_REQUEST_FIX", "prepare", ["请求校验失败，不是代码失败"]
+
+    # blocked-target 失败不等于代码失败：它是「测试目标缺失」，与 ci-agent.yml
+    # 内联 collect 的 BLOCKED_TEST_TARGET_MISSING 保持同一语义。若不单列，
+    # 这个状态会被下面通用的 FAILED 吞掉（B-5）。
+    # 优先级：真实代码失败（core/build）必须盖过「目标缺失」，否则一个编译
+    # 失败会被误报成「测试目标没配好」，把排查引到错误方向。
+    code_failed = [
+        j for j in failed_jobs if job_phase(j["name"]) in ("core", "build")
+    ]
+    if not code_failed and any(
+        job_phase(j["name"]) == "simulator" for j in failed_jobs
+    ):
+        return (
+            "BLOCKED_TEST_TARGET_MISSING",
+            "simulator",
+            ["测试目标缺失，不是代码失败；该项不得记为 PASS"],
+        )
 
     if failed_jobs:
         notes.append("失败 job：" + "、".join(j["name"] for j in failed_jobs))
