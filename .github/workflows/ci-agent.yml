@@ -69,8 +69,12 @@ jobs:
       # 绝不使用被测 SHA 的副本（否则提交者改校验器即可自我放行，D-C8）。
       - name: Pin trusted gate baseline from origin/main
         id: trusted
+        env:
+          # 自举路径需要读取被测 SHA 上的新增门禁文件（B-6）。
+          TARGET_SHA: ${{ github.event.inputs.target_sha }}
         run: |
           set -euo pipefail
+          sha="$TARGET_SHA"
           git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
           trusted_ref="origin/main"
           trusted_sha=$(git rev-parse --verify "${trusted_ref}^{commit}")
