@@ -315,10 +315,101 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Report BLOCKED_TEST_TARGET_MISSING
+      - name: Checkout exact SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.target_sha }}
+
+      # WP-13：不再无条件 exit 1。先核实 App 层测试目标是否真实存在：
+      #   1. project.yml 的 targets.VeneraTV.scheme.testTargets 非空且不是 "[]"
+      #   2. 被引用的目标在 targets 下有定义
+      #   3. 该目标的源目录真实存在且至少含一个 .swift 文件
+      # 只有三条全部成立才算「不再 BLOCKED」。第 3 条专门防止「只写一个指向
+      # 不存在目录的目标」——那样会把 BLOCKED_TEST_TARGET_MISSING 换成编译失败。
+      #
+      # 重要边界：本 job 在 ubuntu-latest 上**不执行任何 tvOS 测试**。
+      # 目标存在只代表不再 BLOCKED，不代表 simulator/ui_smoke 已运行。
+      # 真实执行见 build-tvos.yml 的 tvOS Simulator 测试 job（workflow_dispatch 门控）。
+      - name: Verify tvOS test target exists
+        id: check
         run: |
-          echo "::error::BLOCKED_TEST_TARGET_MISSING：tvOS Simulator/UI 测试目标尚未由 WP-13 提供。本项不得记为 PASS。"
-          exit 1
+          set -euo pipefail
+
+          if [ ! -f project.yml ]; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：project.yml 不存在，无法核实测试目标。"
+            exit 1
+          fi
+
+          # 1. testTargets 必须非空
+          if grep -Eq '^[[:space:]]+testTargets:[[:space:]]*\[\][[:space:]]*$' project.yml; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：project.yml 的 targets.VeneraTV.scheme.testTargets 仍为 []。本项不得记为 PASS。"
+            exit 1
+          fi
+          if ! grep -Eq '^[[:space:]]+testTargets:[[:space:]]*$' project.yml; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：project.yml 中未找到 targets.VeneraTV.scheme.testTargets 声明。"
+            exit 1
+          fi
+
+          # 2. 取 testTargets 列表项，逐项确认 targets 下有定义
+          TARGETS=$(awk '
+            /^[[:space:]]+testTargets:[[:space:]]*$/ { inlist = 1; next }
+            inlist && /^[[:space:]]+-[[:space:]]+/ {
+              line = $0
+              sub(/^[[:space:]]*-[[:space:]]+/, "", line)
+              sub(/[[:space:]]+$/, "", line)
+              print line
+              next
+            }
+            inlist && NF > 0 { inlist = 0 }
+          ' project.yml)
+
+          if [ -z "$TARGETS" ]; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：testTargets 列表为空（无可解析的测试目标名）。"
+            exit 1
+          fi
+
+          echo "testTargets 解析结果："
+          echo "$TARGETS"
+
+          for target in $TARGETS; do
+            if ! grep -Eq "^  ${target}:[[:space:]]*$" project.yml; then
+              echo "::error::BLOCKED_TEST_TARGET_MISSING：testTargets 引用了 '$target'，但 project.yml 的 targets 下没有该目标定义。"
+              exit 1
+            fi
+          done
+
+          # 3. 测试源目录必须存在且至少含一个 .swift 文件
+          if [ ! -d Tests/VeneraTVAppTests ]; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：Tests/VeneraTVAppTests/ 目录不存在，目标无法编译。"
+            exit 1
+          fi
+          SWIFT_COUNT=$(find Tests/VeneraTVAppTests -name '*.swift' -type f | wc -l | tr -d ' ')
+          if [ "$SWIFT_COUNT" -lt 1 ]; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：Tests/VeneraTVAppTests/ 下没有任何 .swift 源文件，目标无法编译。"
+            exit 1
+          fi
+
+          echo "::notice::测试目标已就绪：$TARGETS（$SWIFT_COUNT 个 .swift 源文件）。"
+          echo "TARGETS=$TARGETS" >> "$GITHUB_OUTPUT"
+          echo "SWIFT_COUNT=$SWIFT_COUNT" >> "$GITHUB_OUTPUT"
+
+      # 目标存在 ≠ 已执行。这里显式把「未执行」写进 job summary，
+      # 防止下游把本 job 的 success 当成 simulator/ui_smoke 的 PASS。
+      - name: Record NOT_RUN notice
+        run: |
+          set -euo pipefail
+          {
+            echo "### blocked-target: 目标存在，未 BLOCKED"
+            echo ""
+            echo "- 解析到的测试目标：\`${{ steps.check.outputs.TARGETS }}\`"
+            echo "- 源文件数：${{ steps.check.outputs.SWIFT_COUNT }}"
+            echo ""
+            echo "**本 job 未执行任何 tvOS 测试。** simulator / ui_smoke 的真实执行结果"
+            echo "在 `ci-agent.yml` 中为 **NOT_RUN**，需由 `build-tvos.yml` 的"
+            echo "`tvOS Simulator Tests` job（`workflow_dispatch` 门控）提供证据。"
+            echo "不得因本 job 通过而把 simulator / ui_smoke 记为 PASS。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::测试目标存在，但本 workflow 未执行 simulator/ui_smoke 测试——该项仍为 NOT_RUN，不得记为 PASS。"
 
   collect:
     name: Collect
