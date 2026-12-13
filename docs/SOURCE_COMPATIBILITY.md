@@ -1,6 +1,9 @@
 # Venera `.js` Comic Source Compatibility Guide (tvOS)
 
-This document details how Venera's JavaScript comic source plugins and `Resources/init.js` (copied verbatim from `/tmp/venera/assets/init.js`, 1519 newline-terminated lines / 1520 lines total) map onto **Venera tvOS** (`JavaScriptCore` + Swift 6).
+This document details how Venera's JavaScript comic source plugins and `Resources/init.js` (copied verbatim from Venera's `assets/init.js`; **1525 lines / 39071 bytes**, no trailing newline on the final line) map onto **Venera tvOS** (`JavaScriptCore` + Swift 6).
+
+> Verified against `72c1dfb`: `wc -l Resources/init.js` → `1525`; `wc -c` → `39071`.
+> Line references in this document were re-checked against that revision.
 
 ---
 
@@ -10,7 +13,9 @@ Venera tvOS reuses existing Venera `.js` comic source plugins **without modifyin
 
 - **Supported directly**: All online browsing, search, details, chapter loading, image loading/descrambling hooks, comments, per-source account login/favorites, and per-source settings.
 - **Adapted for tvOS**: `loginWithWebview`, `.js` plugin upload, and external URLs use a LAN QR Companion webpage (`LANCompanionServer` using `NWListener` + `CIQRCodeGenerator`) because tvOS does not provide `WKWebView` or a local file browser.
-- **Intentionally omitted**: `comic.archive` offline downloads (`local.db`, `LocalManager`, `DownloadTask`), cross-source local bookshelves (`local_favorite.db`, `folder_sync`), WebDAV sync, and in-app proxy/DNS override UI.
+- **Intentionally omitted**: `comic.archive` offline downloads (`local.db`, `LocalManager`, `DownloadTask`), cross-source local bookshelves (`local_favorite.db`, `folder_sync`), WebDAV sync, and in-app DNS override.
+
+> **Correction (WP-13)**: earlier revisions of this file listed "in-app proxy" as omitted. That is **wrong** — the app has a full app-level proxy: `ProxyType` (`http` / `socks5`), `GlobalProxyConfiguration`, and a per-source `SourceProxyPolicy` (`followGlobal` / `direct` / `proxied`) in `Sources/VeneraCore/Models/ProxyModels.swift`, wired through `NetworkClient.configureProxy(globalConfig:perSourcePolicies:)` and exposed in the Settings UI under 「代理设置」. Plugins do **not** see proxy settings directly; `Network.fetch`/`sendRequest` are transparently routed. See [ARCHITECTURE.md §6](ARCHITECTURE.md).
 
 ---
 
@@ -24,7 +29,7 @@ Before evaluating `Resources/init.js`, `JSEngine` injects two globals into `JSCo
 
 | `method` | Execution | JS Wrapper in `init.js` | tvOS Native Behavior |
 |---|---|---|---|
-| `http` | **Async (`Promise`)** | `Network.fetchBytes`, `Network.sendRequest`, `Network.get/post/put/patch/delete`, `fetch` | Delegated to `JSHTTPTransport` (`NetworkClient` via `URLSession`, system/router network only); returns `{ status, headers, body, error }`. When `bytes: true` (or `fetch`), `body` is a JS `ArrayBuffer` via `ArrayBufferBridge`. |
+| `http` | **Async (`Promise`)** | `Network.fetchBytes`, `Network.sendRequest`, `Network.get/post/put/patch/delete`, `fetch` | Delegated to `JSHTTPTransport` (`NetworkClient` via `URLSession`; system stack, optionally through the **app-level proxy** per source policy); returns `{ status, headers, body, error }`. When `bytes: true` (or `fetch`), `body` is a JS `ArrayBuffer` via `ArrayBufferBridge`. Response bodies are capped by `NetworkResponseBudget` (32 MiB for JS requests, 64 MiB for images). |
 | `delay` | **Async (`Promise`)** | `setTimeout(callback, delay)`, `setInterval(callback, delay)` | Resolves after `time` milliseconds on `Task.sleep`. |
 | `UI` (`showDialog`, `showInputDialog`, `showSelectDialog`) | **Async (`Promise`)** | `UI.showDialog`, `UI.showInputDialog`, `UI.showSelectDialog` | Delegated to `JSUIDelegate` (`AppViewModel` -> `JSDialogPromptView` tvOS SwiftUI sheets). |
 | `UI` (`showMessage`, `launchUrl`, `showLoading`, `cancelLoading`) | Sync | `UI.showMessage`, `UI.launchUrl`, `UI.showLoading`, `UI.cancelLoading` | `showMessage` displays a tvOS toast banner; `launchUrl` surfaces URL guidance (since tvOS has no system browser); `showLoading`/`cancelLoading` update `AppViewModel.activeJSLoadingCount`. |
@@ -45,11 +50,11 @@ Before evaluating `Resources/init.js`, `JSEngine` injects two globals into `JSCo
 
 ### 2.2 Known `init.js` Edge Cases Preserved in tvOS
 
-1. **`HtmlNode.toElement()` method key**: `Resources/init.js` line 973 sends `function: "node_toElement"` (camelCase), while Venera's Dart engine checked `"node_to_element"`. `SendMessageBridge` accepts both `"node_toElement"` and `"node_to_element"`.
-2. **ES6 `Map` vs plain `{}` for `tags`, `chapters`, and `loadFolders`**: `Resources/init.js` lines 1039–1040 allow JS `Map` instances as well as plain objects. `ArrayBufferBridge.orderedEntries(of:)` extracts insertion-ordered entries from both `Map` (`Array.from(m.entries())`) and plain JS objects (`Object.keys`).
+1. **`HtmlNode.toElement()` method key**: `Resources/init.js` line 973 sends `function: "node_toElement"` (camelCase), while Venera's Dart engine checked `"node_to_element"`. `SendMessageBridge` accepts both `"node_toElement"` and `"node_to_element"`. (Verified: `sed -n '973p'` → `function: "node_toElement",`.)
+2. **ES6 `Map` vs plain `{}` for `tags`, `chapters`, and `loadFolders`**: `Resources/init.js` lines **1043–1044** declare `@param tags {Map<string, string[]> | {} | ...}` and `@param chapters {Map<string, string> | {} | ...}`. `ArrayBufferBridge.orderedEntries(of:)` extracts insertion-ordered entries from both `Map` (`Array.from(m.entries())`) and plain JS objects (`Object.keys`). (An earlier revision of this document said lines 1039–1040; that range is the `subtitle`/`subTitle` JSDoc — corrected here.)
 3. **Plain JS arrays vs binary `ArrayBuffer` payloads**: `ArrayBufferBridge.isBinaryValue(_:)` distinguishes `ArrayBuffer`/`TypedArray`/`DataView` from plain JS arrays (`[1, 2, 3]` or `[true, false]`), ensuring plain JS arrays serialize as JSON in HTTP bodies while binary buffers remain raw bytes.
-4. **`Convert.encryptAesOfb` / `decryptAesOfb`**: `Resources/init.js` lines 301–327 omit an `iv` parameter (`{ type: "aes-ofb", value, key, blockSize, isEncode }`), handled cleanly in `CryptoBridge` with zero-IV fallback when `iv` is absent.
-5. **`Network.get(url, headers, extra)` in `init.js` line 523**: `init.js` forwards `(method: 'GET', url, headers, extra)` into `sendRequest`'s 4th parameter (`data`), leaving `extra` undefined; `SendMessageBridge` handles both forms gracefully.
+4. **`Convert.encryptAesOfb` / `decryptAesOfb`**: `Resources/init.js` lines **301–327** omit an `iv` parameter (`{ type: "aes-ofb", value, key, blockSize, isEncode }`), handled cleanly in `CryptoBridge` with zero-IV fallback when `iv` is absent. (Verified: `encryptAesOfb` starts at line 301, `decryptAesOfb` at line 318.)
+5. **`Network.get(url, headers, extra)` in `init.js` line 522–523**: `async get(url, headers, extra)` forwards `this.sendRequest('GET', url, headers, extra)` into `sendRequest`'s 4th parameter (`data`), leaving `extra` undefined; `SendMessageBridge` handles both forms gracefully.
 
 ---
 
@@ -93,3 +98,46 @@ Matching Venera's `ComicSourceParser`, calls under `favorites.*` (and `sendComme
 2. **`loginWithWebview` on tvOS**: Since Apple TV has no `WKWebView`, `account.loginWithWebview.checkStatus(url, title)` cannot run inside an embedded browser. Instead, users scan the tvOS LAN QR code on their phone/desktop browser, sign in on the target site, and submit Cookies / `localStorage` JSON on the LAN companion page; `ComicSourceParser.importWebviewSession` stores cookies + `_localStorage`, marks the session logged in, and invokes `account.loginWithWebview.onLoginSuccess()` if defined.
 3. **`Image` Tile Descrambling (`modifyImage`)**: Always use the `Image` API (`copyRange`, `copyAndRotate90`, `fillImageAt`, `fillImageRangeAt`, `Image.empty`) rather than DOM `<canvas>`, since JavaScriptCore has no HTML5 Canvas.
 4. **Pure Online Constraints**: Do not rely on `comic.archive`, `local_favorite.db`, WebDAV settings, or custom proxy injection inside JS plugins.
+
+---
+
+## 6. Network Behaviour Visible to Plugins (WP-13 addition)
+
+Plugins call `Network.*` / `fetch` and never see transport internals, but four behaviours are observable and worth documenting for source authors:
+
+### 6.1 Response size budget
+
+`NetworkResponseBudget` (`Sources/VeneraCore/Services/NetworkResourceLimit.swift`) caps each response:
+
+| Preset | Limit | Used by |
+|---|---|---|
+| `javascript` | 32 MiB | `Network.*` / `fetch()` — chapter lists, search JSON, source HTML |
+| `image` | 64 MiB | Binary page images via `expectsBytes` / `ImageCacheService` |
+| `lanSource` | 16 MiB | LAN-installed `.js` source file |
+| `lanIndex` | 16 MiB | LAN-fetched `index.json` catalog |
+
+On the Apple path the counter is enforced **as bytes arrive**, so an over-limit body is not fully allocated. The failure surfaces to JS as `error` containing the marker `VENERA_RESPONSE_LIMIT_EXCEEDED` (`AppError.responseLimitMarker`).
+
+> **Registered limitation (WP-08A)**: `JSHTTPResponse.error` is a `String?`. There is **no typed error field**, so a plugin can only detect the limit by substring match. Typed `AppError.responseTooLarge` is available only to Swift callers of `NetworkClient.fetchData`.
+
+### 6.2 Proxy transparency
+
+If the user enables the app-level proxy (or sets a per-source policy), `Network.*` traffic is routed through it **without any plugin-visible API**. A plugin cannot opt in/out; the per-source `SourceProxyPolicy` is a user setting, not a plugin declaration.
+
+Practical consequence: a plugin talking to a **LAN self-hosted** server (`lanraragi` / `komga` / `kavita`) should be paired with per-source `直连` (direct), otherwise a global proxy can blackhole local traffic.
+
+### 6.3 Redirects and cookies
+
+`NetworkClient` syncs cookies across redirects via `RedirectCookieDelegate`. Plugins relying on `Set-Cookie` from an intermediate 302 will see the cookie on the final request — matching Venera's behaviour.
+
+### 6.4 Cancellation
+
+Cancelling an aggregated search cancels **every in-flight JS HTTP Task on the shared transport**, not just the current source's request (WP-07B). A plugin whose request is aborted receives a `Promise` rejection with cancel semantics. Plugins should treat that as a normal abort, not a fatal source error.
+
+---
+
+## 7. Verification Status of This Document
+
+Every claim above was cross-checked against the source tree at `72c1dfb` by reading the implementation (`ProxyModels.swift`, `NetworkResourceLimit.swift`, `SendMessageBridge.swift`, `JSOperation.swift`, `LANCompanionHTTPParser.swift`, `ReaderWindowPolicy.swift`) and by re-reading the cited `Resources/init.js` lines.
+
+**This is static verification only.** No compile, no test run, and no device run backs any statement here — the authoring environment has no `swift`, `swiftc`, `xcodebuild`, or `xcodegen`. See [TESTING.md](TESTING.md) for the authoritative NOT_RUN list and for the TL-07 `ReaderWindowPolicy` overflow limitation.

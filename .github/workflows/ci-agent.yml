@@ -47,7 +47,7 @@ jobs:
       short_sha: ${{ steps.v.outputs.short_sha }}
     steps:
       - name: Checkout exact SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.target_sha }}
           fetch-depth: 0
@@ -65,11 +65,127 @@ jobs:
           echo "$branches" | grep -Eq '^(origin/(main|integration/|wp/))' \
             || { echo "::error::SHA 不在 main / integration/* / wp/* 上，拒绝执行未推送或未知来源的提交"; exit 1; }
 
-      - name: Validate manifest
+      # 可信 ref 基线：校验器、schema 与 gate 文件清单一律取自 origin/main，
+      # 绝不使用被测 SHA 的副本（否则提交者改校验器即可自我放行，D-C8）。
+      - name: Pin trusted gate baseline from origin/main
+        id: trusted
+        env:
+          # 自举路径需要读取被测 SHA 上的新增门禁文件（B-6）。
+          TARGET_SHA: ${{ github.event.inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          sha="$TARGET_SHA"
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          trusted_ref="origin/main"
+          trusted_sha=$(git rev-parse --verify "${trusted_ref}^{commit}")
+
+          gate_dir="${RUNNER_TEMP}/ci-gate"
+          mkdir -p "$gate_dir"
+          # 注意（B-6）：validate_request.py 与 request.schema.json 是「既有门禁文件」，
+          # 必须存在于 origin/main——缺任何一个都说明基线被破坏，直接失败。
+          #
+          # 但 check_gate_consistency.py 是随本改动**新增**的门禁文件：在它被合并进
+          # main 之前，origin/main 上不可能有它（自举问题）。对这类文件按以下规则：
+          #   - origin/main 有  -> 用 origin/main 的可信副本（正常路径）
+          #   - origin/main 没有 -> 用被测 SHA 的版本，但**显式记录并降级告警**，
+          #     且该文件只做「校验器与 schema 自洽」的只读核对，不参与放行判定
+          # 一旦它进入 main，后续运行自动走可信副本路径。
+          REQUIRED_GATE_FILES="scripts/ci/validate_request.py ci/request.schema.json"
+          BOOTSTRAP_GATE_FILES="scripts/ci/check_gate_consistency.py"
+          for f in $REQUIRED_GATE_FILES; do
+            git cat-file -e "${trusted_ref}:${f}" \
+              || { echo "::error::${trusted_ref} 缺少门禁文件 ${f}"; exit 1; }
+            git show "${trusted_ref}:${f}" > "${gate_dir}/$(basename "$f")" \
+              || { echo "::error::无法从 ${trusted_ref} 读取 ${f}"; exit 1; }
+          done
+          for f in $BOOTSTRAP_GATE_FILES; do
+            if git cat-file -e "${trusted_ref}:${f}" 2>/dev/null; then
+              git show "${trusted_ref}:${f}" > "${gate_dir}/$(basename "$f")"
+              echo "gate_source_$(basename "$f")=trusted" >> "$GITHUB_OUTPUT"
+              echo "门禁文件 ${f}：取自 ${trusted_ref}（可信）"
+            else
+              git cat-file -e "${sha}:${f}" \
+                || { echo "::error::门禁文件 ${f} 既不在 ${trusted_ref} 也不在被测 SHA 上"; exit 1; }
+              git show "${sha}:${f}" > "${gate_dir}/$(basename "$f")"
+              echo "gate_source_$(basename "$f")=bootstrap" >> "$GITHUB_OUTPUT"
+              echo "::warning::门禁文件 ${f} 尚未进入 ${trusted_ref}（自举阶段），本次取自被测 SHA。该文件仅做只读自洽核对，不参与放行判定。"
+            fi
+          done
+
+          # 可信副本必须与来源 ref 逐字节一致（git show 的产物直接比对 blob 哈希）。
+          # 既有文件比对 origin/main；自举阶段的新增文件比对被测 SHA（来源已在上一步记录）。
+          for f in validate_request.py check_gate_consistency.py request.schema.json; do
+            case "$f" in
+              request.schema.json) src="ci/request.schema.json" ;;
+              *)                   src="scripts/ci/$f" ;;
+            esac
+            if git cat-file -e "${trusted_ref}:${src}" 2>/dev/null; then
+              compare_ref="$trusted_ref"
+            else
+              compare_ref="$sha"
+            fi
+            expected=$(git rev-parse "${compare_ref}:${src}")
+            actual=$(git hash-object "${gate_dir}/$f")
+            [ "$expected" = "$actual" ] \
+              || { echo "::error::可信副本 $f 与 ${compare_ref}:${src} 不一致"; exit 1; }
+          done
+          sha256sum "${gate_dir}/validate_request.py" "${gate_dir}/check_gate_consistency.py" "${gate_dir}/request.schema.json"
+
+          echo "trusted_ref=${trusted_ref}" >> "$GITHUB_OUTPUT"
+          echo "trusted_sha=${trusted_sha}" >> "$GITHUB_OUTPUT"
+          echo "gate_dir=${gate_dir}" >> "$GITHUB_OUTPUT"
+          echo "可信门禁基线：${trusted_ref} @ ${trusted_sha}"
+
+      # gate 文件（workflow / scripts/ci / schema）只能由 main 或 integration/* 携带。
+      # wp/* 分支改了门禁文件 = 试图自我批准，直接 NEEDS_REQUEST_FIX。
+      - name: Gate file integrity check
+        id: gate
+        continue-on-error: true
+        env:
+          TRUSTED_REF: ${{ steps.trusted.outputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          sha="${{ github.event.inputs.target_sha }}"
+          gate_paths=(.github/workflows scripts/ci ci/request.schema.json)
+          # 失败即拒绝：算不出门禁差异不能当成"没改动"（fail-closed）。
+          if ! changed=$(git diff --name-only "${TRUSTED_REF}...${sha}" -- "${gate_paths[@]}"); then
+            echo "::error::NEEDS_REQUEST_FIX：无法计算门禁文件差异（${TRUSTED_REF}...${sha}）"
+            exit 1
+          fi
+          if [ -n "$changed" ]; then
+            echo "被测 SHA 改动了门禁文件："
+            echo "$changed" | sed 's/^/  - /'
+            echo "gate_files_changed=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "被测 SHA 未改动门禁文件。"
+            echo "gate_files_changed=0" >> "$GITHUB_OUTPUT"
+          fi
+
+          # 门禁变更只允许随 main / integration/* 进入；wp/* 上的 gate 变更一律拒绝。
+          branches=$(git branch -r --contains "$sha" | sed 's/^ *//' | grep -v -- '->' || true)
+          if echo "$branches" | grep -Eq '^origin/(main|integration/)'; then
+            echo "该 SHA 位于 main / integration/* 上，门禁变更可接受。"
+            exit 0
+          fi
+          if [ -n "$changed" ]; then
+            echo "::error::NEEDS_REQUEST_FIX：该 SHA 只在 wp/* 等非集成分支上，却改动了门禁文件。门禁文件只能由集成负责人控制的分支修改。"
+            exit 1
+          fi
+          echo "该 SHA 不在 main / integration/* 上，但未改动门禁文件，放行。"
+
+      # 校验器与 schema 必须自洽：两者都取自 origin/main，这里是确定性核对，
+      # 防止可信 ref 上的两份门禁文件出现语义漂移（枚举 / 字段集 / 超时区间）。
+      - name: Verify trusted gate files are self-consistent
+        run: |
+          set -euo pipefail
+          python3 -I "${RUNNER_TEMP}/ci-gate/check_gate_consistency.py" "${RUNNER_TEMP}/ci-gate"
+
+      # 只执行 origin/main 的校验器；manifest 仍从被测 SHA 读（协议设计，不改）。
+      - name: Validate manifest with trusted validator
         id: v
         continue-on-error: true
         run: |
-          python3 scripts/ci/validate_request.py \
+          python3 -I "${RUNNER_TEMP}/ci-gate/validate_request.py" \
             --manifest "${{ github.event.inputs.manifest_path }}" \
             --sha "${{ github.event.inputs.target_sha }}" \
             --require-sha \
@@ -77,9 +193,21 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       - name: Reject invalid request
-        if: steps.v.outputs.status != 'OK'
+        if: steps.gate.outcome != 'success' || steps.v.outputs.status != 'OK'
         run: |
-          echo "::error::NEEDS_REQUEST_FIX：manifest 未通过校验，见上一步输出"
+          # 两个失败原因互斥，分别报告，避免把「门禁被改」误报成「manifest 非法」
+          # 而把排查的人引去查 manifest（B-3）。
+          gate_failed=0
+          if [ "${{ steps.gate.outcome }}" != "success" ]; then
+            gate_failed=1
+            echo "::error::NEEDS_REQUEST_FIX：被测 SHA 改动了门禁文件，或门禁差异无法计算"
+          fi
+          if [ "${{ steps.v.outputs.status }}" != "OK" ]; then
+            echo "::error::NEEDS_REQUEST_FIX：manifest 未通过校验，见上一步输出"
+          fi
+          if [ "$gate_failed" = "1" ] && [ "${{ steps.v.outputs.status }}" = "OK" ]; then
+            echo "::notice::manifest 本身合法；本次拒绝仅因门禁文件被改动"
+          fi
           exit 1
 
       - name: Check task_id consistency
@@ -100,7 +228,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout exact SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.target_sha }}
 
@@ -116,7 +244,7 @@ jobs:
           swift --version
 
       - name: Cache SwiftPM
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .build
           key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'project.yml') }}
@@ -148,7 +276,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout exact SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.target_sha }}
 
@@ -206,11 +334,11 @@ jobs:
           ls -lh build-output/
 
       - name: Upload unsigned IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: venera-ci-${{ github.event.inputs.task_id }}-${{ needs.validate.outputs.short_sha }}-attempt${{ github.event.inputs.attempt }}
           path: build-output/VeneraTV_unsigned.ipa
-          retention-days: 14
+          retention-days: 30
 
   blocked-target:
     name: Blocked target check
@@ -219,10 +347,101 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Report BLOCKED_TEST_TARGET_MISSING
+      - name: Checkout exact SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.target_sha }}
+
+      # WP-13：不再无条件 exit 1。先核实 App 层测试目标是否真实存在：
+      #   1. project.yml 的 targets.VeneraTV.scheme.testTargets 非空且不是 "[]"
+      #   2. 被引用的目标在 targets 下有定义
+      #   3. 该目标的源目录真实存在且至少含一个 .swift 文件
+      # 只有三条全部成立才算「不再 BLOCKED」。第 3 条专门防止「只写一个指向
+      # 不存在目录的目标」——那样会把 BLOCKED_TEST_TARGET_MISSING 换成编译失败。
+      #
+      # 重要边界：本 job 在 ubuntu-latest 上**不执行任何 tvOS 测试**。
+      # 目标存在只代表不再 BLOCKED，不代表 simulator/ui_smoke 已运行。
+      # 真实执行见 build-tvos.yml 的 tvOS Simulator 测试 job（workflow_dispatch 门控）。
+      - name: Verify tvOS test target exists
+        id: check
         run: |
-          echo "::error::BLOCKED_TEST_TARGET_MISSING：tvOS Simulator/UI 测试目标尚未由 WP-13 提供。本项不得记为 PASS。"
-          exit 1
+          set -euo pipefail
+
+          if [ ! -f project.yml ]; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：project.yml 不存在，无法核实测试目标。"
+            exit 1
+          fi
+
+          # 1. testTargets 必须非空
+          if grep -Eq '^[[:space:]]+testTargets:[[:space:]]*\[\][[:space:]]*$' project.yml; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：project.yml 的 targets.VeneraTV.scheme.testTargets 仍为 []。本项不得记为 PASS。"
+            exit 1
+          fi
+          if ! grep -Eq '^[[:space:]]+testTargets:[[:space:]]*$' project.yml; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：project.yml 中未找到 targets.VeneraTV.scheme.testTargets 声明。"
+            exit 1
+          fi
+
+          # 2. 取 testTargets 列表项，逐项确认 targets 下有定义
+          TARGETS=$(awk '
+            /^[[:space:]]+testTargets:[[:space:]]*$/ { inlist = 1; next }
+            inlist && /^[[:space:]]+-[[:space:]]+/ {
+              line = $0
+              sub(/^[[:space:]]*-[[:space:]]+/, "", line)
+              sub(/[[:space:]]+$/, "", line)
+              print line
+              next
+            }
+            inlist && NF > 0 { inlist = 0 }
+          ' project.yml)
+
+          if [ -z "$TARGETS" ]; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：testTargets 列表为空（无可解析的测试目标名）。"
+            exit 1
+          fi
+
+          echo "testTargets 解析结果："
+          echo "$TARGETS"
+
+          for target in $TARGETS; do
+            if ! grep -Eq "^  ${target}:[[:space:]]*$" project.yml; then
+              echo "::error::BLOCKED_TEST_TARGET_MISSING：testTargets 引用了 '$target'，但 project.yml 的 targets 下没有该目标定义。"
+              exit 1
+            fi
+          done
+
+          # 3. 测试源目录必须存在且至少含一个 .swift 文件
+          if [ ! -d Tests/VeneraTVAppTests ]; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：Tests/VeneraTVAppTests/ 目录不存在，目标无法编译。"
+            exit 1
+          fi
+          SWIFT_COUNT=$(find Tests/VeneraTVAppTests -name '*.swift' -type f | wc -l | tr -d ' ')
+          if [ "$SWIFT_COUNT" -lt 1 ]; then
+            echo "::error::BLOCKED_TEST_TARGET_MISSING：Tests/VeneraTVAppTests/ 下没有任何 .swift 源文件，目标无法编译。"
+            exit 1
+          fi
+
+          echo "::notice::测试目标已就绪：$TARGETS（$SWIFT_COUNT 个 .swift 源文件）。"
+          echo "TARGETS=$TARGETS" >> "$GITHUB_OUTPUT"
+          echo "SWIFT_COUNT=$SWIFT_COUNT" >> "$GITHUB_OUTPUT"
+
+      # 目标存在 ≠ 已执行。这里显式把「未执行」写进 job summary，
+      # 防止下游把本 job 的 success 当成 simulator/ui_smoke 的 PASS。
+      - name: Record NOT_RUN notice
+        run: |
+          set -euo pipefail
+          {
+            echo "### blocked-target: 目标存在，未 BLOCKED"
+            echo ""
+            echo "- 解析到的测试目标：\`${{ steps.check.outputs.TARGETS }}\`"
+            echo "- 源文件数：${{ steps.check.outputs.SWIFT_COUNT }}"
+            echo ""
+            echo "**本 job 未执行任何 tvOS 测试。** simulator / ui_smoke 的真实执行结果"
+            echo "在 `ci-agent.yml` 中为 **NOT_RUN**，需由 `build-tvos.yml` 的"
+            echo "`tvOS Simulator Tests` job（`workflow_dispatch` 门控）提供证据。"
+            echo "不得因本 job 通过而把 simulator / ui_smoke 记为 PASS。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::测试目标存在，但本 workflow 未执行 simulator/ui_smoke 测试——该项仍为 NOT_RUN，不得记为 PASS。"
 
   collect:
     name: Collect
@@ -233,7 +452,7 @@ jobs:
     steps:
       - name: Checkout exact SHA
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.target_sha }}
 
@@ -259,10 +478,18 @@ jobs:
               status = "NEEDS_REQUEST_FIX"
           elif blocked.get("result") == "failure":
               status = "BLOCKED_TEST_TARGET_MISSING"
-          elif "failure" in (core.get("result"), build.get("result")):
-              status = "FAILED"
           else:
-              status = "PASSED"
+              # core / build 的结果必须逐一显式判定，不能让未知状态落进 else。
+              # skipped 有两种含义：未被 manifest 请求（合法）与什么都没跑（异常）。
+              jobs = (core.get("result"), build.get("result"))
+              if any(j in ("cancelled", None) for j in jobs):
+                  status = "STALE"
+              elif "failure" in jobs:
+                  status = "FAILED"
+              elif all(j == "skipped" for j in jobs):
+                  status = "INFRA_ERROR"
+              else:
+                  status = "PASSED"
 
           result = {
               "schema_version": 1,
@@ -294,6 +521,7 @@ jobs:
               f"- blocked-target: {result['checks']['blocked_target']}",
               "",
               "PASS 仅表示允许进入人工集成审查，不代表合并或真机验收。",
+              "PASSED 不保证跑过单元测试：只请求 build 的 manifest 合法，core 会 skipped。",
           ]
           (out / "summary.md").write_text("\n".join(lines) + "\n")
           print("\n".join(lines))
@@ -305,8 +533,8 @@ jobs:
 
       - name: Upload result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: venera-ci-${{ github.event.inputs.task_id }}-${{ github.event.inputs.target_sha }}-summary
           path: ci-result/
-          retention-days: 14
+          retention-days: 30
