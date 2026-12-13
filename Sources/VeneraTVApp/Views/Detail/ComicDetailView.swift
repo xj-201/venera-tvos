@@ -183,9 +183,15 @@ struct ComicDetailView: View {
                 .padding(.vertical, TVLayout.verticalPadding)
             }
             .onChange(of: focusedItem) { _, newValue in
-                // Any focus target other than our one-shot default is a user direction
-                // press (or Focus Engine restoration); honour it and never re-apply default.
-                if let newValue, newValue != Self.primaryReadFocusID {
+                // 只有「焦点真的离开 actions 行」才算用户主动导航。
+                //
+                // 原实现把「任何非 primaryReadFocusID 的焦点」都判成用户操作，
+                // 于是 Focus Engine 在按钮插入时把焦点自动恢复/挪到同行的收藏按钮，
+                // 也会被误记为用户意图，userDidChangeFocus 被永久置 true，
+                // 后续任何补设都被 guard 掉——这正是「焦点停在收藏且再也回不去」的根因。
+                //
+                // 同一行内（row == .actions）的焦点变化属于布局抖动的副作用，不记为用户意图。
+                if let newValue, newValue.row != .actions {
                     userDidChangeFocus = true
                 }
                 if let newValue, newValue.row == .actions {
@@ -194,6 +200,12 @@ struct ComicDetailView: View {
                     }
                 }
             }
+        }
+        // 用户按方向键是最可靠的「主动导航」信号。
+        // 之前仅靠 onChange(of: focusedItem) 判断，会把 Focus Engine 的自动恢复
+        // 误判成用户意图（C6 的真正根因）。这里用真实按键作为权威判据。
+        .onMoveCommand { _ in
+            userDidChangeFocus = true
         }
         .tvRowFocusNavigation(
             focus: $focusedItem,
@@ -393,7 +405,13 @@ struct ComicDetailView: View {
             // 让本轮布局变更先落地，再写焦点。
             await Task.yield()
             guard !userDidChangeFocus else { return }
-            focusedItem = Self.primaryReadFocusID
+            // 只有当焦点不在 actions 行时才强行拉回——若用户已经在阅读按钮上，不必重复写。
+            if let current = focusedItem, current.row == .actions,
+               current != Self.primaryReadFocusID {
+                focusedItem = Self.primaryReadFocusID
+            } else if focusedItem == nil {
+                focusedItem = Self.primaryReadFocusID
+            }
         }
     }
 
