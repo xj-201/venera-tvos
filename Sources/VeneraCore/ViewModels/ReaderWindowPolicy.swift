@@ -181,7 +181,15 @@ public enum ReaderWindowPolicy {
     /// The contiguous 0-based slot range that must own a real image view.
     /// Equal to the image-retention window widened by `extraMargin`, clamped to
     /// `[0, count-1]`. Its width is bounded by a constant, so the number of real
-    /// views never grows with chapter length. Overflow-safe for extreme input.
+    /// views never grows with chapter length.
+    ///
+    /// Overflow scope: the widening step below is overflow-safe for any
+    /// `extraMargin` (including `Int.max`). The `count` dimension is **not**
+    /// overflow-safe here because the base window comes from the frozen WP-09A
+    /// `imageRetentionRange`, which computes `center + retainAfterCenter` and
+    /// therefore traps when `count` approaches `Int.max`. That is a known
+    /// WP-09A issue, deliberately not fixed in this branch; callers pass real
+    /// chapter page counts, which are nowhere near `Int.max`.
     public static func materializationRange(
         centerIndex: Int,
         count: Int,
@@ -198,19 +206,5 @@ public enum ReaderWindowPolicy {
         let (upperRaw, upperOverflow) = keep.upper.addingReportingOverflow(margin)
         let upper = upperOverflow ? count - 1 : min(count - 1, upperRaw)
         return Window(lower: lower, upper: upper)
-    }
-
-    /// The `materializationRange` expressed as a set of 0-based slot indices.
-    /// Pure and `Sendable`; the UIKit layer reconciles its fixed view pool
-    /// against this set, while tests assert a constant bound independent of
-    /// chapter length and consistency with the retention/prefetch windows.
-    public static func materializationIndices(
-        centerIndex: Int,
-        count: Int,
-        extraMargin: Int = materializationMargin
-    ) -> Set<Int> {
-        let range = materializationRange(centerIndex: centerIndex, count: count, extraMargin: extraMargin)
-        guard range.isValid else { return [] }
-        return Set(range.lower...range.upper)
     }
 }
