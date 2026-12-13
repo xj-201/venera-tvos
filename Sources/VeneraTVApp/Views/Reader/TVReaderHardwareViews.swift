@@ -713,6 +713,8 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
     let onConfirmTimelinePreview: () -> Void
     let onNextChapter: () -> Void
     let onPreviousChapter: () -> Void
+    /// ORCH-02：条漫失败页重试入口。
+    let onRetryPage: (Int) -> Void
 
     func makeUIView(context: Context) -> WebtoonReaderContainerUIView {
         let view = WebtoonReaderContainerUIView()
@@ -745,6 +747,7 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
         view.onConfirmTimelinePreview = onConfirmTimelinePreview
         view.onNextChapter = onNextChapter
         view.onPreviousChapter = onPreviousChapter
+        view.onRetryPage = onRetryPage
 
         view.setZoomState(isZoomed: isZoomed, targetScale: zoomScale)
 
@@ -803,6 +806,10 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     var onConfirmTimelinePreview: (() -> Void)?
     var onNextChapter: (() -> Void)?
     var onPreviousChapter: (() -> Void)?
+    /// ORCH-02：条漫失败页重试。复用 ReaderViewModel.retryPage(at:)，不新增加载路径。
+    var onRetryPage: ((Int) -> Void)?
+    /// ORCH-02：最近一次 configure 收到的页状态快照，只读，用于 select 键判定。
+    private var lastKnownPageStates: [Int: ReaderPageLoadState] = [:]
 
     private let zoomContainerView = UIView()
     private let scrollView = UIScrollView()
@@ -1062,6 +1069,10 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                 appliedRatioVersion = ratioVersion
             }
         }
+
+        // ORCH-02：保存一份页状态，供 select 键判断「当前可见页是否失败」。
+        // 只读引用，不参与任何加载决策。
+        lastKnownPageStates = pageStates
 
         syncSlotStates(pageStates: pageStates)
         attemptPendingJumpIfReady()
@@ -1369,6 +1380,15 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         if active != lastAppliedWindow {
             updateVisibleWindowImages()
         }
+    }
+
+    /// ORCH-02：当前可见页处于失败态时返回其索引，否则 nil。
+    /// 只读快照，不做任何加载或状态写入。
+    private var visibleFailedPageIndex: Int? {
+        let index = effectiveVisiblePageIndex
+        guard index >= 0, index < pageCount else { return nil }
+        if case .failed = lastKnownPageStates[index] { return index }
+        return nil
     }
 
     /// 跳转 pending 时以跳转目标（0-based index）为中心，否则取滚动探测结果。
@@ -1787,6 +1807,21 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             case .select:
                 didHandle = true
                 stopMomentum()
+                // ORCH-02：当前可见页处于失败态时，单击 = 重试该页（与分页模式的
+                // 「重试该页」按钮语义对齐），双击仍为缩放。这样按钮本身无需成为
+                // 可聚焦元素，容器焦点链与方向键 / 翻滚 / 缩放行为完全不变。
+                if let failedIndex = visibleFailedPageIndex {
+                    selectDetector.handleSelectPress(
+                        isDoubleOnly: false,
+                        onSingle: { [weak self] in
+                            self?.onRetryPage?(failedIndex)
+                        },
+                        onDouble: { [weak self] in
+                            self?.onToggleZoom?()
+                        }
+                    )
+                    break
+                }
                 selectDetector.handleSelectPress(
                     isDoubleOnly: false,
                     onSingle: { [weak self] in
@@ -1842,6 +1877,8 @@ private final class WebtoonSlotView: UIView {
     let imageView = UIImageView()
     private let indicator = UIActivityIndicatorView(style: .medium)
     private let statusLabel = UILabel()
+    /// ORCH-02：失败页重试入口。与分页模式的「重试该页」对齐；仅失败态可见。
+    private let retryButton = UIButton(type: .system)
     private var pageNumber: Int
 
     init(pageNumber: Int) {
@@ -1867,6 +1904,19 @@ private final class WebtoonSlotView: UIView {
         statusLabel.text = "第 \(pageNumber) 页"
         addSubview(statusLabel)
 
+        // ORCH-02：与分页模式 OnlineReaderView.swift:968/:987 的「重试该页」样式对齐。
+        retryButton.translatesAutoresizingMaskIntoConstraints = false
+        retryButton.setTitle("重试该页", for: .normal)
+        retryButton.titleLabel?.font = .preferredFont(forTextStyle: .callout)
+        retryButton.isHidden = true
+        // ORCH-02：按钮是**纯视觉提示**，不可聚焦。
+        // 原因：若按钮进入焦点链，容器 canBecomeFocused 的既有行为（方向键/翻滚/缩放）
+        // 会被打断，且按 select 时焦点在按钮上会绕过容器的双击缩放判定。
+        // 实际重试由容器在「可见页失败 + 单击 select」时触发（见 pressesEnded）。
+        retryButton.isUserInteractionEnabled = false
+        retryButton.canBecomeFocused = false
+        addSubview(retryButton)
+
         NSLayoutConstraint.activate([
             imageView.topAnchor.constraint(equalTo: topAnchor),
             imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -1878,7 +1928,10 @@ private final class WebtoonSlotView: UIView {
 
             statusLabel.topAnchor.constraint(equalTo: indicator.bottomAnchor, constant: 8),
             statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-            statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20)
+            statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+
+            retryButton.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 12),
+            retryButton.centerXAnchor.constraint(equalTo: centerXAnchor)
         ])
     }
 
@@ -1888,30 +1941,38 @@ private final class WebtoonSlotView: UIView {
     }
 
     /// 复用绑定：切换页号并重置为干净占位态（清图、停转、显示页码）。
+    /// ORCH-02：同时隐藏重试按钮——槽位换页后旧的失败态不再适用。
     func bind(pageNumber: Int) {
         self.pageNumber = pageNumber
         imageView.image = nil
         indicator.stopAnimating()
         statusLabel.text = "第 \(pageNumber) 页"
         statusLabel.isHidden = false
+        retryButton.isHidden = true
     }
 
     func showLoading() {
         statusLabel.text = "第 \(pageNumber) 页"
         statusLabel.isHidden = false
         indicator.startAnimating()
+        // ORCH-02：加载中不显示重试，避免用户在请求在途时重复触发。
+        retryButton.isHidden = true
     }
 
     func showError(_ message: String) {
         indicator.stopAnimating()
         statusLabel.text = message
         statusLabel.isHidden = false
+        // ORCH-02：失败态是唯一显示重试按钮的状态。
+        retryButton.isHidden = false
     }
 
     func setLoadedImage(_ image: UIImage) {
         imageView.image = image
         indicator.stopAnimating()
         statusLabel.isHidden = true
+        // ORCH-02：已加载页不出现重试按钮。
+        retryButton.isHidden = true
     }
 
     func clearImageForReuse() {
@@ -1919,6 +1980,8 @@ private final class WebtoonSlotView: UIView {
         statusLabel.text = "第 \(pageNumber) 页"
         statusLabel.isHidden = false
         indicator.stopAnimating()
+        // ORCH-02：回收为干净占位态，按钮一并隐藏。
+        retryButton.isHidden = true
     }
 }
 #endif

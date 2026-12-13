@@ -415,6 +415,10 @@ struct OnlineReaderView: View {
                 },
                 onPreviousChapter: {
                     Task { await viewModel.previousChapter(jumpToLastPage: true) }
+                },
+                onRetryPage: { pageIndex in
+                    // ORCH-02：复用既有 retryPage(at:)，不新增加载路径。
+                    viewModel.retryPage(at: pageIndex)
                 }
             )
             .ignoresSafeArea()
