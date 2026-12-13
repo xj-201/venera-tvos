@@ -36,11 +36,13 @@ struct ComicDetailView: View {
     // deferred focus write can be re-checked before it lands.
     @State private var didScheduleInitialFocus = false
     @State private var userDidChangeFocus = false
-    /// 焦点是否已按「布局稳定后」的时机成功落位。
-    /// 与 didScheduleInitialFocus 的区别：后者只保证「调度过一次」，
-    /// 而首次进入时 source 尚未加载，收藏按钮还没插入，此时设的焦点会被
-    /// 随后的布局变化冲掉。这个标记用于在布局真正稳定后补设一次。
-    @State private var didSettleInitialFocus = false
+    /// 已尝试补设焦点的次数。
+    ///
+    /// 为什么是计数而不是布尔：`details` 与 `supportsFavorites` 先后到位，
+    /// 第一次 settle 时收藏按钮可能还没插入，那一次不算数；需要允许后续
+    /// 布局稳定信号再补一次。用上限防止无限重试。
+    @State private var settleAttempts = 0
+    private static let maxSettleAttempts = 4
     private static let primaryReadFocusID = ComicDetailFocusID(row: .actions, index: 0, id: "read")
 
     init(
@@ -84,6 +86,9 @@ struct ComicDetailView: View {
                 appViewModel.metadataEnricher.recordLoadedDetails(details)
             }
             scheduleInitialFocusIfNeeded()
+            // 兜底：即使 supportsFavorites 从未变化（一直是 true 或一直是 false），
+            // 也要在 load() 完整结束后补设一次——此时布局必然已稳定。
+            settleInitialFocusIfNeeded()
         }
         .onAppear {
             scheduleInitialFocusIfNeeded()
@@ -398,18 +403,34 @@ struct ComicDetailView: View {
     /// 退出再进入时 source 已缓存、无此窗口，所以表现为「只有首次进入会错」。
     ///
     /// 这里在布局稳定后强制补设一次，但只要用户已经动过焦点就不再干预。
+    /// 在「布局真正稳定」后把焦点纠正到阅读按钮（C6 修复，第三轮）。
+    ///
+    /// 前两轮失败的教训：
+    /// - 第一轮以为是「首次进入 source 未加载」的竞态，加了 settle 但只允许触发一次；
+    /// - 第二轮发现真因是 onChange 把 Focus Engine 的自动恢复误判成用户操作；
+    /// - 但 D4 复验仍报「首次进入 FAIL、再次进入 PASS」。
+    ///
+    /// 第三轮定位到剩余的真正缺口：`details` 变非 nil 时 settle 先触发一次并把
+    /// `didSettleInitialFocus` 置 true，**但那一刻 supportsFavorites 往往还是 false**，
+    /// 收藏按钮尚未插入；等 supportsFavorites 变 true、按钮插入、焦点被冲掉时，
+    /// settle 已被 guard 掉，无法再纠正。这就是「首次进入必错、第二次进入对」的原因
+    /// ——第二次进入时 ViewModel 状态被 SwiftUI 复用，布局一步到位，首次那次 settle 就够用。
+    ///
+    /// 修法：允许在「布局稳定信号」再次到来时补设一次，但用一个独立的计数上限防止
+    /// 无限重试；且一旦用户真的按过方向键（onMoveCommand）就彻底停止干预。
     private func settleInitialFocusIfNeeded() {
-        guard !didSettleInitialFocus, !userDidChangeFocus else { return }
-        didSettleInitialFocus = true
+        guard !userDidChangeFocus else { return }
+        guard settleAttempts < Self.maxSettleAttempts else { return }
+        settleAttempts += 1
         Task { @MainActor in
             // 让本轮布局变更先落地，再写焦点。
             await Task.yield()
             guard !userDidChangeFocus else { return }
-            // 只有当焦点不在 actions 行时才强行拉回——若用户已经在阅读按钮上，不必重复写。
-            if let current = focusedItem, current.row == .actions,
-               current != Self.primaryReadFocusID {
+            // 焦点为空、或漂到 actions 行其它按钮时，拉回阅读按钮。
+            if focusedItem == nil {
                 focusedItem = Self.primaryReadFocusID
-            } else if focusedItem == nil {
+            } else if let current = focusedItem, current.row == .actions,
+                      current != Self.primaryReadFocusID {
                 focusedItem = Self.primaryReadFocusID
             }
         }
