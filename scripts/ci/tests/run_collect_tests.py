@@ -24,6 +24,7 @@ import yaml
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-agent.yml"
+COLLECT_RESULTS = REPO_ROOT / "scripts" / "ci" / "collect_results.py"
 JOB = "collect"
 
 INPUTS = {
@@ -32,6 +33,16 @@ INPUTS = {
     "manifest_path": "ci/requests/WP-10A.json",
     "attempt": "1",
 }
+
+
+def load_collect_results():
+    """import scripts/ci/collect_results.py（纯标准库、无 import 期副作用）。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ci_collect_results", COLLECT_RESULTS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def extract_inline_python() -> str:
@@ -97,6 +108,45 @@ CASES = [
     ("cancelled", "success", "success", "skipped", "NEEDS_REQUEST_FIX", "validate 被取消"),
     ("skipped", "success", "success", "skipped", "NEEDS_REQUEST_FIX", "validate 未运行"),
 ]
+
+# 缺陷 B-2：compile_error 字段必须能从真实 Swift 诊断行命中。
+# (说明, 日志行, 期望 compile_error)
+COMPILE_CASES = [
+    (
+        "真实 Swift 编译错误（Sources）",
+        "/Users/runner/work/x/Sources/Foo.swift:12:34: error: cannot find 'bar' in scope",
+        True,
+    ),
+    (
+        "真实 Swift 编译错误（Tests）",
+        "/path/Tests/T.swift:5:9: error: expected declaration",
+        True,
+    ),
+    (
+        "真实编译错误夹在正常日志里",
+        "Compiling VeneraCoreTests\n"
+        "/Users/runner/work/x/Sources/A.swift:3:7: error: use of unresolved identifier 'y'\n"
+        "Executed 267 tests, with 0 failures",
+        True,
+    ),
+    ("只有 warning，不是编译错误", "/path/A.swift:1:1: warning: unused variable 'z'", False),
+    ("普通编译日志", "Compiling Foo.swift", False),
+    (
+        "单测失败日志（不是编译错误）",
+        "Test Case '-[VeneraCoreTests.FooTests testX]' failed (0.001 seconds)",
+        False,
+    ),
+    (
+        "畸形行（旧正则唯一能命中的行）",
+        "error: something .swift:1:2: error: nested",
+        True,
+    ),
+]
+# 关于最后一条：新正则按 "\.swift:<line>:<col>: error: " 匹配，畸形行里也含这个子串，
+# 因此仍会命中。这是**可接受的**假阳性——该子串本身只可能出现在 Swift 诊断形态的行上，
+# 而缺陷 B-2 要修的是"真实诊断行一个都匹配不上"。放宽到逐行 anchor 反而会漏掉
+# "note: ... .swift:1:2: error:" 这类带前缀的真实诊断。
+
 
 # 旧判定（修复前）的等价实现，用于对照
 LEGACY = """
@@ -202,7 +252,22 @@ def main() -> int:
                 matrix_passed.append((core_r, build_r))
     print(f"25 组中行为改变 {matrix_changed} 组；修正后仍判 PASSED 的组合 {len(matrix_passed)} 种："
           f"{[(('None' if c is NO_RESULT else c), ('None' if b is NO_RESULT else b)) for c, b in matrix_passed]}")
-    return 0 if not failed else 1
+
+    # 缺陷 B-2：compile_error 必须能从真实 Swift 诊断行命中
+    print()
+    print("=== compile_error 识别（缺陷 B-2）===")
+    module = load_collect_results()
+    compile_failed = []
+    for note, log_line, expected_flag in COMPILE_CASES:
+        actual_flag = module.extract(log_line)["compile_error"]
+        ok = actual_flag == expected_flag
+        if not ok:
+            compile_failed.append(note)
+        first_line = log_line.splitlines()[0] if log_line.splitlines() else ""
+        print(f"[{'PASS' if ok else 'MISMATCH'}] compile_error={str(actual_flag):<5} "
+              f"期望={str(expected_flag):<5} {note}：{first_line[:70]}")
+
+    return 0 if not failed and not compile_failed else 1
 
 
 if __name__ == "__main__":
