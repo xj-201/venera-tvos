@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "task_id": "CI01B-S2",
+  "base_ref": "main",
+  "profiles": [
+    "core"
+  ],
+  "focused_filters": [
+    "CI01BFailingTests"
+  ],
+  "offline": true,
+  "acceptance": [
+    "样本 2：断言必失败",
+    "期望 collector 判 FAILED 且 failed_tests 含 CI01BFailingTests.testAlwaysFails"
+  ],
+  "timeout_minutes": 20
+}

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "task_id": "CI01B-S5",
+  "base_ref": "main",
+  "profiles": [
+    "core"
+  ],
+  "focused_filters": [
+    "CI01BTimeoutTests"
+  ],
+  "offline": true,
+  "acceptance": [
+    "样本5：超时，期望 TIMEOUT（可达性存疑）"
+  ],
+  "timeout_minutes": 20
+}

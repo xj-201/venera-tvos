@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "task_id": "CI01B-S1",
+  "base_ref": "main",
+  "profiles": [
+    "core"
+  ],
+  "focused_filters": [
+    "CI01BCompileFailureTests"
+  ],
+  "offline": true,
+  "acceptance": [
+    "样本 1：测试文件含语法/类型错误，编译失败",
+    "期望 collector 判 FAILED",
+    "不得记为 PASS"
+  ],
+  "timeout_minutes": 20
+}

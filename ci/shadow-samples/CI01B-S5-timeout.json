@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "task_id": "CI01B-S5",
+  "base_ref": "main",
+  "profiles": [
+    "core"
+  ],
+  "focused_filters": [
+    "CI01BTimeoutTests"
+  ],
+  "offline": true,
+  "acceptance": [
+    "样本 5：core job 超过 20 分钟上限",
+    "期望 collector 判 TIMEOUT（但见报告：实际可能是 STALE/FAILED）"
+  ],
+  "timeout_minutes": 20
+}
