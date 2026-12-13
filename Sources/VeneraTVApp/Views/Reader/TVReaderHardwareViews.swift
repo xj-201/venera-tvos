@@ -1136,11 +1136,35 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
     // MARK: - WP-09B slot 池 / 轻量高度布局
 
-    /// 由 slotHeights 顺序累加得到每页顶部 Y（前缀和）。高度变化时顺延更新。
+    /// 由 slotHeights 顺序累加得到每页顶部 Y（前缀和）。
+    /// 整章重建，O(pageCount)。只用于**确实全部高度都可能变化**的路径：
+    /// 章节切换（`rebuildSlots`）与列宽档位变化（`recalculateAllSlotHeights`）。
+    /// 单页 / 少量页高度变化的路径一律走 `updateSlotMinYsSuffix(from:)`。
     private func rebuildSlotMinYs() {
         slotMinYs = Array(repeating: 0, count: slotHeights.count)
         var running: CGFloat = 0
         for i in slotHeights.indices {
+            slotMinYs[i] = running
+            running += slotHeights[i]
+        }
+    }
+
+    /// 从 `firstChanged` 起只修正受影响的后缀，而不是整章重建。
+    ///
+    /// `slotMinYs[firstChanged]` 只依赖它**之前**的页高，所以当且仅当
+    /// `slotHeights[firstChanged]` 变化时它保持不变；因此可以把它当作锚点，
+    /// 顺着往后重写。调用方必须已经写完 `slotHeights` 的新值。
+    ///
+    /// - Parameter firstChanged: 本次第一个高度真正被改写的索引。
+    private func updateSlotMinYsSuffix(from firstChanged: Int) {
+        guard slotMinYs.count == slotHeights.count,
+              slotHeights.indices.contains(firstChanged) else {
+            // 数组长度不同步（理论上不可达）时退回整章重建，宁可慢也不写错。
+            rebuildSlotMinYs()
+            return
+        }
+        var running = slotMinYs[firstChanged]
+        for i in firstChanged..<slotHeights.count {
             slotMinYs[i] = running
             running += slotHeights[i]
         }
@@ -1204,11 +1228,27 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         for idx in Array(slotViewByIndex.keys) where !target.contains(idx) {
             recycleSlot(at: idx)
         }
+        var exhausted = false
         for idx in target.lower...target.upper where slotViewByIndex[idx] == nil {
-            guard let slot = slotViews.first(where: { $0.isHidden }) else { continue }
+            guard let slot = slotViews.first(where: { $0.isHidden }) else {
+                // 池耗尽 = 「池容量 >= materializationRange 最大宽度」不变式被破坏。
+                // 绝不能此时提交 materializedWindow：否则下次 target == materializedWindow
+                // 会直接 return，该索引永远不会被补绑（静默降级）。
+                exhausted = true
+                break
+            }
             slot.bind(pageNumber: idx + 1)  // 0-based slot -> 1-based 页码
             slot.isHidden = false
             slotViewByIndex[idx] = slot
+        }
+        // 不提交窗口 -> 下一轮 sync 会再次尝试补绑剩余索引。
+        assert(
+            !exhausted,
+            "webtoon slot pool exhausted: capacity must be >= materializationRange width"
+        )
+        guard !exhausted else {
+            layoutMaterializedSlots()
+            return
         }
         materializedWindow = target
         // 新绑定的槽位立即落到正确 Y，避免两次 layoutSubviews 之间闪现在原点。
@@ -1252,6 +1292,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     private func updateSlotHeights(for indices: [Int]) {
         guard !slotHeights.isEmpty else { return }
         let targetWidth = Double(currentColumnWidth)
+        var firstChanged: Int?
         for index in indices {
             guard slotHeights.indices.contains(index) else { continue }
             let proposed = CGFloat(ReaderWindowPolicy.slotHeight(
@@ -1263,12 +1304,17 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                 proposed: Double(proposed)
             ) {
                 slotHeights[index] = proposed
+                firstChanged = min(firstChanged ?? index, index)
             }
         }
-        rebuildSlotMinYs()
+        // 只有真正写入了新高度才需要修前缀和，且只修受影响的后缀（不做整章重建）。
+        if let firstChanged {
+            updateSlotMinYsSuffix(from: firstChanged)
+        }
         layoutMaterializedSlots()
     }
 
+    /// 列宽档位变化：整章高度都可能变化，这里保留 O(pageCount) 的整章前缀和重建。
     private func recalculateAllSlotHeights() {
         guard !slotHeights.isEmpty else { return }
         let targetWidth = Double(currentColumnWidth)
@@ -1401,21 +1447,27 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             if needsApply {
                 self.measuredAspectRatioIndices.insert(index)
                 let oldHeight = self.slotHeights[index]
+                // 判定必须用【变更前】几何（等价于基线的 `self.slots[index].frame.maxY`：
+                // 基线改完约束常量后 Auto Layout 尚未 flush，frame 仍是旧值）。
+                // `slotMinYs[index]` 只累加本页之前的高度，本页高度变化不影响它，
+                // 所以旧上界可以在这里直接取。若改用新上界，视口上方的页**变高**时
+                // 条件会失效、补偿被静默跳过，用户正在读的那一屏整屏下移。
+                let oldMaxY = self.slotMinYs[index] + oldHeight
                 let newHeight = CGFloat(ReaderWindowPolicy.slotHeight(
                     columnWidth: Double(self.currentColumnWidth),
                     aspectRatio: ratio
                 ))
                 self.knownAspectRatios[index] = ratio
                 self.slotHeights[index] = newHeight
-                self.rebuildSlotMinYs()
+                // 比例逐页到达：只修正该页之后的前缀和后缀，不做整章重算。
+                self.updateSlotMinYsSuffix(from: index)
                 self.layoutMaterializedSlots()
                 self.ratioVersion += 1
                 self.appliedRatioVersion = self.ratioVersion
                 self.onPageAspectRatio?(index, ratio)
 
                 // Preserve reading position if a slot above the viewport changes height.
-                let slotMaxY = self.slotMinYs[index] + newHeight
-                if slotMaxY < self.scrollView.contentOffset.y + 40 {
+                if oldMaxY < self.scrollView.contentOffset.y + 40 {
                     let delta = newHeight - oldHeight
                     let adjustedY = max(0, self.scrollView.contentOffset.y + delta)
                     self.scrollView.contentOffset.y = adjustedY
