@@ -1,8 +1,11 @@
 # CI-01-B 五类失败样本 —— 可执行派发手册
 
-> 状态：**材料已就绪，真实 run 全部 NOT_RUN**。
-> 阻塞原因见 `agent-reports/CI-01-B.md` §1：`ci/ci-01-shadow` 不在 `ci-agent.yml` 第 65 行的分支白名单内。
-> 本手册里的命令**只要把分支换成白名单内的分支**就能原样执行。别人照做即可跑。
+> 状态：**五类样本已全部跑出真实 run**（2026-12-14）。结果见 §6 与**附录 A**。
+> 原阻塞（`ci/ci-01-shadow` 不在 `ci-agent.yml` 第 65 行白名单）已按 §0 的方案解除：
+> 分支改用 `wp/ci01b-*` 前缀，**门禁文件零改动**。
+>
+> **唯一未落实的期望是样本 5**：真实 run 给出的是 `cancelled → STALE`，
+> **`timed_out → TIMEOUT` 分支仍然只有单元测试覆盖，没有真实 run 证据**（见 §5.2 与附录 A.5）。
 
 ## 0. 前置条件
 
@@ -215,9 +218,70 @@ python3 scripts/ci/collect_results.py --run-id "$RUN_ID" --task-id CI01B-S5 \
 
 | 样本 | 期望状态 | 判定依据（collect_results.py） | 真实 run |
 |---|---|---|---|
-| 1 编译失败 | FAILED | `classify()` 第 171–173 行：failed_jobs 非空、非 prepare 阶段 | NOT_RUN |
-| 2 单测失败 | FAILED | 同上；`extract()` 第 179–183 行提取用例名 | NOT_RUN |
-| 3 无效 manifest | NEEDS_REQUEST_FIX | `classify()` 第 168–169 行：失败 job 属 prepare 阶段 | NOT_RUN（本地已证） |
-| 4 派发失败 | 派发被拒 / NEEDS_REQUEST_FIX | 4c 无 run；4a/4b → 第 168–169 行 | NOT_RUN（本地已证） |
-| 5 超时 | TIMEOUT | `classify()` 第 158–159 行 | NOT_RUN（且可达性存疑） |
-| D-C7 取消 | STALE | `classify()` 第 156–157 行 | NOT_RUN（本地已证） |
+| 1 编译失败 | FAILED | `classify()`：failed_jobs 非空、非 prepare 阶段 | ✅ **FAILED**（run 49212780572） |
+| 2 单测失败 | FAILED | 同上；`extract()` 提取用例名 | ✅ **FAILED** + 用例名提取正确（run 49213015543） |
+| 3 无效 manifest | NEEDS_REQUEST_FIX | `classify()`：失败 job 属 prepare 阶段 | ✅ **NEEDS_REQUEST_FIX**（run 49213102969，CI-01-A 合并后重跑） |
+| 4 派发失败 | 派发被拒 / NEEDS_REQUEST_FIX | 4c 无 run；4a/4b → prepare 阶段 | ✅ **4a/4b NEEDS_REQUEST_FIX**（49213248068 / 49213285333）；**4c gh 422 无 run** |
+| 5 超时 | TIMEOUT | `classify()` 的 `timed_out` 分支 | ⚠️ **实得 STALE**（run 49213066604，conclusion=cancelled）。**TIMEOUT 分支只有单元测试覆盖** |
+| D-C7 取消 | STALE | `classify()` 的 `cancelled` 分支 | ✅ **STALE**（同一 run 49213066604 即真实 cancelled 场景） |
+---
+
+## 附录 A：真实 run 结果（2026-12-14 实测，可复核）
+
+分支前缀改造（原阻塞已解除，**门禁文件零改动**）：
+
+```bash
+cd agent-worktrees/CI-01-B
+git fetch origin
+git switch -c wp/ci01b-shadow origin/main   # 基座 4094ee7（含 CI-01-A 门禁加固）
+git cherry-pick 43348b2                     # 材料提交
+git push -u origin wp/ci01b-shadow
+```
+
+### A.1 按样本拆分的分支与 SHA
+
+| 分支 | SHA | 内容 |
+|---|---|---|
+| `wp/ci01b-shadow` | `54ed52a` | 材料 + 样本 5 代码 + local_checks 对齐（tip） |
+| `wp/ci01b-s1-compile-fail` | `b532547` | 样本 1（故意类型错误） |
+| `wp/ci01b-s2-test-fail` | `fe099a5` | 样本 1 已 revert + 样本 2 |
+| `wp/ci01b-s3-invalid-manifest` | `ef0efa9` | 材料提交本身（含 S3 畸形 manifest） |
+| `wp/ci01b-s5-timeout` | `30037e4` | 样本 2 已 revert + 样本 5（21 分钟 sleep） |
+
+### A.2 真实 run 台账
+
+| run id | 分支 | task | 测试 SHA | run 结论 | collector |
+|---|---|---|---|---|---|
+| 49212780572 | wp/ci01b-s1-compile-fail | CI01B-S1 | b532547 | failure | **FAILED** |
+| 49213015543 | wp/ci01b-s2-test-fail | CI01B-S2 | fe099a5 | failure | **FAILED** |
+| 49213102969 | wp/ci01b-s3-invalid-manifest | CI01B-S3 | ef0efa9 | failure | **NEEDS_REQUEST_FIX** |
+| 49213248068 | wp/ci01b-shadow | CI01B-S4a | 43348b2 | failure | **NEEDS_REQUEST_FIX** |
+| 49213285333 | wp/ci01b-shadow | CI01B-S4b | aaaa… | failure | **NEEDS_REQUEST_FIX** |
+| 49213066604 | wp/ci01b-s5-timeout | CI01B-S5 | 30037e4 | **cancelled** | **STALE** |
+| 49214103218 | wp/ci01b-s3-invalid-manifest | CI01B-S0 | ef0efa9 | success | **PASSED**（合法对照） |
+| 4c | — | CI01B-S4c | — | **gh 422，无 run** | 无 |
+
+macOS 消耗 **6 次**（额度 5–7）。
+
+### A.3 样本 5 的关键实测结论
+
+core job `04:33:07Z → 04:53:24Z`（**20 分 17 秒**，撞上 `timeout-minutes: 20`）：
+
+- **job 结论 = `cancelled`**（不是 `timed_out`）
+- **run 结论 = `cancelled`**
+- collector → **STALE**（`cancelled → STALE` 分支）
+- 日志原文行：`##[error]The operation was canceled.`
+
+**所以：`timed_out → TIMEOUT` 分支仍然只有单元测试覆盖，没有真实 run 证据。**
+要触发 `run conclusion = timed_out` 需要 workflow 级超时或 GitHub 侧特殊终止，
+不是 job 的 `timeout-minutes`。
+
+### A.4 派发时必须让 `--ref` 分支 tip 等于 `target_sha`
+
+否则 run 的 `headSha` 是**分支 tip**，不是被测 SHA，会带来两个副作用：
+
+1. 本地 collector 按 headSha 归因（`collect_results.py` 的 `sha = run_json.get("headSha") or args.sha`），
+   证据目录会按 tip 命名，`stale` 字段被算成 `true`（假警报）；
+2. 同一分支连续派发多个 `target_sha` 时会写进同一目录、互相覆盖。
+
+**本手册的做法**：每个样本一个专属分支，分支 tip 就是 `target_sha`。
