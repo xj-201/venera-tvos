@@ -45,6 +45,17 @@ struct ComicDetailView: View {
     private static let maxSettleAttempts = 4
     private static let primaryReadFocusID = ComicDetailFocusID(row: .actions, index: 0, id: "read")
 
+    /// 操作按钮的统一最小宽度（C6 真正根因的修复）。
+    ///
+    /// 阅读按钮文字会在三个阶段之间变化：「加载章节中…」(6) /「开始阅读」(4) /
+    /// 「继续阅读 · 第 N 话」(13)。`TVPillButtonStyle` 的 `minWidth` 默认是 nil，
+    /// 所以按钮宽度会跟着文字变——文字一变窄，HStack 重排，右侧按钮整体左移，
+    /// 视图几何变化触发 Focus Engine 重新解析，焦点就从「阅读」被挪到「收藏」。
+    ///
+    /// 固定最小宽度后布局不再随加载状态变化，焦点自然稳定。
+    /// 这比前三轮「事后补设焦点」可靠：不制造问题，比修复问题好。
+    private static let actionButtonMinWidth: CGFloat = 220
+
     init(
         appViewModel: AppViewModel,
         comicId: String,
@@ -331,7 +342,7 @@ struct ComicDetailView: View {
                     systemImage: "book.fill"
                 )
             }
-            .buttonStyle(TVPillButtonStyle(isSelected: true))
+            .buttonStyle(TVPillButtonStyle(isSelected: true, minWidth: Self.actionButtonMinWidth))
             .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 0, id: "read"))
 
             if viewModel.supportsFavorites {
@@ -347,7 +358,7 @@ struct ComicDetailView: View {
                         systemImage: viewModel.isFavorite ? "bookmark.fill" : "bookmark"
                     )
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isFavorite, tint: .blue))
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isFavorite, tint: .blue, minWidth: Self.actionButtonMinWidth))
                 .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 1, id: "favorite"))
                 .disabled(viewModel.isUpdatingFavorite)
             }
@@ -361,7 +372,7 @@ struct ComicDetailView: View {
                         systemImage: viewModel.isLiked ? "heart.fill" : "heart"
                     )
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isLiked, tint: .blue))
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isLiked, tint: .blue, minWidth: Self.actionButtonMinWidth))
                 .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 2, id: "like"))
                 .disabled(viewModel.isUpdatingLike)
             }
@@ -372,7 +383,7 @@ struct ComicDetailView: View {
                 } label: {
                     Label("评分", systemImage: "star")
                 }
-                .buttonStyle(TVPillButtonStyle())
+                .buttonStyle(TVPillButtonStyle(minWidth: Self.actionButtonMinWidth))
                 .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 3, id: "rating"))
             }
 
@@ -382,7 +393,7 @@ struct ComicDetailView: View {
                 } label: {
                     Label("评论", systemImage: "bubble.left.and.bubble.right")
                 }
-                .buttonStyle(TVPillButtonStyle())
+                .buttonStyle(TVPillButtonStyle(minWidth: Self.actionButtonMinWidth))
                 .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 4, id: "comments"))
             }
         }
