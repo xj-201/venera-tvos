@@ -24,6 +24,11 @@ struct OnlineReaderView: View {
     @State private var jogHideTask: Task<Void, Never>?
     @State private var isZoomed = false
     @State private var zoomPanOffset: CGSize = .zero
+    /// WP-12：单击已登记、正在等待双击判定的非阻塞提示状态。
+    /// `selectPendingProgress` 由 0 走到 1，正好覆盖双击判定窗口。
+    @State private var isSelectPending = false
+    @State private var selectPendingProgress: CGFloat = 0
+    @State private var selectPendingTask: Task<Void, Never>?
 
     private let zoomedScale: CGFloat = 2.4
 
@@ -36,6 +41,26 @@ struct OnlineReaderView: View {
         case readingModeRow
         case scrollDirectionRow
         case webtoonWidthRow
+    }
+
+    /// WP-12：跳转行每个按钮的**固定语义槽位**。
+    ///
+    /// TVRowFocusItem 的 Hashable 身份是 (row, index, id) 三元组。旧实现把
+    /// jog-toggle / jog-preview-toggle 的 index 写成 canOpenChapterComments ? 4 : 3，
+    /// 而 canOpenChapterComments 依赖异步到达的 viewModel.details：details 一到，
+    /// 章评按钮出现，这两个按钮的 index 从 3/4 变成 4/5，身份随之改变 —— 此时
+    /// .focused(equals:) 里保存的旧身份再也匹配不上任何视图，tvOS 侧表现为
+    /// 「HUD 焦点突然消失」。
+    ///
+    /// 固定槽位后，条件按钮只影响它自己那一格是否存在，不影响其它按钮的身份。
+    /// 槽位值只用于身份与行内偏好项匹配（HUD 行不是多列 grid，index 不参与原生排布）。
+    private enum ReaderHUDJumpSlot {
+        static let previousChapter = 0
+        static let chapterPicker = 1
+        static let nextChapter = 2
+        static let chapterComments = 3
+        static let jogToggle = 4
+        static let jogPreviewToggle = 5
     }
 
     private var isControlsLocked: Bool {
@@ -108,19 +133,48 @@ struct OnlineReaderView: View {
             viewModel.toggleOverlay()
         }
         .onChange(of: viewModel.isOverlayVisible) { _, visible in
+            // HUD 打开即离开翻页语境：清掉「单击待确认」提示，避免下次关 HUD 时闪出旧状态。
+            clearSelectPending()
             if visible {
                 isJogOverlayVisible = false
                 if viewModel.isTimelinePreviewActive {
                     viewModel.cancelTimelinePreview()
                 }
                 DispatchQueue.main.async {
-                    focusedOverlayItem = ReaderHUDFocusID(row: .jumpRow, index: 1, id: "chapter-picker")
+                    focusedOverlayItem = ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.chapterPicker, id: "chapter-picker")
                 }
             } else {
                 focusedOverlayItem = nil
             }
         }
+        .onChange(of: canOpenChapterComments) { _, _ in
+            // WP-12：details / chapter context 异步到达（或章节切换）时，跳转行会多出
+            // 或收起「章评」按钮。因为所有按钮改用固定语义槽位，既有焦点身份不变，
+            // 正常情况下这里什么都不会发生。
+            //
+            // 兜底：万一焦点身份指向的按钮已不存在（例如将来又加了新的条件按钮），
+            // 就把焦点还给跳转行的偏好项，避免 HUD 出现「焦点凭空消失」。
+            guard viewModel.isOverlayVisible,
+                  !isChapterPickerPresented,
+                  !isChapterCommentsPresented
+            else { return }
+            guard let focused = focusedOverlayItem else {
+                DispatchQueue.main.async {
+                    guard viewModel.isOverlayVisible, focusedOverlayItem == nil else { return }
+                    focusedOverlayItem = preferredHUDItem(for: .jumpRow)
+                }
+                return
+            }
+            guard !isFocusTargetAvailable(focused) else { return }
+            DispatchQueue.main.async {
+                guard viewModel.isOverlayVisible, focusedOverlayItem == focused else { return }
+                focusedOverlayItem = preferredHUDItem(for: focused.row)
+            }
+        }
         .onChange(of: viewModel.currentPageIndex) { _, _ in
+            // 页真的翻了 = 「等待双击确认」已经结束，提示可以收掉。
+            // 这比让提示自己等满窗口更准确：连打时页面会先于窗口更新。
+            clearSelectPending()
             if isZoomed && viewModel.readingMode.isPaged {
                 resetZoom()
             }
@@ -155,6 +209,7 @@ struct OnlineReaderView: View {
         }
         .onDisappear {
             jogHideTask?.cancel()
+            selectPendingTask?.cancel()
             let vm = viewModel
             Task { @MainActor in
                 await vm.cleanupOnDisappear()
@@ -312,6 +367,9 @@ struct OnlineReaderView: View {
                     onConfirmTimelinePreview: {
                         resetZoom()
                         viewModel.confirmTimelinePreviewJump()
+                    },
+                    onSelectPending: { window in
+                        beginSelectPending(window: window)
                     }
                 )
                 .ignoresSafeArea()
@@ -319,6 +377,10 @@ struct OnlineReaderView: View {
 
                 if !isControlsLocked && !viewModel.isTimelinePreviewActive {
                     bottomPageStatusPill(label: pageIndicatorLabel(for: indices))
+                }
+
+                if isSelectPending && !isControlsLocked && !isZoomed {
+                    selectPendingIndicator
                 }
             }
             .frame(width: canvasSize.width, height: canvasSize.height)
@@ -419,12 +481,19 @@ struct OnlineReaderView: View {
                 onRetryPage: { pageIndex in
                     // ORCH-02：复用既有 retryPage(at:)，不新增加载路径。
                     viewModel.retryPage(at: pageIndex)
+                },
+                onSelectPending: { window in
+                    beginSelectPending(window: window)
                 }
             )
             .ignoresSafeArea()
 
             if !isControlsLocked && !viewModel.isTimelinePreviewActive {
                 bottomPageStatusPill(label: "\(viewModel.currentDisplayPageNumber) / \(viewModel.totalPages)")
+            }
+
+            if isSelectPending && !isControlsLocked && !isZoomed {
+                selectPendingIndicator
             }
         }
         #else
@@ -468,6 +537,9 @@ struct OnlineReaderView: View {
     // MARK: - Zoom Helpers
 
     private func toggleZoom() {
+        // 进入放大前收掉「等待双击确认」提示：它描述的是翻页等待，放大态没有这个语义。
+        // 退出放大走 resetZoom()，那里也会清。
+        clearSelectPending()
         if isZoomed {
             resetZoom()
         } else {
@@ -477,8 +549,71 @@ struct OnlineReaderView: View {
     }
 
     private func resetZoom() {
+        clearSelectPending()
         zoomPanOffset = .zero
         isZoomed = false
+    }
+
+    // MARK: - Single-Press Pending Hint (WP-12)
+
+    /// 单击已登记、正在等待双击判定。**纯视觉**反馈：不可聚焦、不拦截按键、
+    /// 不阻塞翻页，窗口结束后提示自动消失。
+    private func beginSelectPending(window: Double) {
+        selectPendingTask?.cancel()
+        // 先把进度归零（无动画），再动画走到满：否则连打时圆环会从上一轮的满值
+        // 直接停在新的一轮，看起来像「卡住了」。
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            selectPendingProgress = 0
+        }
+        isSelectPending = true
+        withAnimation(.linear(duration: max(0.05, window))) {
+            selectPendingProgress = 1
+        }
+        selectPendingTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(window))
+            guard !Task.isCancelled else { return }
+            isSelectPending = false
+            selectPendingProgress = 0
+        }
+    }
+
+    private func clearSelectPending() {
+        selectPendingTask?.cancel()
+        selectPendingTask = nil
+        if isSelectPending {
+            isSelectPending = false
+        }
+        selectPendingProgress = 0
+    }
+
+    /// 左下角的小圆环：从空到满正好覆盖双击判定窗口。
+    /// 放左下是为了不和右下角的页码胶囊 / 放大倍率徽标重叠。
+    private var selectPendingIndicator: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(.white.opacity(0.28), lineWidth: 2)
+                    Circle()
+                        .trim(from: 0, to: selectPendingProgress)
+                        .stroke(.white.opacity(0.92), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 22, height: 22)
+                if appViewModel.showHelperCaptions {
+                    Text("已按下 · 确认中")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                Spacer()
+            }
+            .padding(28)
+        }
+        .allowsHitTesting(false)
+        .transition(.opacity)
     }
 
     private func clampedPagedPanOffset(
@@ -674,10 +809,7 @@ struct OnlineReaderView: View {
     }
 
     private var bottomHUD: some View {
-        let jogIndex = canOpenChapterComments ? 4 : 3
-        let previewIndex = jogIndex + 1
-
-        return VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 14) {
                 hudRowLabel("跳转进度：")
 
@@ -689,7 +821,7 @@ struct OnlineReaderView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(TVPillButtonStyle(horizontalPadding: 18, minWidth: 204, minHeight: 62))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: 0, id: "prev-ch"))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.previousChapter, id: "prev-ch"))
                 .disabled(!viewModel.hasPreviousChapter)
 
                 Button {
@@ -700,7 +832,7 @@ struct OnlineReaderView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: true, horizontalPadding: 18, minWidth: 204, minHeight: 62))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: 1, id: "chapter-picker"))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.chapterPicker, id: "chapter-picker"))
 
                 Button {
                     Task { await viewModel.nextChapter() }
@@ -713,7 +845,7 @@ struct OnlineReaderView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(TVPillButtonStyle(horizontalPadding: 18, minWidth: 204, minHeight: 62))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: 2, id: "next-ch"))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.nextChapter, id: "next-ch"))
                 .disabled(!viewModel.hasNextChapter)
 
                 if canOpenChapterComments {
@@ -725,7 +857,7 @@ struct OnlineReaderView: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(TVPillButtonStyle(horizontalPadding: 18, minWidth: 204, minHeight: 62))
-                    .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: 3, id: "ch-comments"))
+                    .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.chapterComments, id: "ch-comments"))
                 }
 
                 Button {
@@ -739,7 +871,7 @@ struct OnlineReaderView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .blue, horizontalPadding: 16, minHeight: 62))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: jogIndex, id: "jog-toggle"))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.jogToggle, id: "jog-toggle"))
 
                 Button {
                     viewModel.setArcTimelinePreviewEnabled(!viewModel.isArcTimelinePreviewEnabled)
@@ -752,7 +884,7 @@ struct OnlineReaderView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isArcTimelinePreviewEnabled, tint: .blue, horizontalPadding: 16, minHeight: 62))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: previewIndex, id: "jog-preview-toggle"))
+                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.jogPreviewToggle, id: "jog-preview-toggle"))
 
                 Spacer()
             }
@@ -865,12 +997,39 @@ struct OnlineReaderView: View {
         return rows
     }
 
+    /// 判断一个焦点身份当前是否仍对应一个真实存在的 HUD 控件。
+    /// 条件按钮（章评 / 图片宽度行）出现或消失时用来校验焦点，不做任何排布决策。
+    private func isFocusTargetAvailable(_ item: ReaderHUDFocusID) -> Bool {
+        switch item.row {
+        case .topHUD:
+            return item.id == "close"
+        case .jumpRow:
+            switch item.id {
+            case "prev-ch", "chapter-picker", "next-ch", "jog-toggle", "jog-preview-toggle":
+                return true
+            case "ch-comments":
+                return canOpenChapterComments
+            default:
+                return false
+            }
+        case .readingModeRow:
+            return ReaderModeCategory.allCases.contains { $0.rawValue == item.id }
+        case .scrollDirectionRow:
+            if viewModel.readingModeCategory.isPaged {
+                return PagedDirectionMode.allCases.contains { "paged-\($0.rawValue)" == item.id }
+            }
+            return ScrollDirectionMode.allCases.contains { "webtoon-\($0.rawValue)" == item.id }
+        case .webtoonWidthRow:
+            return viewModel.supportsPageWidthAdjustment && item.id == "webtoon-width-wheel"
+        }
+    }
+
     private func preferredHUDItem(for row: ReaderHUDFocusRow) -> ReaderHUDFocusID? {
         switch row {
         case .topHUD:
             return ReaderHUDFocusID(row: .topHUD, index: 0, id: "close")
         case .jumpRow:
-            return ReaderHUDFocusID(row: .jumpRow, index: 1, id: "chapter-picker")
+            return ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.chapterPicker, id: "chapter-picker")
         case .readingModeRow:
             let categories = ReaderModeCategory.allCases
             if let idx = categories.firstIndex(of: viewModel.readingModeCategory) {
