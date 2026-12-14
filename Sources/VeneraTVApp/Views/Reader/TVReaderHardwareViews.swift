@@ -247,38 +247,204 @@ private func requestReaderFocus(on view: UIView) {
 
 @MainActor
 private final class DoubleSelectDetector {
+    // MARK: - WP-12 方案 3：保留延迟双击区分，只优化间隔与提示
+    //
+    // 产品决策（已确认）：**不**改成「单击立即翻页 + 双击撤销」（方案 1），
+    // **不**把缩放迁到独立 HUD（方案 2）。保留「先等一个窗口确认不是双击，再翻页」
+    // 这套机制；本类型只在这个框架内优化间隔取值与等待期间的提示回调。
+    //
+    // 关键设计：把旧实现里混为一个的「窗口」拆成两个**不同**的量。
+    // 旧代码用同一个 0.28 既判断「两次按压算不算双击」，又决定「单击要等多久」，
+    // 于是两者被绑死：想让双击好按就得让翻页等很久，想让翻页快就变得难以双击。
+    // 拆开之后两个诉求可以各自取合适的值：
+    //
+    //   识别窗（recognition）：两次按压间隔 ≤ 0.20s 才算双击。
+    //   提交延迟（commit）   ：孤立单击等 0.24s 再真正翻页。
+    //
+    // 硬性不变式：commit ≥ recognition。否则第二次按压可能在单击已经翻页之后才到达，
+    // 变成「先翻一页、再放大」——那正是要修的毛病。
+    //
+    // 为什么这样能同时满足两条验收要求：
+    // - 「快速连续翻页不会意外缩放」：识别窗从 0.28s 压到 0.20s，正常连打节奏
+    //   （≥0.21s/页）不再落进双击判定；提交之后紧随到来的按压由续翻窗（0.25s）接管。
+    // - 「双击仍要可靠可用」：识别窗覆盖有意双击的常见上界（0.12–0.20s）；
+    //   放大态单独保留原 0.28s 窗口，退出放大比以前更好按。
+
+    /// 双击**识别窗**：两次 select 抬起的间隔在此之内才判为双击。
+    ///
+    /// 取值 0.20s 的依据：
+    /// - 有意双击的两次抬起间隔常见为 0.12–0.20s（Siri Remote 是实体按压，
+    ///   pressesEnded 在抬起时才到达），0.20s 正好覆盖这个上界。
+    /// - 真实「快速连续翻页」的节奏通常 ≥0.21s/页（约 4–5 页/秒已是极限）。
+    ///   识别窗压到 0.20s 后，这类连打不再被判成双击 —— 这是把「快速翻页误缩放」
+    ///   从根上修掉的关键：旧实现用 0.28s，把 0.21–0.28s 这段正常连打也吞成双击。
+    /// - 没取 0.18s 或更短：会把一部分正常的 0.19–0.20s 双击漏判成两次翻页，
+    ///   违背「不得短到无法可靠区分双击」。
+    ///
+    /// 真机若「有意双击偶尔不缩放」→ 上调到 0.22（同时把 commit 提到 0.26）；
+    /// 若「快速翻页仍偶发缩放」→ 下调到 0.18（commit 保持 ≥ 识别窗）。
+    private static let doublePressRecognitionInterval: TimeInterval = 0.20
+
+    /// 孤立单击的**提交延迟**：等这么久确认不是双击，再真正翻页。
+    ///
+    /// 取 0.24s（原 0.28s，缩短 40ms / 14%）的依据：
+    /// - 单击翻页的感知延迟从「接近 0.3s」降到 0.24s。0.24s 仍在「按下即有反应」的
+    ///   量级内（常见 UI 即时反馈阈值约 0.1–0.25s），0.28s 已明显越过该阈值。
+    /// - 必须 ≥ 识别窗（0.20s），留 40ms 余量吸收主线程调度抖动：即使识别窗末尾
+    ///   到达的第二按被判定为双击，第一次按压也还没有翻页，不会出现「翻页 + 放大」。
+    /// - 等待期间有非阻塞提示（见 onPending），用户能感知「单击已生效、正在确认」，
+    ///   因此 0.24s 的等待不再显得「没反应」。
+    private static let singleCommitDelay: TimeInterval = 0.24
+
+    /// 放大态（`isDoubleOnly`）使用的识别窗，**保持原实现的 0.28s**。
+    ///
+    /// 放大态下单击没有任何动作，不存在「单击要等多久」的诉求，因此没有理由收紧：
+    /// 这里唯一的用户动作是「双击退出放大」，窗口越宽越好按。收紧到 0.20s 只会让
+    /// 退出放大变难，与本次优化的目标（改善翻页手感）无关，属于不该动的行为。
+    private static let doubleOnlyRecognitionInterval: TimeInterval = 0.28
+
+    /// 单次物理按压的去抖下限。
+    ///
+    /// 这不是用户可感知的双击阈值。遥控器/系统对**同一次**物理按压的重复投递几乎
+    /// 同帧到达（远小于 50ms），而人类最快的双击间隔也在 100ms 以上，80ms 落在两者
+    /// 之间：既能吞掉重复帧，又不会误伤真正的快速双击。
+    ///
+    /// 旧实现没有这层保护：这类重复帧会直接命中「第二次按压 → 双击」分支，表现为
+    /// **用户只按了一下，却既没翻页、画面又莫名放大**。现在它被吞掉，并且**不取消**
+    /// 已登记的单击 —— 那次按压仍会在延迟结束时正常翻页。
+    private static let duplicatePressGuard: TimeInterval = 0.08
+
+    /// 翻页提交后的「续翻」窗。
+    ///
+    /// 作用有两层：
+    /// 1. **正确性**：单击提交时会把 lastPressTimestamp 清零，于是下一次按压又从零计时。
+    ///    若用户以小于识别窗的间隔连打，序列会变成「提交 → 新按压 A → 很快按压 B →
+    ///    B 落在识别窗内 → 判成双击 → 放大」。本窗把「提交之后紧随到来的按压」直接当
+    ///    续翻，切断这条误判路径。
+    /// 2. **手感**：续翻不再重新等一次 0.24s 提交延迟，连打时翻页跟手。
+    ///
+    /// 取值 0.25s，**必须严格大于识别窗 0.20s**。这给出可证明的行为边界：
+    /// - 任何「逃出续翻窗」的按压，距上次按压/提交必然 ≥ 0.25s > 0.20s，
+    ///   因此**不可能**被判成双击；
+    /// - 于是「双击缩放」的成立条件是确定的：第一按距上次翻页 ≥ 0.25s，
+    ///   且两按间隔 ≤ 0.20s。不存在「既像续翻又像双击」的歧义区。
+    ///
+    /// 为什么不会造成「先翻页、再放大」：有意双击的第二按必须落在识别窗（0.20s）内，
+    /// 而提交延迟是 0.24s —— 第二按必然发生在提交**之前**，那时 cancel() 会取消尚未
+    /// 生效的翻页，页不会先翻过去。
+    ///
+    /// 明确代价（有意为之，已写进真机验收清单）：**刚翻过一页的 0.25s 内双击不缩放**，
+    /// 这两下会被当成两次续翻。取 0.25 而不是更大值，就是为了把这个代价压到
+    /// 「翻页 → 看清这一页 → 决定放大」的自然停顿以下，正常使用基本感知不到；
+    /// 而两个方向的误判代价不对称：误缩放会在快速翻页时突然打断阅读，少一次放大只是
+    /// 稍等再点。
+    private static let flipLockInterval: TimeInterval = 0.25
+
     private var pendingSingleTask: Task<Void, Never>?
     private var lastPressTimestamp: TimeInterval = 0
-    private let doublePressInterval: TimeInterval = 0.28
+    /// 最近一次翻页**真正提交**（onSingle 已生效）的时间戳；0 表示尚未翻过页。
+    private var lastCommittedTurnTimestamp: TimeInterval = 0
 
+    /// - Parameter onPending: 单击已登记、正在等待双击确认时**立即**回调，参数是本次
+    ///   等待的时间窗。供上层做非阻塞提示（不新增可聚焦元素、不拦截按键、不改变
+    ///   单击/双击语义）。放大态（isDoubleOnly）没有单击动作，不会回调。
     func handleSelectPress(
         isDoubleOnly: Bool,
+        onPending: (@MainActor (TimeInterval) -> Void)? = nil,
         onSingle: @escaping @MainActor () -> Void,
         onDouble: @escaping @MainActor () -> Void
     ) {
         let now = ProcessInfo.processInfo.systemUptime
-        if pendingSingleTask != nil || (lastPressTimestamp > 0 && now - lastPressTimestamp <= doublePressInterval) {
+        let elapsed = lastPressTimestamp > 0 ? now - lastPressTimestamp : .infinity
+
+        // ① 重复帧 / 按住抖动：不翻页、不缩放，也不取消已登记的单击。
+        if elapsed < Self.duplicatePressGuard {
+            return
+        }
+
+        // ② 放大态：单击没有动作，只有窗口内的第二次按压才退出放大。
+        //    这里保持原实现的 0.28s 窗口 —— 该模式没有单击动作，收紧只会让退出放大变难。
+        if isDoubleOnly {
+            if pendingSingleTask != nil || elapsed <= Self.doubleOnlyRecognitionInterval {
+                cancel()
+                onDouble()
+                return
+            }
+            lastPressTimestamp = now
+            return
+        }
+
+        // ③ 已登记但还没提交的单击：窗口内到来即双击；否则先把那一页补翻出去，
+        //    再让本次按压走④（续翻），两按各翻一页，不丢页也不误缩放。
+        if pendingSingleTask != nil {
+            if elapsed <= Self.doublePressRecognitionInterval {
+                cancel()
+                onDouble()
+                return
+            }
+            // 窗口已过、只是任务还没被主线程调度到：它本来就该生效，先补发这一页。
+            // 不补发的话，连打时按 0.21–0.24s 节奏会出现「按了没反应」。
+            cancel()
+            onSingle()
+            lastCommittedTurnTimestamp = now
+        }
+
+        // ④ 续翻：刚刚翻完一页（无论是上一次按压正常提交，还是③里补发的那一页），
+        //    而用户还在连打 —— 本次按压直接翻页，不参与双击判定。
+        //
+        // 这条分支是「快速连续翻页不会意外缩放」的结构性保证，必须存在：③提交后会
+        // 把 lastPressTimestamp 清零，下一次按压又从零计时。若用户以小于识别窗的间隔
+        // 连打，序列会变成「提交 → 按压 A → 很快按压 B → B 落进识别窗 → 双击」，
+        // 于是翻着翻着突然放大。
+        //
+        // 安全性由 flipLockInterval（0.25）> doublePressRecognitionInterval（0.20）保证：
+        // 一旦本分支生效过，之后任何逃出它的按压，其距上次按压/提交的间隔必然
+        // ≥ 0.25s > 0.20s，因此不可能再被判成双击。
+        //
+        // 精确的保证范围（写进报告，不夸大）：**节奏 ≥0.21s/页 的连续翻页永不缩放**。
+        // 比这更快的「乱按」（<0.20s/页，约 5 页/秒以上）在第一次提交发生前仍可能被
+        // 判成双击 —— 这是延迟双击机制本身的下限：第二次按压到来时，程序还没有任何
+        // 「用户在连打」的证据。要彻底消除只能改成方案 1（单击立即翻页），产品已否决。
+        if lastCommittedTurnTimestamp > 0,
+           now - lastCommittedTurnTimestamp < Self.flipLockInterval {
+            lastPressTimestamp = now
+            lastCommittedTurnTimestamp = now
+            onSingle()
+            return
+        }
+
+        // ⑤ 窗口内到来 → 双击（含「翻完一页后停一下再双击放大」这个正常用法）。
+        if elapsed <= Self.doublePressRecognitionInterval {
+            // 先清状态再回调：放大切换会同步改 isZoomed，那边的 didSet 也会 cancel，
+            // 这里显式清一次是为了不依赖调用方的副作用。
             cancel()
             onDouble()
             return
         }
+
+        // ⑥ 孤立单击：登记并等待，窗口走完没有第二按就翻页。
         lastPressTimestamp = now
-        if isDoubleOnly {
-            return
-        }
+        let delay = Self.singleCommitDelay
+        onPending?(delay)
         pendingSingleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(280))
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
             self.pendingSingleTask = nil
             self.lastPressTimestamp = 0
+            self.lastCommittedTurnTimestamp = ProcessInfo.processInfo.systemUptime
             onSingle()
         }
     }
 
+    /// 清空全部判定状态（含续翻窗）。
+    ///
+    /// 调用时机：HUD 打开 / 进入或退出放大 / 时间线预览 / 视图拆除 —— 这些时刻用户
+    /// 都已离开当前翻页语境，不该让旧的按压时间戳继续影响双击判定。
     func cancel() {
         pendingSingleTask?.cancel()
         pendingSingleTask = nil
         lastPressTimestamp = 0
+        lastCommittedTurnTimestamp = 0
     }
 }
 
@@ -304,6 +470,9 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
     let onJogEnded: () -> Void
     let onTimelinePreviewStep: (Int) -> Void
     let onConfirmTimelinePreview: () -> Void
+    /// WP-12：单击已登记、正在等待双击判定时回调（参数为等待时间窗，秒）。
+    /// 只用于非阻塞的视觉反馈，不改变单击/双击语义。
+    let onSelectPending: (TimeInterval) -> Void
 
     func makeUIView(context: Context) -> PagedReaderControlUIView {
         let view = PagedReaderControlUIView()
@@ -337,6 +506,7 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
         view.onJogEnded = onJogEnded
         view.onTimelinePreviewStep = onTimelinePreviewStep
         view.onConfirmTimelinePreview = onConfirmTimelinePreview
+        view.onSelectPending = onSelectPending
 
         if wasLocked && !isControlsLocked {
             requestReaderFocus(on: view)
@@ -391,6 +561,8 @@ final class PagedReaderControlUIView: UIView {
     var onJogEnded: (() -> Void)?
     var onTimelinePreviewStep: ((Int) -> Void)?
     var onConfirmTimelinePreview: (() -> Void)?
+    /// WP-12：单击等待双击判定时通知上层做非阻塞提示。
+    var onSelectPending: ((TimeInterval) -> Void)?
 
     private var panGestureRecognizer: UIPanGestureRecognizer?
     private var panTriggeredInCurrentTouch: Bool = false
@@ -532,6 +704,7 @@ final class PagedReaderControlUIView: UIView {
                     onZoomStepPan?(CGSize(width: 0, height: -panStep))
                 case .select:
                     didHandle = true
+                    // 放大态下单击没有延迟动作（只等双击退出放大），因此不触发等待提示。
                     selectDetector.handleSelectPress(
                         isDoubleOnly: true,
                         onSingle: {},
@@ -573,6 +746,9 @@ final class PagedReaderControlUIView: UIView {
                 didHandle = true
                 selectDetector.handleSelectPress(
                     isDoubleOnly: false,
+                    onPending: { [weak self] window in
+                        self?.onSelectPending?(window)
+                    },
                     onSingle: { [weak self] in
                         self?.onNextPage?()
                     },
@@ -715,6 +891,8 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
     let onPreviousChapter: () -> Void
     /// ORCH-02：条漫失败页重试入口。
     let onRetryPage: (Int) -> Void
+    /// WP-12：单击已登记、正在等待双击判定时回调（参数为等待时间窗，秒）。
+    let onSelectPending: (TimeInterval) -> Void
 
     func makeUIView(context: Context) -> WebtoonReaderContainerUIView {
         let view = WebtoonReaderContainerUIView()
@@ -748,6 +926,7 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
         view.onNextChapter = onNextChapter
         view.onPreviousChapter = onPreviousChapter
         view.onRetryPage = onRetryPage
+        view.onSelectPending = onSelectPending
 
         view.setZoomState(isZoomed: isZoomed, targetScale: zoomScale)
 
@@ -808,6 +987,8 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     var onPreviousChapter: (() -> Void)?
     /// ORCH-02：条漫失败页重试。复用 ReaderViewModel.retryPage(at:)，不新增加载路径。
     var onRetryPage: ((Int) -> Void)?
+    /// WP-12：单击等待双击判定时通知上层做非阻塞提示。
+    var onSelectPending: ((TimeInterval) -> Void)?
     /// ORCH-02：最近一次 configure 收到的页状态快照，只读，用于 select 键判定。
     private var lastKnownPageStates: [Int: ReaderPageLoadState] = [:]
 
@@ -1821,6 +2002,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                     applyZoomPanDelta(dx: 0, dy: -panStep)
                 case .select:
                     didHandle = true
+                    // 放大态下单击没有延迟动作（只等双击退出放大），因此不触发等待提示。
                     selectDetector.handleSelectPress(
                         isDoubleOnly: true,
                         onSingle: {},
@@ -1864,6 +2046,9 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                 if let failedIndex = visibleFailedPageIndex {
                     selectDetector.handleSelectPress(
                         isDoubleOnly: false,
+                        onPending: { [weak self] window in
+                            self?.onSelectPending?(window)
+                        },
                         onSingle: { [weak self] in
                             self?.onRetryPage?(failedIndex)
                         },
@@ -1875,6 +2060,9 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                 }
                 selectDetector.handleSelectPress(
                     isDoubleOnly: false,
+                    onPending: { [weak self] window in
+                        self?.onSelectPending?(window)
+                    },
                     onSingle: { [weak self] in
                         self?.scrollStepDown(stepDistance: stepDistance)
                     },

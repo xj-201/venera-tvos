@@ -196,6 +196,14 @@ enum TVScrollResetPolicy {
 
 /// Identifies a focusable item inside a multi-row tvOS screen so Up/Down row transitions
 /// consistently land on the row's selected item (or leftmost item when none is selected).
+///
+/// WP-12 注意：合成 Hashable 会把 index 一起算进身份，因此 **index 是身份的一部分，
+/// 不是「显示位置」**。凡是把 index 写成依赖异步数据的表达式（例如
+/// canShowExtraButton ? 4 : 3），数据一到、身份就变，.focused(_:equals:) 里保存的
+/// 旧身份再也匹配不上任何视图，tvOS 侧表现为「焦点凭空消失」。
+///
+/// 规则：index 只能来自**与数据无关**的固定槽位；条件出现的控件要么用它自己的固定
+/// 槽位，要么让后续控件的槽位保持不变（见 OnlineReaderView.ReaderHUDJumpSlot）。
 struct TVRowFocusItem<Row: Hashable & Sendable>: Hashable, Sendable {
     let row: Row
     let index: Int
