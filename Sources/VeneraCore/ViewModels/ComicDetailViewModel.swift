@@ -114,7 +114,20 @@ public final class ComicDetailViewModel {
                 comicId: comicId
             )
             details = loadedDetails
-            isFavorite = loadedDetails.isFavorite ?? false
+            // 收藏状态解析优先级：
+            //   1) 源明确表态（true / false）-> 以源为准；
+            //   2) 源未表态（nil）-> 回退到本地 FavoriteStatusStore。
+            //
+            // 修的是这个缺陷：本 VM 之前对 store **只写不读**，导致源不返回
+            // isFavorite 时（如漫画柜）详情页永远显示「收藏」，即使本地已记录
+            // 为已收藏。注意只在 nil 时回退——源明确返回 false 时不得被本地记录覆盖。
+            if let sourceFavorite = loadedDetails.isFavorite {
+                isFavorite = sourceFavorite
+            } else if let store = favoriteStatusStore {
+                isFavorite = store.isFavorited(comicId: comicId, sourceKey: sourceKey)
+            } else {
+                isFavorite = false
+            }
             isLiked = loadedDetails.isLiked ?? false
             likesCount = loadedDetails.likesCount
             currentRatingStars = loadedDetails.stars

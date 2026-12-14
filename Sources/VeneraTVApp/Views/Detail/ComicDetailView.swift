@@ -36,7 +36,25 @@ struct ComicDetailView: View {
     // deferred focus write can be re-checked before it lands.
     @State private var didScheduleInitialFocus = false
     @State private var userDidChangeFocus = false
+    /// 已尝试补设焦点的次数。
+    ///
+    /// 为什么是计数而不是布尔：`details` 与 `supportsFavorites` 先后到位，
+    /// 第一次 settle 时收藏按钮可能还没插入，那一次不算数；需要允许后续
+    /// 布局稳定信号再补一次。用上限防止无限重试。
+    @State private var settleAttempts = 0
+    private static let maxSettleAttempts = 4
     private static let primaryReadFocusID = ComicDetailFocusID(row: .actions, index: 0, id: "read")
+
+    /// 操作按钮的统一最小宽度（C6 真正根因的修复）。
+    ///
+    /// 阅读按钮文字会在三个阶段之间变化：「加载章节中…」(6) /「开始阅读」(4) /
+    /// 「继续阅读 · 第 N 话」(13)。`TVPillButtonStyle` 的 `minWidth` 默认是 nil，
+    /// 所以按钮宽度会跟着文字变——文字一变窄，HStack 重排，右侧按钮整体左移，
+    /// 视图几何变化触发 Focus Engine 重新解析，焦点就从「阅读」被挪到「收藏」。
+    ///
+    /// 固定最小宽度后布局不再随加载状态变化，焦点自然稳定。
+    /// 这比前三轮「事后补设焦点」可靠：不制造问题，比修复问题好。
+    private static let actionButtonMinWidth: CGFloat = 220
 
     init(
         appViewModel: AppViewModel,
@@ -79,14 +97,22 @@ struct ComicDetailView: View {
                 appViewModel.metadataEnricher.recordLoadedDetails(details)
             }
             scheduleInitialFocusIfNeeded()
+            // 兜底：即使 supportsFavorites 从未变化（一直是 true 或一直是 false），
+            // 也要在 load() 完整结束后补设一次——此时布局必然已稳定。
+            settleInitialFocusIfNeeded()
         }
         .onAppear {
             scheduleInitialFocusIfNeeded()
         }
         .onChange(of: viewModel.details != nil) { _, hasDetails in
             if hasDetails {
-                scheduleInitialFocusIfNeeded()
+                settleInitialFocusIfNeeded()
             }
+        }
+        // source 到位会改变 supportsFavorites，进而插入/移除收藏按钮——
+        // 这正是首次进入焦点被冲掉的原因（C6）。以它作为「布局稳定」信号补设焦点。
+        .onChange(of: viewModel.supportsFavorites) { _, _ in
+            settleInitialFocusIfNeeded()
         }
         .sheet(isPresented: $isCommentsPresented) {
             if let details = viewModel.details {
@@ -173,9 +199,15 @@ struct ComicDetailView: View {
                 .padding(.vertical, TVLayout.verticalPadding)
             }
             .onChange(of: focusedItem) { _, newValue in
-                // Any focus target other than our one-shot default is a user direction
-                // press (or Focus Engine restoration); honour it and never re-apply default.
-                if let newValue, newValue != Self.primaryReadFocusID {
+                // 只有「焦点真的离开 actions 行」才算用户主动导航。
+                //
+                // 原实现把「任何非 primaryReadFocusID 的焦点」都判成用户操作，
+                // 于是 Focus Engine 在按钮插入时把焦点自动恢复/挪到同行的收藏按钮，
+                // 也会被误记为用户意图，userDidChangeFocus 被永久置 true，
+                // 后续任何补设都被 guard 掉——这正是「焦点停在收藏且再也回不去」的根因。
+                //
+                // 同一行内（row == .actions）的焦点变化属于布局抖动的副作用，不记为用户意图。
+                if let newValue, newValue.row != .actions {
                     userDidChangeFocus = true
                 }
                 if let newValue, newValue.row == .actions {
@@ -184,6 +216,12 @@ struct ComicDetailView: View {
                     }
                 }
             }
+        }
+        // 用户按方向键是最可靠的「主动导航」信号。
+        // 之前仅靠 onChange(of: focusedItem) 判断，会把 Focus Engine 的自动恢复
+        // 误判成用户意图（C6 的真正根因）。这里用真实按键作为权威判据。
+        .onMoveCommand { _ in
+            userDidChangeFocus = true
         }
         .tvRowFocusNavigation(
             focus: $focusedItem,
@@ -304,7 +342,7 @@ struct ComicDetailView: View {
                     systemImage: "book.fill"
                 )
             }
-            .buttonStyle(TVPillButtonStyle(isSelected: true))
+            .buttonStyle(TVPillButtonStyle(isSelected: true, minWidth: Self.actionButtonMinWidth))
             .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 0, id: "read"))
 
             if viewModel.supportsFavorites {
@@ -320,7 +358,7 @@ struct ComicDetailView: View {
                         systemImage: viewModel.isFavorite ? "bookmark.fill" : "bookmark"
                     )
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isFavorite, tint: .blue))
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isFavorite, tint: .blue, minWidth: Self.actionButtonMinWidth))
                 .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 1, id: "favorite"))
                 .disabled(viewModel.isUpdatingFavorite)
             }
@@ -334,7 +372,7 @@ struct ComicDetailView: View {
                         systemImage: viewModel.isLiked ? "heart.fill" : "heart"
                     )
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isLiked, tint: .blue))
+                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isLiked, tint: .blue, minWidth: Self.actionButtonMinWidth))
                 .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 2, id: "like"))
                 .disabled(viewModel.isUpdatingLike)
             }
@@ -345,7 +383,7 @@ struct ComicDetailView: View {
                 } label: {
                     Label("评分", systemImage: "star")
                 }
-                .buttonStyle(TVPillButtonStyle())
+                .buttonStyle(TVPillButtonStyle(minWidth: Self.actionButtonMinWidth))
                 .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 3, id: "rating"))
             }
 
@@ -355,7 +393,7 @@ struct ComicDetailView: View {
                 } label: {
                     Label("评论", systemImage: "bubble.left.and.bubble.right")
                 }
-                .buttonStyle(TVPillButtonStyle())
+                .buttonStyle(TVPillButtonStyle(minWidth: Self.actionButtonMinWidth))
                 .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 4, id: "comments"))
             }
         }
@@ -366,6 +404,47 @@ struct ComicDetailView: View {
             return "继续阅读 · \(history.progressDescription)"
         }
         return "开始阅读"
+    }
+
+    /// 布局真正稳定后补设一次初始焦点（C6 修复）。
+    ///
+    /// 首次进入详情页时，`source` 尚未异步加载完成，`supportsFavorites` 为 false，
+    /// 收藏按钮不渲染。等 source 到位后该按钮被插入 HStack，视图树结构变化会让
+    /// Focus Engine 重新解析焦点，把原本落在「阅读」上的焦点挪走。
+    /// 退出再进入时 source 已缓存、无此窗口，所以表现为「只有首次进入会错」。
+    ///
+    /// 这里在布局稳定后强制补设一次，但只要用户已经动过焦点就不再干预。
+    /// 在「布局真正稳定」后把焦点纠正到阅读按钮（C6 修复，第三轮）。
+    ///
+    /// 前两轮失败的教训：
+    /// - 第一轮以为是「首次进入 source 未加载」的竞态，加了 settle 但只允许触发一次；
+    /// - 第二轮发现真因是 onChange 把 Focus Engine 的自动恢复误判成用户操作；
+    /// - 但 D4 复验仍报「首次进入 FAIL、再次进入 PASS」。
+    ///
+    /// 第三轮定位到剩余的真正缺口：`details` 变非 nil 时 settle 先触发一次并把
+    /// `didSettleInitialFocus` 置 true，**但那一刻 supportsFavorites 往往还是 false**，
+    /// 收藏按钮尚未插入；等 supportsFavorites 变 true、按钮插入、焦点被冲掉时，
+    /// settle 已被 guard 掉，无法再纠正。这就是「首次进入必错、第二次进入对」的原因
+    /// ——第二次进入时 ViewModel 状态被 SwiftUI 复用，布局一步到位，首次那次 settle 就够用。
+    ///
+    /// 修法：允许在「布局稳定信号」再次到来时补设一次，但用一个独立的计数上限防止
+    /// 无限重试；且一旦用户真的按过方向键（onMoveCommand）就彻底停止干预。
+    private func settleInitialFocusIfNeeded() {
+        guard !userDidChangeFocus else { return }
+        guard settleAttempts < Self.maxSettleAttempts else { return }
+        settleAttempts += 1
+        Task { @MainActor in
+            // 让本轮布局变更先落地，再写焦点。
+            await Task.yield()
+            guard !userDidChangeFocus else { return }
+            // 焦点为空、或漂到 actions 行其它按钮时，拉回阅读按钮。
+            if focusedItem == nil {
+                focusedItem = Self.primaryReadFocusID
+            } else if let current = focusedItem, current.row == .actions,
+                      current != Self.primaryReadFocusID {
+                focusedItem = Self.primaryReadFocusID
+            }
+        }
     }
 
     /// Schedules the default read-button focus once. The deferred write re-checks both

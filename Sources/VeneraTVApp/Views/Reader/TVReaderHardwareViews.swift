@@ -1315,8 +1315,20 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     }
 
     /// 列宽档位变化：整章高度都可能变化，这里保留 O(pageCount) 的整章前缀和重建。
+    /// 宽度档位切换后重算全部槽高。
+    ///
+    /// 关键：全列槽高变化会同时改变每一页的累积 Y 坐标，若 contentOffset 保持原值，
+    /// 用户会落到完全不同的页（实测：每个档位固定跳到某一页）。因此这里必须先把
+    /// 「当前阅读位置」记成 (页号 + 页内比例)，重算后再还原——与 P1-1 的单页补偿
+    /// 是同一类问题，但触发源是整列变宽而非单页变高。
     private func recalculateAllSlotHeights() {
         guard !slotHeights.isEmpty else { return }
+
+        // 1) 重算前记录阅读位置：当前可见页 + 该页内的相对偏移比例。
+        //    用比例而非绝对 Y，因为重算后该页高度也会变。
+        let anchor = currentReadingAnchor()
+
+        // 2) 按新列宽重算每一页槽高。
         let targetWidth = Double(currentColumnWidth)
         for index in slotHeights.indices {
             let proposed = CGFloat(ReaderWindowPolicy.slotHeight(
@@ -1332,6 +1344,45 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         }
         rebuildSlotMinYs()
         layoutMaterializedSlots()
+
+        // 3) 按新的 slotMinYs 把 contentOffset 还原到同一页的同一相对位置。
+        restoreReadingAnchor(anchor)
+    }
+
+    /// 当前阅读位置：可见页索引 + 页内相对偏移（0…1）。
+    /// 页高为 0 或索引越界时返回 nil，调用方跳过还原。
+    private struct ReadingAnchor {
+        let pageIndex: Int
+        let intraPageFraction: CGFloat
+    }
+
+    private func currentReadingAnchor() -> ReadingAnchor? {
+        let index = effectiveVisiblePageIndex
+        guard index >= 0, index < pageCount,
+              slotMinYs.indices.contains(index),
+              slotHeights.indices.contains(index) else { return nil }
+        let pageTop = slotMinYs[index]
+        let pageHeight = slotHeights[index]
+        guard pageHeight > 0 else { return nil }
+        let offsetInPage = scrollView.contentOffset.y - pageTop
+        let fraction = min(max(offsetInPage / pageHeight, 0), 1)
+        return ReadingAnchor(pageIndex: index, intraPageFraction: fraction)
+    }
+
+    private func restoreReadingAnchor(_ anchor: ReadingAnchor?) {
+        guard let anchor,
+              slotMinYs.indices.contains(anchor.pageIndex),
+              slotHeights.indices.contains(anchor.pageIndex) else { return }
+        let pageTop = slotMinYs[anchor.pageIndex]
+        let pageHeight = slotHeights[anchor.pageIndex]
+        let targetY = pageTop + pageHeight * anchor.intraPageFraction
+        let clamped = min(max(0, targetY), maxOffsetY)
+        guard abs(clamped - scrollView.contentOffset.y) > 0.5 else { return }
+        scrollView.contentOffset = CGPoint(x: 0, y: clamped)
+        // 位置变了，窗口与图片绑定要跟着重算，否则会残留旧窗口的图。
+        syncMaterializedWindow()
+        updateVisibleWindowImages()
+        handleScrollPositionChanged()
     }
 
     private func syncSlotStates(pageStates: [Int: ReaderPageLoadState]) {
