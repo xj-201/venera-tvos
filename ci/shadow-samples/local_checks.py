@@ -234,9 +234,10 @@ def group_d_classify() -> None:
     check("单测失败能提取到用例名",
           e2["failed_tests"], ["VeneraCoreTests.CI01BFailingTests.testAlwaysFails"])
     check("编译错误能进 errors", bool(e1["errors"]), True)
-    # 已知缺陷：COMPILE_RE 要求 "error: .swift:行:列: error:" 两段 error:，真实行不匹配
-    check("COMPILE_RE 对真实 swift 错误行不匹配（已知缺陷）",
-          bool(cr.COMPILE_RE.search(compile_log.strip())), False)
+    # CI-01-A 的 aaf3761 已修 COMPILE_RE（原先要求两段 "error:"，真实 Swift 行只
+    # 有一处 "path:行:列: error:"）。这里断言的是**修复后**的正确行为：真实错误行必须命中。
+    check("COMPILE_RE 能匹配真实 swift 错误行（aaf3761 修复后）",
+          bool(cr.COMPILE_RE.search(compile_log.strip())), True)
 
 
 def group_e_collect_job() -> None:
@@ -259,9 +260,13 @@ def group_e_collect_job() -> None:
                        "build": {"result": "success"}}, "FAILED"),
         ("样本3 无效 manifest", {"validate": {"result": "failure"}, "core": {"result": "skipped"},
                             "build": {"result": "skipped"}}, "NEEDS_REQUEST_FIX"),
+        # CI-01-A 的 2323fb7 已修假 PASS：cancelled 不再落进 else，写 STALE。
         ("样本5 core 被取消/超时", {"validate": {"result": "success"},
                               "core": {"result": "cancelled"},
-                              "build": {"result": "skipped"}}, "PASSED（假 PASS，已知缺陷）"),
+                              "build": {"result": "skipped"}}, "STALE"),
+        ("对照 core/build 全 skipped", {"validate": {"result": "success"},
+                                       "core": {"result": "skipped"},
+                                       "build": {"result": "skipped"}}, "INFRA_ERROR"),
         ("对照 全绿", {"validate": {"result": "success"}, "core": {"result": "success"},
                     "build": {"result": "success"}}, "PASSED"),
     ]
