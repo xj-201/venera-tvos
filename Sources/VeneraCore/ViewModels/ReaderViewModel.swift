@@ -82,6 +82,9 @@ public final class ReaderViewModel {
     private var historySaveTask: Task<Void, Never>?
     private var activeLoadGeneration: UInt64 = 0
     private var previewGeneration: UInt64 = 0
+    /// The next/previous chapter request currently flushing progress, if any.
+    private var activeChapterTransitionID: UInt64?
+    private var chapterTransitionSerial: UInt64 = 0
 
     // MARK: - Computed Properties
 
@@ -235,6 +238,26 @@ public final class ReaderViewModel {
         initialPageIndex: Int = 0,
         jumpToLastPage: Bool = false
     ) async {
+        // An explicit load (chapter picker, timeline jump, or start) supersedes a
+        // next/previous request still waiting on its progress flush. Clearing the
+        // token lets newer navigation proceed; the old caller's generation check
+        // stops it from loading over this explicit selection.
+        activeChapterTransitionID = nil
+        await performChapterLoad(
+            at: flatIndex,
+            initialPageIndex: initialPageIndex,
+            jumpToLastPage: jumpToLastPage
+        )
+    }
+
+    /// Shared chapter-load body. Public `loadChapter` clears any pending turn token
+    /// first; next/previous keep their own token until this load finishes so a
+    /// duplicate press cannot start a second chapter while the first is in flight.
+    private func performChapterLoad(
+        at flatIndex: Int,
+        initialPageIndex: Int,
+        jumpToLastPage: Bool
+    ) async {
         // Fresh lifecycle entry (initial `start()` load or a chapter switch): allow a
         // future `cleanupOnDisappear` to flush this segment's progress again. Never
         // clear mid-teardown, otherwise two cleanup tasks could re-open the race window.
@@ -314,16 +337,45 @@ public final class ReaderViewModel {
         await loadChapter(at: idx, initialPageIndex: 0)
     }
 
+    /// Reserves the single pending next/previous chapter turn. A double invocation
+    /// during the progress flush or the following chapter load (e.g. WP-12's two
+    /// onSingle calls at a chapter end) must be dropped rather than both advancing
+    /// from the same boundary.
+    private func beginChapterTransition() -> UInt64? {
+        guard activeChapterTransitionID == nil else { return nil }
+        chapterTransitionSerial &+= 1
+        activeChapterTransitionID = chapterTransitionSerial
+        return chapterTransitionSerial
+    }
+
+    private func finishChapterTransition(_ id: UInt64) {
+        if activeChapterTransitionID == id {
+            activeChapterTransitionID = nil
+        }
+    }
+
     public func nextChapter() async {
-        guard hasNextChapter else { return }
+        guard hasNextChapter, let transitionID = beginChapterTransition() else { return }
+        defer { finishChapterTransition(transitionID) }
+        let generationBeforeFlush = activeLoadGeneration
         await flushProgress()
-        await loadChapter(at: currentChapterFlatIndex + 1, initialPageIndex: 0)
+        // A direct loadChapter while we were flushing already chose the destination.
+        guard activeLoadGeneration == generationBeforeFlush, hasNextChapter else { return }
+        await performChapterLoad(
+            at: currentChapterFlatIndex + 1,
+            initialPageIndex: 0,
+            jumpToLastPage: false
+        )
     }
 
     public func previousChapter(jumpToLastPage: Bool = false) async {
-        guard hasPreviousChapter else { return }
+        guard hasPreviousChapter, let transitionID = beginChapterTransition() else { return }
+        defer { finishChapterTransition(transitionID) }
+        let generationBeforeFlush = activeLoadGeneration
         await flushProgress()
-        await loadChapter(
+        // As above: do not overwrite an explicit chapter selection made mid-flush.
+        guard activeLoadGeneration == generationBeforeFlush, hasPreviousChapter else { return }
+        await performChapterLoad(
             at: currentChapterFlatIndex - 1,
             initialPageIndex: 0,
             jumpToLastPage: jumpToLastPage
