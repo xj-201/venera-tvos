@@ -68,8 +68,18 @@ public enum ReaderWindowPolicy {
 
     /// 可视窗口: the single page index currently considered visible.
     /// `rawIndex` comes from scroll geometry (or a pending jump) in the view.
-    public static func visibleIndex(rawIndex: Int, count: Int) -> Int {
-        clampCenterIndex(rawIndex, count: count)
+    ///
+    /// `isAtBottom` handles short last pages: the reading probe is 30% into the
+    /// viewport, and when the content is scrolled all the way to the end the
+    /// last slot may start below that probe (e.g. 4K webtoon pages are 540pt
+    /// tall in a 1080pt viewport, so the last slot top is 10260pt while the
+    /// bottom probe is 10044pt). At the content end the last page is on screen
+    /// and must be reported as the visible page instead of leaving the page
+    /// indicator stuck one page early.
+    public static func visibleIndex(rawIndex: Int, count: Int, isAtBottom: Bool = false) -> Int {
+        guard count > 0 else { return 0 }
+        if isAtBottom { return count - 1 }
+        return clampCenterIndex(rawIndex, count: count)
     }
 
     // MARK: - 图片保留窗口 (image retention window)

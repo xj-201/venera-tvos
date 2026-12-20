@@ -1772,7 +1772,16 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                 low = mid + 1
             }
         }
-        return max(0, min(slotMinYs.count - 1, low - 1))
+        let contentHeight = scrollView.contentSize.height
+        let viewportHeight = scrollView.bounds.height
+        let maxOffset = max(0, contentHeight - viewportHeight)
+        let isAtBottom = contentHeight > viewportHeight
+            && scrollView.contentOffset.y >= maxOffset - 1
+        return ReaderWindowPolicy.visibleIndex(
+            rawIndex: low - 1,
+            count: slotMinYs.count,
+            isAtBottom: isAtBottom
+        )
     }
 
     // MARK: - Zoom & Pan Transform Helpers

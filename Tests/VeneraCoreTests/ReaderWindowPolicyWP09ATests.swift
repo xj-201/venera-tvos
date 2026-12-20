@@ -60,6 +60,31 @@ final class ReaderWindowPolicyWP09ATests: XCTestCase {
         XCTAssertFalse(keep.contains(195))
     }
 
+    func testBottomReportsShortLastPage() {
+        // 4K 16:9 webtoon: 20 pages, each 540pt high in a 1080pt viewport.
+        // At maxOffset (9720pt), the 30% reading probe is 10044pt; page 20's
+        // top is 10260pt, so the scan line alone reports slot 18 (page 19).
+        // At the content end, the last page is visible and must be reported.
+        let maxOffset = 20.0 * 540.0 - 1080.0
+        XCTAssertEqual(maxOffset, 9720)
+        XCTAssertEqual(maxOffset + 1080.0 * 0.3, 10044)
+        XCTAssertEqual(ReaderWindowPolicy.visibleIndex(rawIndex: 18, count: 20), 18)
+        XCTAssertEqual(
+            ReaderWindowPolicy.visibleIndex(rawIndex: 18, count: 20, isAtBottom: true),
+            19
+        )
+        // Guardrails: empty chapters stay deterministic, and bottom on a
+        // longer last page does not change normal non-bottom scanning.
+        XCTAssertEqual(
+            ReaderWindowPolicy.visibleIndex(rawIndex: 18, count: 0, isAtBottom: true),
+            0
+        )
+        XCTAssertEqual(
+            ReaderWindowPolicy.visibleIndex(rawIndex: 19, count: 20),
+            19
+        )
+    }
+
     func testMiddleWindowOn200And500Pages() {
         let keep200 = ReaderWindowPolicy.imageRetentionRange(centerIndex: 100, count: 200)
         XCTAssertEqual(keep200.lower, 97)
