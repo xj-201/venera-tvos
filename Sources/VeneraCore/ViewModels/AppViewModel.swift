@@ -451,15 +451,12 @@ public final class AppViewModel {
         let session = SearchViewModel(
             searchService: searchService,
             sourceManager: sourceManager,
-            userDefaultsSuiteName: userDefaultsSuiteName
+            userDefaultsSuiteName: userDefaultsSuiteName,
+            persistsSourceSelection: false
         )
         session.updateSources(activeSources)
-        if !searchViewModel.selectedSourceKeys.isEmpty {
-            let validKeys = Set(session.searchableSources.map(\.key))
-            let inherited = searchViewModel.selectedSourceKeys.intersection(validKeys)
-            if !inherited.isEmpty {
-                session.selectedSourceKeys = inherited
-            }
+        if let previousKeys = lastTagSearchSelection() {
+            session.adoptSourceSelection(previousKeys)
         }
         session.keyword = initialKeyword
 
@@ -475,6 +472,17 @@ public final class AppViewModel {
     public func releaseTagSearchSession(_ sessionId: UUID) {
         tagSearchSessions.removeValue(forKey: sessionId)
         tagSearchSessionOrder.removeAll { $0 == sessionId }
+    }
+
+    /// Most recent tag-search session's source selection, for inheriting into new tag sessions.
+    private func lastTagSearchSelection() -> Set<String>? {
+        for sessionId in tagSearchSessionOrder.reversed() {
+            guard let session = tagSearchSessions[sessionId] else { continue }
+            if !session.selectedSourceKeys.isEmpty {
+                return session.selectedSourceKeys
+            }
+        }
+        return nil
     }
 
     /// Returns the active (non-disabled) 禁漫天堂 / JM source if installed and enabled.

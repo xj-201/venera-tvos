@@ -30,6 +30,7 @@ public final class SearchViewModel {
     private var perSourceSearchTasks: [String: Task<Void, Never>] = [:]
     private var perSourceGenerations: [String: Int] = [:]
     private var hasExplicitSourceSelection = false
+    private let persistsSourceSelection: Bool
     private var lastSearchWasTagMode = false
     private var lastTagPriority: String?
 
@@ -75,11 +76,13 @@ public final class SearchViewModel {
     public init(
         searchService: AggregatedSearchService,
         sourceManager: ComicSourceManager,
-        userDefaultsSuiteName: String? = nil
+        userDefaultsSuiteName: String? = nil,
+        persistsSourceSelection: Bool = true
     ) {
         self.searchService = searchService
         self.sourceManager = sourceManager
         self.userDefaultsSuiteName = userDefaultsSuiteName
+        self.persistsSourceSelection = persistsSourceSelection
         loadPersistedState()
     }
 
@@ -112,6 +115,14 @@ public final class SearchViewModel {
 
     public func isSourceSelected(_ sourceKey: String) -> Bool {
         selectedSourceKeys.contains(sourceKey)
+    }
+
+    /// Adopts an inherited source selection (e.g. from the previous tag-search session),
+    /// marking it explicit so later `updateSources` calls preserve it.
+    public func adoptSourceSelection(_ keys: Set<String>) {
+        guard !keys.isEmpty else { return }
+        selectedSourceKeys = keys
+        hasExplicitSourceSelection = true
     }
 
     public func toggleSourceSelection(_ sourceKey: String) {
@@ -629,13 +640,15 @@ public final class SearchViewModel {
         if let savedHistory = defaults.stringArray(forKey: Self.searchHistoryDefaultsKey) {
             searchHistory = savedHistory
         }
-        if let savedKeys = defaults.stringArray(forKey: Self.selectedSearchSourcesDefaultsKey) {
+        if persistsSourceSelection,
+           let savedKeys = defaults.stringArray(forKey: Self.selectedSearchSourcesDefaultsKey) {
             hasExplicitSourceSelection = true
             selectedSourceKeys = Set(savedKeys)
         }
     }
 
     private func saveSelectedSourceKeys() {
+        guard persistsSourceSelection else { return }
         defaults.set(Array(selectedSourceKeys).sorted(), forKey: Self.selectedSearchSourcesDefaultsKey)
     }
 }

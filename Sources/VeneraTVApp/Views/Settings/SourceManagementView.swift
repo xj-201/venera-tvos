@@ -104,26 +104,32 @@ struct SourceManagementView: View {
                 .font(.headline)
                 .foregroundStyle(.secondary)
 
+            if let status = viewModel.statusMessage, !status.isEmpty {
+                managementBanner(message: status, tint: .green, systemImage: "checkmark.circle.fill")
+                    .task(id: status) {
+                        try? await Task.sleep(for: .seconds(4))
+                        if viewModel.statusMessage == status { viewModel.statusMessage = nil }
+                    }
+            }
+            if let error = viewModel.errorMessage, !error.isEmpty {
+                managementBanner(message: error, tint: .orange, systemImage: "exclamationmark.triangle.fill")
+                    .task(id: error) {
+                        try? await Task.sleep(for: .seconds(6))
+                        if viewModel.errorMessage == error { viewModel.errorMessage = nil }
+                    }
+            }
+
             HStack(spacing: 18) {
                 TextField("输入 .js 漫画源或 index.json URL", text: $importURLString)
                     .focused($focusedItem, equals: SourceManagementFocusID(row: .importHeader, index: 0, id: "url-input"))
                     .submitLabel(.done)
                     .onSubmit {
+                        guard !viewModel.isImportingSource else { return }
                         Task {
                             let ok = await viewModel.importSource(fromURL: importURLString)
                             if ok { importURLString = "" }
                         }
                     }
-
-                Button(viewModel.isImportingSource ? "导入中…" : "URL 导入") {
-                    Task {
-                        let ok = await viewModel.importSource(fromURL: importURLString)
-                        if ok { importURLString = "" }
-                    }
-                }
-                .buttonStyle(TVPillButtonStyle(isSelected: true))
-                .focused($focusedItem, equals: SourceManagementFocusID(row: .importHeader, index: 1, id: "url-import"))
-                .disabled(viewModel.isImportingSource || importURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Button {
                     Task { await viewModel.fetchSourceIndex() }
@@ -131,7 +137,7 @@ struct SourceManagementView: View {
                     Label(viewModel.isLoadingIndex ? "拉取中…" : "官方源库", systemImage: "tray.and.arrow.down")
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: SourceManagementFocusID(row: .importHeader, index: 2, id: "official-index"))
+                .focused($focusedItem, equals: SourceManagementFocusID(row: .importHeader, index: 1, id: "official-index"))
                 .disabled(viewModel.isLoadingIndex)
 
                 Button {
@@ -140,7 +146,7 @@ struct SourceManagementView: View {
                     Label("扫码上传 .js", systemImage: "qrcode")
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: SourceManagementFocusID(row: .importHeader, index: 3, id: "lan-upload"))
+                .focused($focusedItem, equals: SourceManagementFocusID(row: .importHeader, index: 2, id: "lan-upload"))
 
                 Button {
                     Task { await viewModel.reloadSources() }
@@ -148,13 +154,25 @@ struct SourceManagementView: View {
                     Label(viewModel.isReloadingSources ? "重载中…" : "全部重载", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: SourceManagementFocusID(row: .importHeader, index: 4, id: "reload-all"))
+                .focused($focusedItem, equals: SourceManagementFocusID(row: .importHeader, index: 3, id: "reload-all"))
                 .disabled(viewModel.isReloadingSources)
             }
         }
         .padding(24)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
         .tvFullWidthFocusSection()
+    }
+
+    private func managementBanner(message: String, tint: Color, systemImage: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .foregroundStyle(tint)
+            Text(message)
+                .font(.callout)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var loadErrorsSection: some View {

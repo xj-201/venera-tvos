@@ -375,6 +375,97 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
         XCTAssertFalse(recreated === afterRelease)
     }
 
+    @MainActor
+    func testTagSearchSessionInheritsPreviousTagSelectionAndSkipsPersistence() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "venera.tagsession.inherit.test.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let wnacgJS = """
+        class MockWnacgSource extends ComicSource {
+            name = "Wnacg"
+            key = "wnacg"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            search = {
+                load: async (keyword, options, page) => ({
+                    comics: [
+                        new Comic({ id: "w1", title: "No Tags Comic A", cover: "https://example.com/w1.jpg", tags: [] }),
+                        new Comic({ id: "w2", title: "No Tags Comic B", cover: "https://example.com/w2.jpg", tags: [] })
+                    ],
+                    maxPage: 1
+                })
+            }
+        }
+        """
+
+        let picacgJS = """
+        class MockPicacgSource extends ComicSource {
+            name = "Picacg"
+            key = "picacg"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            category = {
+                title: "Picacg",
+                parts: [
+                    {
+                        name: "分類",
+                        type: "fixed",
+                        categories: ["純愛"],
+                        itemType: "search"
+                    }
+                ]
+            }
+
+            search = {
+                load: async (keyword, options, page) => {
+                    if (keyword === "純愛") {
+                        return {
+                            comics: [
+                                new Comic({ id: "p1", title: "純愛物語", cover: "https://example.com/p1.jpg", tags: ["純愛"] })
+                            ],
+                            maxPage: 1
+                        }
+                    }
+                    return { comics: [], maxPage: 1 }
+                }
+            }
+        }
+        """
+
+        let appVM = try await makeAppViewModel(
+            in: dir,
+            suiteName: suiteName,
+            scripts: [("wnacg.js", wnacgJS), ("picacg.js", picacgJS)]
+        )
+
+        // Session A starts with all sources selected.
+        let idA = UUID()
+        let sessionA = appVM.tagSearchSession(for: idA, initialKeyword: "搞笑")
+        XCTAssertEqual(sessionA.selectedSourceKeys, ["wnacg", "picacg"])
+
+        // Deselect picacg (2 sources, count > 1 allows removal).
+        sessionA.toggleSourceSelection("picacg")
+        XCTAssertEqual(sessionA.selectedSourceKeys, ["wnacg"])
+
+        // Tag sessions must not persist source selection to UserDefaults.
+        let suiteDefaults = UserDefaults(suiteName: suiteName)
+        XCTAssertNil(suiteDefaults?.stringArray(forKey: "venera.tvos.selectedSearchSources"))
+
+        // Session B inherits session A's selection instead of the main search's.
+        let idB = UUID()
+        let sessionB = appVM.tagSearchSession(for: idB, initialKeyword: "校园")
+        XCTAssertEqual(sessionB.selectedSourceKeys, ["wnacg"])
+
+        // Main search view model is unaffected by tag session toggles.
+        XCTAssertTrue(appVM.searchViewModel.selectedSourceKeys.contains("wnacg"))
+        XCTAssertTrue(appVM.searchViewModel.selectedSourceKeys.contains("picacg"))
+    }
+
     func testChineseVariantsAndComicTagNormalization() {
         let variants = AggregatedSearchService.chineseVariants(of: "冒险")
         XCTAssertTrue(variants.contains("冒险"))
