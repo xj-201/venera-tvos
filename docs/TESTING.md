@@ -30,15 +30,17 @@ xcodebuild: (none)
 
 | 层 | 位置 | 跑在哪 | 能覆盖什么 | 覆盖不了什么 |
 |---|---|---|---|---|
-| **L1 Core 单元测试** | `Tests/VeneraCoreTests/`（30 个文件，34 个 `XCTestCase`，269 个 `func test`） | macOS `swift test`（CI: `Swift Test (VeneraCore)`） | `VeneraCore` 全部纯逻辑：模型、JSBridge 契约、Cookie 作用域、网络限额、LAN 解析/渲染/下载安全、阅读器窗口策略、ViewModel 生成 | 任何 SwiftUI/UIKit 视图行为；`Sources/VeneraTVApp` 里的代码 |
-| **L2 App 层单元测试** | `Tests/VeneraTVAppTests/`（1 个文件，19 个 `func test`） | tvOS Simulator `xcodebuild test`（CI: `tvOS Simulator Tests (App layer)`，`workflow_dispatch` 门控） | `Sources/VeneraTVApp` 里可脱离视图层测试的纯计算：`TVLayout` 的网格宽度/间距/行切片/列表身份去重 | 复用池、焦点引擎真实行为、手势、内存 |
+| **L1 Core 单元测试** | `Tests/VeneraCoreTests/`（31 个文件，35 个 `XCTestCase`，279 个 `func test`） | macOS `swift test`（CI: `Swift Test (VeneraCore)`） | `VeneraCore` 全部纯逻辑：模型、JSBridge 契约、Cookie 作用域、网络限额、LAN 解析/渲染/下载安全、阅读器窗口策略、ViewModel 生成 | 任何 SwiftUI/UIKit 视图行为；`Sources/VeneraTVApp` 里的代码 |
+| **L2 App 层单元测试** | `Tests/VeneraTVAppTests/`（1 个文件，15 个 `func test`） | tvOS Simulator `xcodebuild test`（CI: `tvOS Simulator Tests (App layer)`，`workflow_dispatch` 门控） | `Sources/VeneraTVApp` 里可脱离视图层测试的纯计算：`TVLayout` 的网格宽度/间距/行切片/列表身份去重 | 复用池、焦点引擎真实行为、手势、内存 |
 | **L3 tvOS 未签名 Release 构建** | — | macOS `xcodebuild build -sdk appletvos`（CI: `Build Unsigned tvOS IPA`） | `Sources/VeneraTVApp` 在 appletvos SDK + Swift 6 严格并发下**能否编译**，`init.js` 是否进 bundle | 运行期行为 |
 | **L4 真机验收** | `docs/agent-handoff/WP-14-RELEASE-CHECKLIST.md`、`docs/review/` 的 WP-14-D1/D2 指令 | Apple TV 4K + Siri Remote + 真机 Instruments | 焦点、手势、内存、解码、LAN 联调、性能 | 自动化回归（人工逐项） |
 
 **计数口径（CI-01-D 规则）**：报告必须同时写「focused N + 全量 M」，不得只写一个数。
-L1 的 269 是**静态计数**（`grep -cE '^\s*func test'` 的结果），**不是** CI 实跑数字；
-L1 的实跑数字以 CI 日志 `Executed N tests, with M failures` 为准。L2 的 19 同样是静态计数，
-**从未执行过**。
+L1 的 279 是**静态计数**（`grep -cE '^\s*func test'` 的结果），**不是** CI 实跑数字；
+L1 的实跑数字以 CI 日志 `Executed N tests, with M failures` 为准。L2 的 15 同样是静态计数，
+**从未执行过**。35 个 `XCTestCase` 同样是静态声明行计数，其中 2 个是 `#else` 条件编译分支里的
+同名占位类（`JSEngineCancellationCoreTests.swift`、`ViewModelGenerationTests.swift`），
+Apple 平台实际编译 33 个测试类。
 
 ---
 
@@ -132,10 +134,10 @@ job 内已显式往 `$GITHUB_STEP_SUMMARY` 写入这段说明，防止下游误�
 
 | 项 | 状态 | 原因 |
 |---|---|---|
-| `swift test`（全量 269） | **NOT_RUN** | 本机 Linux 无 `swift`/`swiftc`；`VeneraCore` 依赖 Apple JavaScriptCore |
+| `swift test`（全量 279） | **NOT_RUN** | 本机 Linux 无 `swift`/`swiftc`；`VeneraCore` 依赖 Apple JavaScriptCore |
 | `xcodegen generate` | **NOT_RUN** | 无 xcodegen、无 Xcode |
 | `xcodebuild build -sdk appletvos` | **NOT_RUN** | 无 macOS / tvOS SDK |
-| `xcodebuild test`（`VeneraTVAppTests`，19 条） | **NOT_RUN** | 同上；且 CI job 未执行过 |
+| `xcodebuild test`（`VeneraTVAppTests`，15 条） | **NOT_RUN** | 同上；且 CI job 未执行过 |
 | 真机 tvOS 验收 | **NOT_RUN** | 无 Apple 设备 |
 
 ### 4.2 跨任务已知限制（逐条）
@@ -171,7 +173,7 @@ job 内已显式往 `$GITHUB_STEP_SUMMARY` 写入这段说明，防止下游误�
 | 项 | 状态 | 原因 |
 |---|---|---|
 | `VeneraTVAppTests` 能否编译 | **NOT_RUN** | 本机无 Swift/Xcode；需 CI 的 `tvOS Simulator Tests` job 首次运行 |
-| `TVLayout` 的 19 个 `func test` 是否全绿 | **NOT_RUN** | 同上 |
+| `TVLayout` 的 15 个 `func test` 是否全绿 | **NOT_RUN** | 同上 |
 | `blocked-target` 新逻辑在 GitHub Actions 上的真实行为 | **NOT_RUN**（仅本地 shell 模拟） | 本机无 Actions runner；本地用同一份 `run` 脚本验证了 5 个失败分支 + 正向路径 |
 | `xcodegen generate` 能否接受新的 `project.yml` | **NOT_RUN** | 本机无 xcodegen；只做了 YAML 语法与结构校验 |
 | WP-13 的 CI run | **无 run** | 未 push、未触发 CI（指令禁止 push 触发） |
@@ -183,11 +185,9 @@ job 内已显式往 `$GITHUB_STEP_SUMMARY` 写入这段说明，防止下游误�
 `VeneraTVAppTests` 覆盖的是 `TVLayout` 的**纯数值与分块语义**：
 
 - 可用内容宽度扣掉 overscan 与内边距后为正、且等于文档值 1644pt；
-- 列间距随列数单调不增，越界列数被钳制到 3...7；
+- 列间距随列数单调不增，越界列数被钳制到 4...7；
 - 任意允许列数下整行宽度不超可用宽度（防右边界溢出）；
 - 卡片宽度为正、随列数递减，默认 5 列为 303pt；
-- 3 列纵向网格卡片受高度上限钳制为 420pt（封面高 583pt、整行 1340pt），横向书架仍为 521pt，4–7 列宽度不变；
-- 3 列网格行改用左对齐以匹配左对齐的页面标题，4–7 列保持居中；
 - 行切片不丢元素、不重排、不产生尾部空行、`id == rowIndex`；
 - 重复 `uniqueID` 的漫画拿到不同 `id`（防 `LazyVGrid` 跳槽）。
 

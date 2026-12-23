@@ -112,7 +112,7 @@ venera-tvos/
 │           ├── Search/{AggregatedSearchView,SourceSearchResultView}.swift
 │           └── Settings/{LANCompanionView,SettingsView,SourceManagementView}.swift
 └── Tests/
-    ├── VeneraCoreTests/                           # 30 files / 34 XCTestCase / 269 test funcs (SwiftPM, macOS)
+    ├── VeneraCoreTests/                           # 31 files / 35 XCTestCase / 279 test funcs (SwiftPM, macOS)
     │   └── …
     └── VeneraTVAppTests/                          # 1 file / 15 test funcs (XcodeGen hosted bundle, tvOS Simulator)
         └── TVLayoutTests.swift
@@ -134,7 +134,7 @@ venera-tvos/
 
 The repository has **two** test layers. See [docs/TESTING.md](docs/TESTING.md) for the full matrix and the NOT_RUN list.
 
-**L1 — `VeneraCore` unit tests (SwiftPM, macOS).** 30 files / 34 `XCTestCase` / 269 test functions:
+**L1 — `VeneraCore` unit tests (SwiftPM, macOS).** 31 files / 35 `XCTestCase` / 279 test functions:
 
 ```bash
 swift test

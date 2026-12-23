@@ -33,7 +33,7 @@
   - `ComicSourceDescriptor.swift`: `SourceSettingSelectOption`, `SourceSettingType`, `SourceSettingValue`, `SourceSettingItem`, `SourceLinkHandlerDescriptor`, `ComicSourceDescriptor`
   - `HistoryItem.swift`: `HistoryItem` (1-based chapter/page progress, `readEpisodes`, `readEpisodeKey(chapterNumber:groupNumber:)`)
   - `ReaderModels.swift`: `PagedDirectionMode`, `ReaderModeCategory` (`singlePage` / `doublePageLeftToRight` / `doublePageRightToLeft` / `webtoon`), `ReadingMode` (5 persisted cases: `galleryLeftToRight`, `galleryRightToLeft`, `doublePageLeftToRight`, `doublePageRightToLeft`, `continuousTopToBottom`), `ImageLoadingConfig`, `ReaderPage`, `ReaderPageLoadState`, `ReaderChapterContext`
-  - `ComicListDisplayModels.swift`: `ComicListDisplayField` (14 card metadata fields), `ComicListDisplayPreferences` (columns 3...7, max 3 fields, per-source field inference), `ComicCardDetailMetadata`
+  - `ComicListDisplayModels.swift`: `ComicListDisplayField` (14 card metadata fields), `ComicListDisplayPreferences` (columns 4...7, max 3 fields, per-source field inference), `ComicCardDetailMetadata`
   - `ProxyModels.swift`: `ProxyType` (`http` / `socks5`), `GlobalProxyConfiguration`, `SourceProxyPolicy` (`followGlobal` / `direct` / `proxied`), `ProxyPreferences` (`UserDefaults` keys)
   - `VeneraStoragePaths.swift`: `VeneraStoragePaths.appStorageDirectory()` (tvOS → `Library/Caches`, macOS → `Application Support`), `ComicSourceIndexEntry`, `ComicSourceIndexParser`
 
@@ -80,7 +80,7 @@
   - `ReaderWindowPolicy.swift`: pure Foundation-only window math for the webtoon reader (`visibleIndex`, `imageRetentionRange`, `prefetchRange`, `materializationRange`, version gating). See the TL-07 limitation in [TESTING.md](TESTING.md)
   - `CategoryRandomSelection.swift`: pure helper for category "random re-roll" selection
 
-### 2.2 `VeneraCoreTests` (`Tests/VeneraCoreTests/`, 30 files / 34 `XCTestCase` / 269 test functions)
+### 2.2 `VeneraCoreTests` (`Tests/VeneraCoreTests/`, 31 files / 35 `XCTestCase` / 279 test functions)
 
 Run with `swift test` on macOS. Grouped by area:
 

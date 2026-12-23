@@ -638,13 +638,16 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
         let settings = appVM.settingsViewModel
 
         // Defaults and column clamping.
+        XCTAssertEqual(ComicListDisplayPreferences.allowedColumnsRange, 4...7)
         XCTAssertEqual(settings.listColumnsPerRow, ComicListDisplayPreferences.defaultColumnsPerRow)
         XCTAssertEqual(settings.listDisplayFields, [.subtitle, .tags])
 
         settings.setListColumnsPerRow(99)
-        XCTAssertEqual(settings.listColumnsPerRow, ComicListDisplayPreferences.allowedColumnsRange.upperBound)
+        XCTAssertEqual(settings.listColumnsPerRow, 7)
         settings.setListColumnsPerRow(1)
-        XCTAssertEqual(settings.listColumnsPerRow, ComicListDisplayPreferences.allowedColumnsRange.lowerBound)
+        XCTAssertEqual(settings.listColumnsPerRow, 4)
+        settings.setListColumnsPerRow(3)
+        XCTAssertEqual(settings.listColumnsPerRow, 4)
         settings.setListColumnsPerRow(6)
 
         // Up to 3 selectable display fields.
@@ -712,6 +715,22 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
         XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .engagementCount, comic: copyComic), "点赞 1200")
         XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .sourceName, comic: copyComic, sourceName: "拷贝漫画"), "拷贝漫画")
         XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .attributes, comic: copyComic), "连载中 · 4.8★")
+    }
+
+    @MainActor
+    func testPreviouslyPersistedThreeColumnsClampsToFourOnSettingsInit() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "venera.listdisplay.persisted3.test.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.set(3, forKey: ComicListDisplayPreferences.columnsPerRowKey)
+
+        let appVM = try await makeAppViewModel(in: dir, suiteName: suiteName, scripts: [])
+        XCTAssertEqual(appVM.settingsViewModel.listColumnsPerRow, 4)
+        XCTAssertEqual(appVM.listColumnsPerRow, 4)
     }
 
     @MainActor

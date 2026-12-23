@@ -168,7 +168,11 @@ public enum ComicListDisplayPreferences {
     public static let perSourceDisplayFieldsKey = "venera.tvos.perSourceListDisplayFields"
     public static let showHelperCaptionsKey = "venera.tvos.showHelperCaptions"
 
-    public static let allowedColumnsRange: ClosedRange<Int> = 3...7
+    /// Supported grid columns per row. Three columns is not offered because its
+    /// card height overflows the tvOS viewport; positive values below 4 (including
+    /// previously persisted `3` values) are clamped up to `lowerBound`, while
+    /// non-positive values fall back to `defaultColumnsPerRow`.
+    public static let allowedColumnsRange: ClosedRange<Int> = 4...7
     public static let defaultColumnsPerRow: Int = 5
     public static let maxSelectedFields: Int = 3
     public static let defaultDisplayFields: [ComicListDisplayField] = [.subtitle, .tags]

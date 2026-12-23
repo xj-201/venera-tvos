@@ -14,7 +14,6 @@ struct ComicCardView<MenuContent: View>: View {
     @ViewBuilder var menuContent: () -> MenuContent
 
     @Environment(\.isFocused) private var isFocused
-    @Environment(\.tvGridCardWidth) private var gridCardWidth: CGFloat?
     @Environment(ComicMetadataEnricher.self) private var metadataEnricher: ComicMetadataEnricher?
     @Environment(SettingsViewModel.self) private var settingsViewModel: SettingsViewModel?
     @Environment(FavoriteStatusStore.self) private var favoriteStatusStore: FavoriteStatusStore?
@@ -27,9 +26,6 @@ struct ComicCardView<MenuContent: View>: View {
     private var resolvedWidth: CGFloat {
         if let width {
             return width
-        }
-        if let gridCardWidth {
-            return gridCardWidth
         }
         let columns = settingsViewModel?.listColumnsPerRow ?? ComicListDisplayPreferences.defaultColumnsPerRow
         return TVLayout.cardWidth(forColumns: columns)

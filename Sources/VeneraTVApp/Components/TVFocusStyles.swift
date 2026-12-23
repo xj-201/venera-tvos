@@ -16,8 +16,6 @@ enum TVLayout {
     static func gridSpacing(forColumns columns: Int) -> CGFloat {
         let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
         switch clamped {
-        case ...3:
-            return 40
         case 4:
             return 36
         case 5:
@@ -29,43 +27,16 @@ enum TVLayout {
         }
     }
 
-    /// 纵向固定列网格中 3 列卡片的宽度上限。3 列若按可用宽度平分会得到 521pt 卡片，
-    /// 封面高 `521 / 0.72 ≈ 724pt`，加上标题/元数据与 1.07 焦点放大后整卡高度超过
-    /// TabBar 下方可视高度，滚到该行时卡片底部仍无法完整显示（历史页等网格页）。
-    /// 钳制到 420pt 后封面高约 583pt，整卡含焦点放大可完整落在可视区域内。
-    /// 该上限只作用于纵向网格；横向书架（`cardWidth(forColumns:)`）保持原尺寸不变。
-    static let maxGridCardWidth: CGFloat = 420
-
-    /// 未钳制的卡片宽度：按可用内容宽度平分。横向书架与 4–7 列纵向网格都用该值。
     static func cardWidth(forColumns columns: Int) -> CGFloat {
         let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
-        return fittedCardWidth(forColumns: clamped)
-    }
-
-    /// 纵向固定列网格的卡片宽度：在 `cardWidth` 基础上对 3 列做高度钳制。
-    /// 4–7 列的分摊宽度均小于上限，结果与 `cardWidth` 完全一致。
-    static func gridCardWidth(forColumns columns: Int) -> CGFloat {
-        let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
-        return min(fittedCardWidth(forColumns: clamped), maxGridCardWidth)
-    }
-
-    private static func fittedCardWidth(forColumns clamped: Int) -> CGFloat {
         let spacing = gridSpacing(forColumns: clamped)
         let totalSpacing = CGFloat(clamped - 1) * spacing
         return floor((usableContentWidth - totalSpacing) / CGFloat(clamped))
     }
 
-    /// 纵向网格是否因宽度钳制而窄于可用内容宽度。此时行必须与页面标题栏一样左对齐；
-    /// 否则居中的整行会在左右各多出约 152pt 空白，与左对齐的标题错位。
-    /// 4–7 列未触发钳制，继续保持原有的居中行为。
-    static func gridRowUsesLeadingAlignment(forColumns columns: Int) -> Bool {
-        let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
-        return gridCardWidth(forColumns: clamped) < fittedCardWidth(forColumns: clamped)
-    }
-
     static func gridContentWidth(forColumns columns: Int) -> CGFloat {
         let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
-        let width = gridCardWidth(forColumns: clamped)
+        let width = cardWidth(forColumns: clamped)
         let spacing = gridSpacing(forColumns: clamped)
         return CGFloat(clamped) * width + CGFloat(max(0, clamped - 1)) * spacing
     }
@@ -89,7 +60,7 @@ enum TVLayout {
     static func posterGridColumns(forColumns columns: Int) -> [GridItem] {
         let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
         let spacing = gridSpacing(forColumns: clamped)
-        let width = gridCardWidth(forColumns: clamped)
+        let width = cardWidth(forColumns: clamped)
         return Array(
             repeating: GridItem(.fixed(width), spacing: spacing, alignment: .top),
             count: clamped
@@ -149,11 +120,7 @@ struct TVComicGrid<Item: Identifiable, CardContent: View>: View {
     var body: some View {
         let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
         let spacing = TVLayout.gridSpacing(forColumns: clamped)
-        let cardWidth = TVLayout.gridCardWidth(forColumns: clamped)
         let contentWidth = TVLayout.gridContentWidth(forColumns: clamped)
-        let rowAlignment: Alignment = TVLayout.gridRowUsesLeadingAlignment(forColumns: clamped)
-            ? .leading
-            : .center
         let rows = TVLayout.gridRows(items, columns: clamped)
 
         LazyVStack(alignment: .center, spacing: spacing) {
@@ -164,8 +131,7 @@ struct TVComicGrid<Item: Identifiable, CardContent: View>: View {
                     }
                 }
                 .frame(width: contentWidth, alignment: .leading)
-                .tvFullWidthFocusSection(alignment: rowAlignment)
-                .environment(\.tvGridCardWidth, cardWidth)
+                .tvFullWidthFocusSection(alignment: .center)
                 .onAppear {
                     if let onReachBottom, row.rowIndex >= max(0, rows.count - 2) {
                         onReachBottom()
@@ -175,19 +141,6 @@ struct TVComicGrid<Item: Identifiable, CardContent: View>: View {
         }
         .padding(.horizontal, TVLayout.horizontalPadding)
         .padding(.vertical, 10)
-    }
-}
-
-/// 纵向固定列网格向卡片传递的卡片宽度（已做高度上限钳制）。
-/// 横向书架不注入该值，卡片沿用未钳制的 `TVLayout.cardWidth(forColumns:)`。
-private struct TVGridCardWidthKey: EnvironmentKey {
-    static let defaultValue: CGFloat? = nil
-}
-
-extension EnvironmentValues {
-    var tvGridCardWidth: CGFloat? {
-        get { self[TVGridCardWidthKey.self] }
-        set { self[TVGridCardWidthKey.self] = newValue }
     }
 }
 
