@@ -24,6 +24,12 @@ public final class SearchViewModel {
 
     public var searchableSources: [ComicSourceDescriptor] = []
     public var selectedSourceKeys: Set<String> = []
+    /// When the user last changed the source selection themselves (toggle / select-all).
+    /// Inherited selections (`adoptSourceSelection`) and adoptions from tag sessions
+    /// (`adoptUserSourceSelection(_:changedAt:)`, which replays the original user-action time)
+    /// do not advance this past the user's actual choice, so the main search can tell whether
+    /// a tag-search session holds a newer user choice worth adopting.
+    public private(set) var lastUserSourceSelectionAt: Date?
     public var groups: [AggregatedSearchGroup] = []
     public var isSearching: Bool = false
 
@@ -118,26 +124,82 @@ public final class SearchViewModel {
     }
 
     /// Adopts an inherited source selection (e.g. from the previous tag-search session),
-    /// marking it explicit so later `updateSources` calls preserve it.
+    /// marking it explicit so later `updateSources` calls preserve it. Does not count as a
+    /// user-made change (`lastUserSourceSelectionAt` stays untouched).
     public func adoptSourceSelection(_ keys: Set<String>) {
         guard !keys.isEmpty else { return }
         selectedSourceKeys = keys
         hasExplicitSourceSelection = true
     }
 
+    /// Adopts a newer user-made selection performed on another search surface (a tag-search
+    /// session) into this — persisting — main search: replaces the selection, records the
+    /// original user-action time so the adopted state is not itself treated as a further user
+    /// change, refreshes in-flight search groups the same way an explicit toggle would, and
+    /// persists the selection as this view model's own.
+    public func adoptUserSourceSelection(_ keys: Set<String>, changedAt: Date) {
+        guard !keys.isEmpty else { return }
+
+        // Always absorb the observed user-action time, even when the selection already
+        // matches: otherwise, once the newer tag session is FIFO-evicted, a sync could
+        // still see an older differing session as "newer than main" and roll the main
+        // search back to a selection the user already abandoned.
+        advanceUserSourceSelectionWatermark(to: changedAt)
+
+        guard keys != selectedSourceKeys else { return }
+
+        let removedKeys = selectedSourceKeys.subtracting(keys)
+        for removedKey in removedKeys {
+            perSourceSearchTasks.removeValue(forKey: removedKey)?.cancel()
+            perSourceGenerations[removedKey, default: 0] += 1
+            groups.removeAll { $0.sourceKey == removedKey }
+        }
+
+        selectedSourceKeys = keys
+        hasExplicitSourceSelection = true
+
+        // Mirror `toggleSourceSelection`: with an active query, sources that became selected
+        // get their shelves filled in so the visible results match the adopted selection.
+        let activeQuery = lastSearchedKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !activeQuery.isEmpty {
+            for source in searchableSources where keys.contains(source.key) {
+                guard !groups.contains(where: { $0.sourceKey == source.key }) else { continue }
+                upsertGroupInOrder(
+                    AggregatedSearchGroup(
+                        sourceKey: source.key,
+                        sourceName: source.name,
+                        status: .loading
+                    )
+                )
+                _ = launchPerSourceSearchTask(
+                    for: source,
+                    query: activeQuery,
+                    isTagSearch: lastSearchWasTagMode,
+                    tagPriority: lastTagPriority
+                )
+            }
+        }
+        isSearching = !perSourceSearchTasks.isEmpty
+        saveSelectedSourceKeys()
+    }
+
     public func toggleSourceSelection(_ sourceKey: String) {
         hasExplicitSourceSelection = true
         if selectedSourceKeys.contains(sourceKey) {
             // Keep at least one source selected if possible.
-            if selectedSourceKeys.count > 1 {
-                selectedSourceKeys.remove(sourceKey)
-                perSourceSearchTasks.removeValue(forKey: sourceKey)?.cancel()
-                perSourceGenerations[sourceKey, default: 0] += 1
-                groups.removeAll { $0.sourceKey == sourceKey }
-                isSearching = !perSourceSearchTasks.isEmpty
+            guard selectedSourceKeys.count > 1 else {
+                // No-op branch: nothing changed, so do not stamp a new user-action time.
+                return
             }
+            selectedSourceKeys.remove(sourceKey)
+            advanceUserSourceSelectionWatermark(to: Date())
+            perSourceSearchTasks.removeValue(forKey: sourceKey)?.cancel()
+            perSourceGenerations[sourceKey, default: 0] += 1
+            groups.removeAll { $0.sourceKey == sourceKey }
+            isSearching = !perSourceSearchTasks.isEmpty
         } else {
             selectedSourceKeys.insert(sourceKey)
+            advanceUserSourceSelectionWatermark(to: Date())
             let activeQuery = lastSearchedKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
             if !activeQuery.isEmpty,
                let source = searchableSources.first(where: { $0.key == sourceKey }),
@@ -163,8 +225,12 @@ public final class SearchViewModel {
 
     public func selectAllSources() {
         hasExplicitSourceSelection = true
-        selectedSourceKeys = Set(searchableSources.map(\.key))
-        saveSelectedSourceKeys()
+        let allKeys = Set(searchableSources.map(\.key))
+        if allKeys != selectedSourceKeys {
+            selectedSourceKeys = allKeys
+            advanceUserSourceSelectionWatermark(to: Date())
+            saveSelectedSourceKeys()
+        }
 
         let activeQuery = lastSearchedKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !activeQuery.isEmpty else { return }
@@ -645,6 +711,12 @@ public final class SearchViewModel {
             hasExplicitSourceSelection = true
             selectedSourceKeys = Set(savedKeys)
         }
+    }
+
+    /// Advances the user-action watermark monotonically; it never moves backwards, so an
+    /// adopted (older) tag-session timestamp cannot erase a newer local user action.
+    private func advanceUserSourceSelectionWatermark(to date: Date) {
+        lastUserSourceSelectionAt = max(lastUserSourceSelectionAt ?? .distantPast, date)
     }
 
     private func saveSelectedSourceKeys() {

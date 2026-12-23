@@ -89,11 +89,52 @@ final class TVLayoutTests: XCTestCase {
         )
     }
 
+    /// 3 列纵向网格卡片必须被高度上限钳制为 420pt（封面高 583pt、整行 1340pt）。
+    /// 未钳制时封面高 `521 / 0.72 ≈ 724pt`，加上标题/元数据与 1.07 焦点放大后整卡
+    /// 超过 TabBar 下方可视高度，历史页纵向滚动时单张卡片仍无法完整显示。
+    func testThreeColumnGridCardWidthIsCappedForViewportHeight() {
+        XCTAssertEqual(TVLayout.gridCardWidth(forColumns: 3), 420)
+        let posterHeight = (TVLayout.gridCardWidth(forColumns: 3) / 0.72).rounded()
+        XCTAssertEqual(posterHeight, 583)
+        XCTAssertEqual(TVLayout.gridContentWidth(forColumns: 3), 1340)
+    }
+
+    /// 3 列宽度钳制只作用于纵向网格；横向书架卡片沿用未钳制的 521pt。
+    func testThreeColumnShelfCardWidthStaysUnclamped() {
+        XCTAssertEqual(TVLayout.cardWidth(forColumns: 3), 521)
+        XCTAssertGreaterThan(
+            TVLayout.cardWidth(forColumns: 3),
+            TVLayout.gridCardWidth(forColumns: 3)
+        )
+    }
+
+    /// 4–7 列分摊宽度均低于上限，卡片宽度与整行宽度必须与钳制前完全一致。
+    func testFourToSevenColumnWidthsAreUnchangedByGridCap() {
+        let expectedCardWidths: [Int: CGFloat] = [4: 384, 5: 303, 6: 250, 7: 214]
+        let expectedContentWidths: [Int: CGFloat] = [4: 1644, 5: 1643, 6: 1640, 7: 1642]
+        for columns in 4...7 {
+            XCTAssertEqual(TVLayout.gridCardWidth(forColumns: columns), expectedCardWidths[columns])
+            XCTAssertEqual(TVLayout.cardWidth(forColumns: columns), expectedCardWidths[columns])
+            XCTAssertEqual(TVLayout.gridContentWidth(forColumns: columns), expectedContentWidths[columns])
+            XCTAssertFalse(TVLayout.gridRowUsesLeadingAlignment(forColumns: columns))
+        }
+    }
+
+    /// 3 列被钳制后行宽 1340pt 小于可用内容宽度 1644pt；为避免居中后左右各空出约
+    /// 152pt、与左对齐的页面标题错位，网格行必须改用左对齐。
+    func testThreeColumnGridRowUsesLeadingAlignmentToMatchTitles() {
+        XCTAssertTrue(TVLayout.gridRowUsesLeadingAlignment(forColumns: 3))
+        XCTAssertLessThan(
+            TVLayout.gridContentWidth(forColumns: 3),
+            TVLayout.usableContentWidth
+        )
+    }
+
     /// 整行宽度必须与「卡片宽度 * 列数 + 间距 * (列数 - 1)」自洽，两者不得各算一套。
     func testGridContentWidthIsConsistentWithCardWidthAndSpacing() {
         for columns in ComicListDisplayPreferences.allowedColumnsRange {
             let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
-            let width = TVLayout.cardWidth(forColumns: clamped)
+            let width = TVLayout.gridCardWidth(forColumns: clamped)
             let spacing = TVLayout.gridSpacing(forColumns: clamped)
             let expected = CGFloat(clamped) * width + CGFloat(clamped - 1) * spacing
             XCTAssertEqual(TVLayout.gridContentWidth(forColumns: clamped), expected)

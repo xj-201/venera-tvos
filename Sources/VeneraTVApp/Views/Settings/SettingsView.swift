@@ -1326,13 +1326,11 @@ private struct CacheUsagePieChartView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
 
-                if let lastCleanupText, !lastCleanupText.isEmpty {
-                    Text("上次清理 \(lastCleanupText)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
+                Text("上次清理 \(lastCleanupText ?? "暂无记录")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
     }

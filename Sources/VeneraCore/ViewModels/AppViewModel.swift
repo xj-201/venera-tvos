@@ -485,6 +485,29 @@ public final class AppViewModel {
         return nil
     }
 
+    /// Adopts the newest user-made tag-search source selection into the main search tab, so
+    /// exiting a tag search and entering 搜索 shows the user's most recent source choice
+    /// instead of the pre-tag selection. Only sessions the user actually toggled in are
+    /// considered (inherited `adoptSourceSelection` selections carry no user-action time), and
+    /// only when strictly newer than the main search's own latest user choice — so the main
+    /// tab's explicit toggles always win over older tag-page choices. Idempotent: re-running
+    /// without newer user actions changes nothing.
+    public func syncMainSearchSourceSelectionFromTagSessions() {
+        var newestKeys: Set<String>?
+        var newestAt: Date?
+        for session in tagSearchSessions.values {
+            guard let at = session.lastUserSourceSelectionAt,
+                  !session.selectedSourceKeys.isEmpty,
+                  at > (newestAt ?? .distantPast) else { continue }
+            newestKeys = session.selectedSourceKeys
+            newestAt = at
+        }
+        guard let keys = newestKeys,
+              let at = newestAt,
+              at > (searchViewModel.lastUserSourceSelectionAt ?? .distantPast) else { return }
+        searchViewModel.adoptUserSourceSelection(keys, changedAt: at)
+    }
+
     /// Returns the active (non-disabled) 禁漫天堂 / JM source if installed and enabled.
     public func enabledJMComicSource() -> ComicSourceDescriptor? {
         activeSources.first { source in

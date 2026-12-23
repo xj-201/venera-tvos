@@ -29,6 +29,11 @@ struct OnlineReaderView: View {
     @State private var isSelectPending = false
     @State private var selectPendingProgress: CGFloat = 0
     @State private var selectPendingTask: Task<Void, Never>?
+    /// ORCH-02（分页模式）：解码失败占位图由子视图 `ReaderPageImageView` 的
+    /// `@State decodeFailed` 驱动，此时 VM 的 pageState 仍是 `.loaded`。
+    /// 子视图上报后暂存于此，与 VM 的 `.failed` 合并为统一的重试态，
+    /// 使 select 单击同样进入「重试该页」而不是「翻到下一页」。不改 VM 状态机。
+    @State private var decodeFailedPageIndices: Set<Int> = []
 
     private let zoomedScale: CGFloat = 2.4
 
@@ -175,12 +180,17 @@ struct OnlineReaderView: View {
             // 页真的翻了 = 「等待双击确认」已经结束，提示可以收掉。
             // 这比让提示自己等满窗口更准确：连打时页面会先于窗口更新。
             clearSelectPending()
+            // 清掉已经不在当前显示页中的解码失败记录，避免旧页残留影响新页。
+            decodeFailedPageIndices = decodeFailedPageIndices.intersection(
+                Set(viewModel.displayedPageIndices)
+            )
             if isZoomed && viewModel.readingMode.isPaged {
                 resetZoom()
             }
         }
         .onChange(of: viewModel.currentChapterFlatIndex) { _, _ in
             resetZoom()
+            decodeFailedPageIndices.removeAll()
         }
         .onChange(of: viewModel.readingMode) { _, _ in
             resetZoom()
@@ -218,6 +228,14 @@ struct OnlineReaderView: View {
     }
 
     // MARK: - Main Canvas
+
+    private func updateDecodeFailure(_ failed: Bool, for pageIndex: Int) {
+        if failed {
+            decodeFailedPageIndices.insert(pageIndex)
+        } else {
+            decodeFailedPageIndices.remove(pageIndex)
+        }
+    }
 
     @ViewBuilder
     private var readerContent: some View {
@@ -261,6 +279,17 @@ struct OnlineReaderView: View {
 
     private var pagedReaderCanvas: some View {
         let indices = viewModel.displayedPageIndices
+        // ORCH-02：在 body 作用域读取 viewModel.pageState(at:)（@Observable），
+        // 显式建立 OnlineReaderView 对 pageStates 的依赖；若放在 GeometryReader
+        // 闭包内，当前页异步从 idle→loading→failed 时父视图可能不重新求值，
+        // updateUIView 就不会把新的失败态同步给 UIKit，select 重试会静默失效。
+        // 解码失败（VM 仍是 .loaded）由子视图上报到 decodeFailedPageIndices，一并纳入。
+        let failedPageIndices = indices.filter { pageIndex in
+            if case .failed = viewModel.pageState(at: pageIndex) {
+                return true
+            }
+            return decodeFailedPageIndices.contains(pageIndex)
+        }
         let effectiveScale: CGFloat = isZoomed ? zoomedScale : 1.0
         let effectiveOffset: CGSize = isZoomed ? zoomPanOffset : .zero
 
@@ -276,14 +305,20 @@ struct OnlineReaderView: View {
                                 viewModel: viewModel,
                                 pageIndex: leftIndex,
                                 maxPixelSize: 3840,
-                                alignment: .trailing
+                                alignment: .trailing,
+                                onDecodeFailureChange: { failed in
+                                    updateDecodeFailure(failed, for: leftIndex)
+                                }
                             )
                             .id(leftIndex)
                             ReaderPageImageView(
                                 viewModel: viewModel,
                                 pageIndex: rightIndex,
                                 maxPixelSize: 3840,
-                                alignment: .leading
+                                alignment: .leading,
+                                onDecodeFailureChange: { failed in
+                                    updateDecodeFailure(failed, for: rightIndex)
+                                }
                             )
                             .id(rightIndex)
                         }
@@ -295,7 +330,10 @@ struct OnlineReaderView: View {
                             viewModel: viewModel,
                             pageIndex: singleIndex,
                             maxPixelSize: 3840,
-                            alignment: .center
+                            alignment: .center,
+                            onDecodeFailureChange: { failed in
+                                updateDecodeFailure(failed, for: singleIndex)
+                            }
                         )
                         .id(singleIndex)
                         .frame(width: targetWidth, height: canvasSize.height)
@@ -321,6 +359,11 @@ struct OnlineReaderView: View {
                     },
                     onNextPage: {
                         Task { await viewModel.goToNextPage() }
+                    },
+                    failedPageIndices: failedPageIndices,
+                    onRetryPage: { pageIndex in
+                        // ORCH-02：复用既有 retryPage(at:)，不新增加载路径。
+                        viewModel.retryPage(at: pageIndex)
                     },
                     onToggleOverlay: {
                         if viewModel.isTimelinePreviewActive {
@@ -1070,6 +1113,9 @@ private struct ReaderPageImageView: View {
     let pageIndex: Int
     var maxPixelSize: Int = 3840
     var alignment: Alignment = .center
+    /// ORCH-02：解码失败/恢复时上报父视图，使父视图能把「解码失败」纳入统一的
+    /// 可重试失败态。默认空实现，不影响其它调用路径。
+    var onDecodeFailureChange: ((Bool) -> Void)? = nil
 
     #if canImport(CoreGraphics)
     @State private var cgImage: CGImage?
@@ -1170,18 +1216,21 @@ private struct ReaderPageImageView: View {
         // preloaded `.loaded` page never flashes the outgoing page while it is decoding.
         cgImage = nil
         decodeFailed = false
+        onDecodeFailureChange?(false)
         guard case .loaded = loadState else { return }
         let decoded = await viewModel.downsampledPageImage(at: pageIndex, maxPixelSize: maxPixelSize)
         guard !Task.isCancelled else { return }
         if let decoded {
             cgImage = decoded
             decodeFailed = false
+            onDecodeFailureChange?(false)
             let ratio = Double(decoded.width) / Double(max(1, decoded.height))
             viewModel.updatePageAspectRatio(ratio, forPageAt: pageIndex)
         } else {
             // Decode failure must show a placeholder, never the previous page's bitmap.
             cgImage = nil
             decodeFailed = true
+            onDecodeFailureChange?(true)
         }
         #endif
     }

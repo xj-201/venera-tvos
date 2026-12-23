@@ -548,7 +548,12 @@ public final class SettingsViewModel {
         )
         let report = await imageCache.performAutomaticCleanupIfNeeded(force: force)
         cacheUsageBytes = report.remainingBytes
-        if force || autoClearCacheEnabled {
+        // Only stamp the persisted "last cleanup" time when the pass actually removed
+        // files (or was an explicit forced cleanup). `AppViewModel.initialize()` and
+        // `handleSceneDidBecomeActive()` run a non-forced check on every launch /
+        // foreground return; stamping those no-op passes would make the settings page
+        // always show the current time instead of the real last cleanup time.
+        if force || report.removedFilesCount > 0 {
             let now = Date()
             lastCacheCleanupAt = now
             defaults.set(now.timeIntervalSince1970, forKey: ImageCachePreferences.lastCleanupAtKey)

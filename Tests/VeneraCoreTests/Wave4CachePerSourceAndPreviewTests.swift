@@ -201,6 +201,87 @@ final class Wave4CachePerSourceAndPreviewTests: XCTestCase {
         XCTAssertEqual(reloadedSettings.cacheMaxAgeDays, 3)
     }
 
+    /// The persisted "last cleanup" time must only advance when a cleanup pass actually
+    /// removes files. Launch-time / scene-reactivation no-op passes must not reset the
+    /// displayed timestamp to the current time (user-reported bug).
+    @MainActor
+    func testLastCacheCleanupTimestampNotStampedByNoOpPasses() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "venera.wave4.lastcleanup.test.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let cookieStore = CookieStore(storageURL: dir.appendingPathComponent("cookies.json"))
+        let networkClient = NetworkClient(cookieStore: cookieStore)
+        let manager = ComicSourceManager(
+            sourcesDirectory: dir,
+            initScriptURL: Self.repoInitJSURL(),
+            httpTransport: Wave4TestHTTPTransport()
+        )
+        let cacheDir = dir.appendingPathComponent("cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let imageCache = ImageCacheService(
+            networkClient: networkClient,
+            sourceManager: manager,
+            cacheDirectory: cacheDir,
+            maxDiskSizeMB: 16,
+            autoCleanupEnabled: true,
+            maxDiskAgeDays: 7
+        )
+        let historyStore = HistoryStore(storageURL: dir.appendingPathComponent("history.json"))
+        let appVM = AppViewModel(
+            cookieStore: cookieStore,
+            networkClient: networkClient,
+            sourceManager: manager,
+            imageCache: imageCache,
+            historyStore: historyStore,
+            userDefaultsSuiteName: suiteName
+        )
+        let settings = appVM.settingsViewModel
+        XCTAssertTrue(settings.autoClearCacheEnabled)
+        XCTAssertNil(settings.lastCacheCleanupAt)
+
+        // Empty cache directory: the automatic pass is a no-op and must not stamp.
+        let noOpReport = await settings.performAutomaticCacheCleanup(force: false)
+        XCTAssertEqual(noOpReport.removedFilesCount, 0)
+        XCTAssertNil(settings.lastCacheCleanupAt)
+        XCTAssertNil(settings.formattedLastCacheCleanup)
+
+        // A pass that actually removes an expired file records the cleanup time.
+        let expiredURL = cacheDir.appendingPathComponent("expired_old")
+        try Data(repeating: 0xAB, count: 300).write(to: expiredURL)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-10 * 86_400)],
+            ofItemAtPath: expiredURL.path
+        )
+        let report = await settings.performAutomaticCacheCleanup(force: false)
+        XCTAssertEqual(report.removedFilesCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: expiredURL.path))
+        let stampedAt = try XCTUnwrap(settings.lastCacheCleanupAt)
+        XCTAssertNotNil(settings.formattedLastCacheCleanup)
+
+        // A subsequent no-op pass must keep the recorded time (not float to "now").
+        _ = await settings.performAutomaticCacheCleanup(force: false)
+        XCTAssertEqual(settings.lastCacheCleanupAt, stampedAt)
+
+        // The recorded time persists across re-init.
+        let reloadedSettings = SettingsViewModel(
+            sourceManager: manager,
+            networkClient: networkClient,
+            imageCache: imageCache,
+            lanServer: appVM.lanServer,
+            userDefaultsSuiteName: suiteName
+        )
+        // Persisted as `timeIntervalSince1970` and restored via `Date(timeIntervalSince1970:)`,
+        // so compare with a tolerance instead of exact `Date` equality (FP round-trip may drop 1 ULP).
+        XCTAssertEqual(
+            reloadedSettings.lastCacheCleanupAt?.timeIntervalSince1970 ?? .nan,
+            stampedAt.timeIntervalSince1970,
+            accuracy: 0.001
+        )
+    }
+
     @MainActor
     func testReaderTimelinePreviewAndMidChapterWebtoonSwitch() async throws {
         let dir = try makeTempDirectory()
