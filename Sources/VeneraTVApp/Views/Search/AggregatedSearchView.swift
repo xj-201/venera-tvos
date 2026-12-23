@@ -15,7 +15,7 @@ struct AggregatedSearchView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: SearchViewModel
 
-    @Environment(TVTabBarNavigator.self) private var tabBarNavigator: TVTabBarNavigator?
+    @Environment(TVSidebarNavigator.self) private var sidebarNavigator: TVSidebarNavigator?
     @State private var navPath: [SearchRoute] = []
 
     var body: some View {
@@ -41,7 +41,7 @@ struct AggregatedSearchView: View {
             .toolbar(.hidden, for: .navigationBar)
             .onExitCommand {
                 guard navPath.isEmpty else { return }
-                tabBarNavigator?.returnToTabBar()
+                sidebarNavigator?.present()
             }
             .navigationDestination(for: SearchRoute.self) { route in
                 switch route {
@@ -314,7 +314,7 @@ struct AggregatedSearchContentView: View {
         .sheet(isPresented: $isSourceOrderPresented) {
             SourceOrderSheet(
                 appViewModel: appViewModel,
-                title: "搜索页漫画源排序",
+                title: "聚合搜索页漫画源排序",
                 sources: viewModel.searchableSources
             )
         }
@@ -343,6 +343,17 @@ struct AggregatedSearchContentView: View {
 
     private var searchInputSection: some View {
         HStack(spacing: 16) {
+            // 「聚合搜索」页名胶囊：仅根搜索标签显示（标签子页带 headerTitle），位于搜索框左侧。
+            if headerTitle == nil {
+                Text("聚合搜索")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 22)
+                    .frame(minHeight: 64)
+                    .background(Capsule().fill(Color.veneraAccent.opacity(0.85)))
+                    .accessibilityAddTraits(.isHeader)
+            }
+
             TVPillSearchField(
                 text: $viewModel.keyword,
                 prompt: searchInputPrompt,

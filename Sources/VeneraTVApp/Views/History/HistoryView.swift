@@ -17,8 +17,9 @@ private enum HistoryFocusRow: Hashable {
 struct HistoryView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: HistoryViewModel
+
     @Environment(ReaderPresenter.self) private var readerPresenter
-    @Environment(TVTabBarNavigator.self) private var tabBarNavigator: TVTabBarNavigator?
+    @Environment(TVSidebarNavigator.self) private var sidebarNavigator: TVSidebarNavigator?
 
     @State private var navPath: [HistoryRoute] = []
     @State private var isClearConfirmPresented = false
@@ -58,7 +59,7 @@ struct HistoryView: View {
             .toolbar(.hidden, for: .navigationBar)
             .onExitCommand {
                 guard navPath.isEmpty, !isClearConfirmPresented else { return }
-                tabBarNavigator?.returnToTabBar()
+                sidebarNavigator?.present()
             }
             .navigationDestination(for: HistoryRoute.self) { route in
                 switch route {
@@ -122,6 +123,15 @@ struct HistoryView: View {
                         .id("history-scroll-top")
 
                     HStack(spacing: 18) {
+                        // 「历史」页名胶囊：位于头部行首，仅作页面标识（不可聚焦）。
+                        Text("历史")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 22)
+                            .frame(minHeight: 62)
+                            .background(Capsule().fill(Color.veneraAccent.opacity(0.85)))
+                            .accessibilityAddTraits(.isHeader)
+
                         Text("最近阅读（\(viewModel.items.count) 部）")
                             .font(.headline)
                             .foregroundStyle(.secondary)

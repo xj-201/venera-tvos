@@ -23,7 +23,7 @@ struct SourceBookshelfView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: BookshelfViewModel
 
-    @Environment(TVTabBarNavigator.self) private var tabBarNavigator: TVTabBarNavigator?
+    @Environment(TVSidebarNavigator.self) private var sidebarNavigator: TVSidebarNavigator?
     @State private var detailNavPath: [BookshelfDetailRoute] = []
     @State private var isAddFolderSheetPresented = false
     @State private var newFolderName = ""
@@ -49,7 +49,7 @@ struct SourceBookshelfView: View {
                     }
                     .toolbar(.hidden, for: .navigationBar)
                     .onExitCommand {
-                        tabBarNavigator?.returnToTabBar()
+                        sidebarNavigator?.present()
                     }
                 }
             } else {
@@ -61,7 +61,7 @@ struct SourceBookshelfView: View {
                                       !isSourceSidebarPresented,
                                       !isSourceOrderPresented,
                                       !isAddFolderSheetPresented else { return }
-                                tabBarNavigator?.returnToTabBar()
+                                sidebarNavigator?.present()
                             }
                             .navigationDestination(for: BookshelfDetailRoute.self) { route in
                                 switch route {
@@ -463,6 +463,15 @@ struct SourceBookshelfView: View {
                                     .id("folders-leading")
 
                                 HStack(spacing: 16) {
+                                    // 「书架」页名胶囊：位于收藏夹胶囊左侧，仅作页面标识（不可聚焦）。
+                                    Text("书架")
+                                        .font(.callout.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 22)
+                                        .frame(minHeight: 62)
+                                        .background(Capsule().fill(Color.veneraAccent.opacity(0.85)))
+                                        .accessibilityAddTraits(.isHeader)
+
                                     ForEach(Array(viewModel.folders.enumerated()), id: \.element.id) { fIdx, folder in
                                         let item = BookshelfFocusID(row: .folders, index: fIdx, id: folder.id)
                                         Button(folder.name) {

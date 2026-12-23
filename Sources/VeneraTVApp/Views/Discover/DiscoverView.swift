@@ -31,7 +31,7 @@ struct DiscoverView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: DiscoverViewModel
 
-    @Environment(TVTabBarNavigator.self) private var tabBarNavigator: TVTabBarNavigator?
+    @Environment(TVSidebarNavigator.self) private var sidebarNavigator: TVSidebarNavigator?
     @State private var navPath: [DiscoverRoute] = []
     @State private var isSourceOrderPresented = false
     @FocusState private var focusedItem: DiscoverFocusID?
@@ -48,7 +48,7 @@ struct DiscoverView: View {
             .toolbar(.hidden, for: .navigationBar)
             .onExitCommand {
                 guard navPath.isEmpty, !isSourceOrderPresented else { return }
-                tabBarNavigator?.returnToTabBar()
+                sidebarNavigator?.present()
             }
             .navigationDestination(for: DiscoverRoute.self) { route in
                 switch route {
@@ -130,7 +130,7 @@ struct DiscoverView: View {
             .sheet(isPresented: $isSourceOrderPresented) {
                 SourceOrderSheet(
                     appViewModel: appViewModel,
-                    title: "发现页漫画源排序",
+                    title: "推荐页漫画源排序",
                     sources: viewModel.availableSources
                 )
             }
@@ -144,6 +144,11 @@ struct DiscoverView: View {
                     Color.clear
                         .frame(height: 1)
                         .id("discover-scroll-top")
+
+                    Text("推荐页")
+                        .font(.title.weight(.bold))
+                        .padding(.horizontal, TVLayout.horizontalPadding)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
                     sourcesChipsRow
                     headerActionsRow
@@ -252,6 +257,15 @@ struct DiscoverView: View {
                         .id("sources-leading")
 
                     HStack(spacing: 18) {
+                        // 「推荐」页名胶囊：位于源胶囊行首，仅作页面标识（不可聚焦切换）。
+                        Text("推荐")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 22)
+                            .frame(minHeight: 62)
+                            .background(Capsule().fill(Color.veneraAccent.opacity(0.85)))
+                            .accessibilityAddTraits(.isHeader)
+
                         let subsetKeys = viewModel.availableSources.map(\.key)
                         ForEach(Array(viewModel.availableSources.enumerated()), id: \.element.key) { index, source in
                             let item = DiscoverFocusID(row: .sources, index: index, id: source.key)

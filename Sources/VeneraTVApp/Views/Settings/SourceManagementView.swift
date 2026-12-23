@@ -357,7 +357,7 @@ struct SourceManagementView: View {
 
     private func capabilitySummary(for source: ComicSourceDescriptor) -> String {
         var tags: [String] = ["key: \(source.key)"]
-        if source.supportsExplore { tags.append("发现") }
+        if source.supportsExplore { tags.append("推荐") }
         if source.supportsCategory { tags.append("分类") }
         if source.supportsSearch { tags.append("搜索") }
         if source.supportsFavorites { tags.append("书架") }

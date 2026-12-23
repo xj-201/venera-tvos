@@ -72,7 +72,7 @@ struct SettingsView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: SettingsViewModel
 
-    @Environment(TVTabBarNavigator.self) private var tabBarNavigator: TVTabBarNavigator?
+    @Environment(TVSidebarNavigator.self) private var sidebarNavigator: TVSidebarNavigator?
     @State private var navPath: [SettingsRoute] = []
     @State private var selectedCategory: SettingsSidebarCategory = .sources
     @State private var isClearCacheAlertPresented = false
@@ -113,7 +113,7 @@ struct SettingsView: View {
             .toolbar(.hidden, for: .navigationBar)
             .onExitCommand {
                 guard navPath.isEmpty, !isClearCacheAlertPresented else { return }
-                tabBarNavigator?.returnToTabBar()
+                sidebarNavigator?.present()
             }
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
@@ -197,9 +197,15 @@ struct SettingsView: View {
 
     private var sidebarNavigation: some View {
         VStack(alignment: .leading, spacing: 22) {
+            // 「设置」页名胶囊：位于侧栏分类顶部，仅作页面标识（不可聚焦）。
             Text("设置")
-                .font(.largeTitle.weight(.bold))
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 22)
+                .frame(minHeight: 62)
+                .background(Capsule().fill(Color.veneraAccent.opacity(0.85)))
                 .padding(.horizontal, 12)
+                .accessibilityAddTraits(.isHeader)
 
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(SettingsSidebarCategory.allCases) { category in
@@ -1071,7 +1077,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("小字提示说明开关")
                         .font(.headline)
-                    Text("控制发现、搜索、书架、历史及阅读器中的次要辅助说明文字显示；关闭后设置页说明仍会保留。")
+                    Text("控制推荐、聚合搜索、书架、历史及阅读器中的次要辅助说明文字显示；关闭后设置页说明仍会保留。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -1,28 +1,18 @@
 import SwiftUI
 import VeneraCore
 
-@MainActor
-@Observable
-final class TVTabBarNavigator {
-    @ObservationIgnored var onReturnToTabBar: (() -> Void)?
-
-    func returnToTabBar() {
-        onReturnToTabBar?()
-    }
-}
-
-/// Top-level tvOS 5-tab navigation shell (`发现` / `搜索` / `书架` / `历史` / `设置`).
-/// Uses a persistent frosted-glass top TabBar above the kept-alive tab `NavigationStack`s so
-/// swiping up from row 0 on any screen (including Settings split-view and pushed detail pages)
-/// reliably reaches the TabBar without tvOS `TabView` hiding or freezing it.
+/// Top-level tvOS navigation shell (`推荐` / `聚合搜索` / `书架` / `历史` / `设置`).
+///
+/// 导航形态：**左侧唤出侧栏**（覆盖层），没有顶部 TabBar、没有悬浮胶囊。
+/// 侧栏只能通过遥控器 Menu / 返回键唤出；`☰` 图标入口已移除。
+/// 侧栏是覆盖层，不改变内容宽度（`TVLayout.usableContentWidth` 仍为 1644）。
 struct RootTabView: View {
     @Bindable var appViewModel: AppViewModel
     @State private var readerPresenter = ReaderPresenter()
     @State private var isClosingReader = false
-    @State private var tabBarNavigator = TVTabBarNavigator()
-    @Namespace private var tabBarFocusScope
-    @FocusState private var focusedTab: AppTab?
-    @State private var suppressNextTabFocusSwitch = false
+    @State private var sidebarNavigator = TVSidebarNavigator()
+    @Namespace private var contentFocusScope
+    @Environment(\.resetFocus) private var resetFocus
 
     private var hasBlockingGlobalOverlay: Bool {
         appViewModel.isLANCompanionPresented
@@ -31,68 +21,76 @@ struct RootTabView: View {
             || readerPresenter.activeTarget != nil
     }
 
-    private func returnFocusToTabBar() {
-        guard !hasBlockingGlobalOverlay, focusedTab == nil else { return }
-        suppressNextTabFocusSwitch = true
-        focusedTab = appViewModel.selectedTab
+    /// 关闭侧栏后把焦点还给内容区（回到当前标签的首选入口）。
+    /// 延迟一个 tick：侧栏关闭与内容解禁同帧发生，立即 resetFocus 会被禁用态吞掉。
+    private func restoreContentFocus() {
+        Task { @MainActor in
+            await Task.yield()
+            guard !sidebarNavigator.isPresented else { return }
+            resetFocus(in: contentFocusScope)
+        }
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
-                topTabBar
-
-                ZStack {
-                    tabContainer(for: .discover) {
-                        DiscoverView(
-                            appViewModel: appViewModel,
-                            viewModel: appViewModel.discoverViewModel
-                        )
-                    }
-
-                    tabContainer(for: .search) {
-                        AggregatedSearchView(
-                            appViewModel: appViewModel,
-                            viewModel: appViewModel.searchViewModel
-                        )
-                    }
-
-                    tabContainer(for: .bookshelf) {
-                        SourceBookshelfView(
-                            appViewModel: appViewModel,
-                            viewModel: appViewModel.bookshelfViewModel
-                        )
-                    }
-
-                    tabContainer(for: .history) {
-                        HistoryView(
-                            appViewModel: appViewModel,
-                            viewModel: appViewModel.historyViewModel
-                        )
-                    }
-
-                    tabContainer(for: .settings) {
-                        SettingsView(
-                            appViewModel: appViewModel,
-                            viewModel: appViewModel.settingsViewModel
-                        )
-                    }
+        ZStack(alignment: .leading) {
+            ZStack {
+                tabContainer(for: .discover) {
+                    DiscoverView(
+                        appViewModel: appViewModel,
+                        viewModel: appViewModel.discoverViewModel
+                    )
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .focusSection()
+
+                tabContainer(for: .search) {
+                    AggregatedSearchView(
+                        appViewModel: appViewModel,
+                        viewModel: appViewModel.searchViewModel
+                    )
+                }
+
+                tabContainer(for: .bookshelf) {
+                    SourceBookshelfView(
+                        appViewModel: appViewModel,
+                        viewModel: appViewModel.bookshelfViewModel
+                    )
+                }
+
+                tabContainer(for: .history) {
+                    HistoryView(
+                        appViewModel: appViewModel,
+                        viewModel: appViewModel.historyViewModel
+                    )
+                }
+
+                tabContainer(for: .settings) {
+                    SettingsView(
+                        appViewModel: appViewModel,
+                        viewModel: appViewModel.settingsViewModel
+                    )
+                }
             }
-            .environment(readerPresenter)
-            .environment(appViewModel)
-            .environment(appViewModel.settingsViewModel)
-            .environment(appViewModel.favoriteStatusStore)
-            .environment(appViewModel.metadataEnricher)
-            .environment(tabBarNavigator)
-            .onAppear {
-                tabBarNavigator.onReturnToTabBar = returnFocusToTabBar
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .focusSection()
+            .focusScope(contentFocusScope)
+            .disabled(sidebarNavigator.isPresented)
+            .accessibilityHidden(sidebarNavigator.isPresented)
+
+            if sidebarNavigator.isPresented {
+                Color.black.opacity(0.55)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .zIndex(9)
+
+                TVSidebarPanel(appViewModel: appViewModel)
+                    .environment(sidebarNavigator)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+                    .zIndex(10)
             }
 
             if let toast = appViewModel.toastMessage {
                 ToastBannerView(message: toast)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, 60)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .allowsHitTesting(false)
@@ -104,6 +102,7 @@ struct RootTabView: View {
                             }
                         }
                     }
+                    .zIndex(20)
             }
 
             if appViewModel.activeJSLoadingCount > 0 {
@@ -115,8 +114,25 @@ struct RootTabView: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 14)
                 .background(.ultraThinMaterial, in: Capsule())
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .padding(.bottom, 120)
                 .allowsHitTesting(false)
+                .zIndex(20)
+            }
+        }
+        .environment(readerPresenter)
+        .environment(appViewModel)
+        .environment(appViewModel.settingsViewModel)
+        .environment(appViewModel.favoriteStatusStore)
+        .environment(appViewModel.metadataEnricher)
+        .environment(sidebarNavigator)
+        .onAppear {
+            sidebarNavigator.canPresent = { !hasBlockingGlobalOverlay }
+        }
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: sidebarNavigator.isPresented)
+        .onChange(of: sidebarNavigator.isPresented) { _, isPresented in
+            if !isPresented {
+                restoreContentFocus()
             }
         }
         .sheet(isPresented: Binding(
@@ -176,65 +192,6 @@ struct RootTabView: View {
         }
     }
 
-    private var topTabBar: some View {
-        HStack(spacing: 10) {
-            ForEach(AppTab.allCases, id: \.self) { tab in
-                let meta = tabMeta(for: tab)
-                let isSelected = appViewModel.selectedTab == tab
-                Button {
-                    appViewModel.selectedTab = tab
-                } label: {
-                    Label(meta.title, systemImage: meta.systemImage)
-                }
-                .buttonStyle(TVTabBarItemButtonStyle(isSelected: isSelected))
-                .focused($focusedTab, equals: tab)
-                .prefersDefaultFocus(isSelected, in: tabBarFocusScope)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(.white.opacity(0.16), lineWidth: 1)
-        )
-        .padding(.horizontal, 24)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity)
-        .focusSection()
-        .focusScope(tabBarFocusScope)
-        .defaultFocus($focusedTab, appViewModel.selectedTab)
-        .onChange(of: focusedTab) { oldTab, newTab in
-            if suppressNextTabFocusSwitch {
-                suppressNextTabFocusSwitch = false
-                return
-            }
-            guard let newTab else { return }
-            if oldTab == nil {
-                // Focus entered the TabBar from tab content below (e.g. Up-swipe).
-                // Never switch tabs on vertical entry; keep focus aligned with the current active tab.
-                let targetTab = appViewModel.selectedTab
-                if newTab != targetTab {
-                    suppressNextTabFocusSwitch = true
-                    Task { @MainActor in
-                        await Task.yield()
-                        if focusedTab != nil && focusedTab != targetTab {
-                            focusedTab = targetTab
-                        } else {
-                            suppressNextTabFocusSwitch = false
-                        }
-                    }
-                }
-                return
-            }
-            // Sliding horizontally inside the TabBar switches tabs immediately without clicking.
-            if appViewModel.selectedTab != newTab {
-                appViewModel.selectedTab = newTab
-            }
-        }
-    }
-
     @ViewBuilder
     private func tabContainer<Content: View>(
         for tab: AppTab,
@@ -249,49 +206,6 @@ struct RootTabView: View {
             .accessibilityHidden(!isSelected)
             .zIndex(isSelected ? 1 : 0)
             .transaction { $0.animation = nil }
-    }
-
-    private func tabMeta(for tab: AppTab) -> (title: String, systemImage: String) {
-        switch tab {
-        case .discover: return ("发现", "safari")
-        case .search: return ("搜索", "magnifyingglass")
-        case .bookshelf: return ("书架", "books.vertical")
-        case .history: return ("历史", "clock")
-        case .settings: return ("设置", "gearshape")
-        }
-    }
-}
-
-private struct TVTabBarItemButtonStyle: ButtonStyle {
-    @Environment(\.isFocused) private var isFocused
-    let isSelected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.callout.weight(isSelected ? .semibold : .medium))
-            .foregroundStyle(isFocused ? Color.black : (isSelected ? Color.white : Color.white.opacity(0.76)))
-            .padding(.horizontal, 24)
-            .padding(.vertical, 10)
-            .background {
-                if isFocused {
-                    Capsule().fill(Color.white)
-                } else if isSelected {
-                    Capsule().fill(Color.white.opacity(0.22))
-                } else {
-                    Capsule().fill(Color.clear)
-                }
-            }
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        isFocused ? Color.clear : (isSelected ? Color.white.opacity(0.32) : Color.clear),
-                        lineWidth: 1
-                    )
-            )
-            .scaleEffect(configuration.isPressed ? 0.96 : (isFocused ? 1.06 : 1.0))
-            .shadow(color: isFocused ? .white.opacity(0.22) : .clear, radius: 10, y: 4)
-            .focusEffectDisabled()
-            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
     }
 }
 
