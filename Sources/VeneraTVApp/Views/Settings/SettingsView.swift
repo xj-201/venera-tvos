@@ -72,7 +72,6 @@ struct SettingsView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: SettingsViewModel
 
-    @Environment(TVSidebarNavigator.self) private var sidebarNavigator: TVSidebarNavigator?
     @State private var navPath: [SettingsRoute] = []
     @State private var selectedCategory: SettingsSidebarCategory = .sources
     @State private var isClearCacheAlertPresented = false
@@ -111,10 +110,6 @@ struct SettingsView: View {
             .padding(.horizontal, TVLayout.horizontalPadding)
             .padding(.bottom, TVLayout.verticalPadding)
             .toolbar(.hidden, for: .navigationBar)
-            .onExitCommand {
-                guard navPath.isEmpty, !isClearCacheAlertPresented else { return }
-                sidebarNavigator?.present()
-            }
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
                 case .sourceManagement:

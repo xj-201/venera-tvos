@@ -15,7 +15,6 @@ struct AggregatedSearchView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: SearchViewModel
 
-    @Environment(TVSidebarNavigator.self) private var sidebarNavigator: TVSidebarNavigator?
     @State private var navPath: [SearchRoute] = []
 
     var body: some View {
@@ -39,10 +38,6 @@ struct AggregatedSearchView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .onExitCommand {
-                guard navPath.isEmpty else { return }
-                sidebarNavigator?.present()
-            }
             .navigationDestination(for: SearchRoute.self) { route in
                 switch route {
                 case .drilldown:

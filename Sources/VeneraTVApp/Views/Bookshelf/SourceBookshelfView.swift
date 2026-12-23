@@ -23,7 +23,6 @@ struct SourceBookshelfView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: BookshelfViewModel
 
-    @Environment(TVSidebarNavigator.self) private var sidebarNavigator: TVSidebarNavigator?
     @State private var detailNavPath: [BookshelfDetailRoute] = []
     @State private var isAddFolderSheetPresented = false
     @State private var newFolderName = ""
@@ -48,21 +47,11 @@ struct SourceBookshelfView: View {
                         Task { await appViewModel.presentLANCompanion() }
                     }
                     .toolbar(.hidden, for: .navigationBar)
-                    .onExitCommand {
-                        sidebarNavigator?.present()
-                    }
                 }
             } else {
                 ZStack(alignment: .leading) {
                     NavigationStack(path: $detailNavPath) {
                         detailPane
-                            .onExitCommand {
-                                guard detailNavPath.isEmpty,
-                                      !isSourceSidebarPresented,
-                                      !isSourceOrderPresented,
-                                      !isAddFolderSheetPresented else { return }
-                                sidebarNavigator?.present()
-                            }
                             .navigationDestination(for: BookshelfDetailRoute.self) { route in
                                 switch route {
                                 case .comic(let comicRoute):

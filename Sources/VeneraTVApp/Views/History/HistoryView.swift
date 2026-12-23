@@ -19,7 +19,6 @@ struct HistoryView: View {
     @Bindable var viewModel: HistoryViewModel
 
     @Environment(ReaderPresenter.self) private var readerPresenter
-    @Environment(TVSidebarNavigator.self) private var sidebarNavigator: TVSidebarNavigator?
 
     @State private var navPath: [HistoryRoute] = []
     @State private var isClearConfirmPresented = false
@@ -57,10 +56,6 @@ struct HistoryView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .onExitCommand {
-                guard navPath.isEmpty, !isClearConfirmPresented else { return }
-                sidebarNavigator?.present()
-            }
             .navigationDestination(for: HistoryRoute.self) { route in
                 switch route {
                 case .comic(let comicRoute):

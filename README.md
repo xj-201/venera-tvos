@@ -1,6 +1,6 @@
 # Venera tvOS
 
-Native **Swift 6 / SwiftUI** comic reader for **Apple TV (tvOS 17.0+)** that directly reuses existing Venera `.js` comic source plugins via `JavaScriptCore` and Venera's `assets/init.js` contract.
+Native **Swift 6 / SwiftUI** comic reader for **Apple TV (tvOS 18.0+)** that directly reuses existing Venera `.js` comic source plugins via `JavaScriptCore` and Venera's `assets/init.js` contract.
 
 > **Pure Online Edition**: Designed specifically for Apple TV living-room reading — no offline comic downloads, no cross-source local bookshelf, no WebDAV sync, and no in-app DNS override.
 >
@@ -91,7 +91,7 @@ venera-tvos/
 │   │       ├── ReaderWindowPolicy.swift
 │   │       ├── SearchViewModel.swift
 │   │       └── SettingsViewModel.swift
-│   └── VeneraTVApp/                               # 23 Swift files — tvOS 17+ SwiftUI App Target (Xcode only)
+│   └── VeneraTVApp/                               # 23 Swift files — tvOS 18+ SwiftUI App Target (Xcode only)
 │       ├── Info.plist
 │       ├── App/
 │       │   ├── RootTabView.swift
@@ -126,8 +126,8 @@ venera-tvos/
 
 ### Prerequisites
 
-- **macOS** with **Xcode 16.0+** (required for `swift-tools-version: 6.0` and Swift 6 language mode; the tvOS 17.0 SDK itself was introduced in Xcode 15+, while Xcode 16+ provides the Swift 6 toolchain).
-- **Apple TV 4K** (tvOS 17.0+) paired over local Wi-Fi, or tvOS Simulator.
+- **macOS** with **Xcode 16.0+** (required for `swift-tools-version: 6.0`, Swift 6 language mode, and the tvOS 18.0 SDK).
+- **Apple TV 4K** (tvOS 18.0+) paired over local Wi-Fi, or tvOS Simulator.
 - An Apple ID (free personal account gives 7-day sideload signing; paid Apple Developer Program gives 1-year signing or TestFlight internal distribution).
 
 ### Step 1: Run the tests on macOS
@@ -177,7 +177,7 @@ xcodebuild test \
 
 Because SPM library packages do not build `.app` bundles with tvOS `Info.plist` permissions directly:
 
-1. Open Xcode and create a new **tvOS -> App** project (`VeneraTV`, Interface: **SwiftUI**, Language: **Swift**, Minimum Deployments: **tvOS 17.0**).
+1. Open Xcode and create a new **tvOS -> App** project (`VeneraTV`, Interface: **SwiftUI**, Language: **Swift**, Minimum Deployments: **tvOS 18.0**).
 2. Add this `venera-tvos` folder as a **Local Swift Package Dependency** and link the **`VeneraCore`** library to the `VeneraTV` app target.
 3. Add all Swift files under `Sources/VeneraTVApp/` to the `VeneraTV` app target (replacing Xcode's default template `App`/`ContentView` files).
 4. Point the target's **Info.plist File** (`INFOPLIST_FILE`) to `Sources/VeneraTVApp/Info.plist` (which provides `NSLocalNetworkUsageDescription` and `NSAppTransportSecurity` with `NSAllowsLocalNetworking` so `LANCompanionServer` and online source requests work on tvOS).
