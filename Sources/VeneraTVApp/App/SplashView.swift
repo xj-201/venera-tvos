@@ -15,11 +15,25 @@ struct SplashView: View {
     /// 跑完后的淡出时长（秒）
     private let fadeOutDuration: Double = 0.3
 
-    // MARK: - V 路径（相对合成图标图的归一化坐标）
+    // MARK: - V 路径（相对合成图标图的归一化坐标，取自前景层内圈 V 笔画中心线）
 
-    private let vStart = CGPoint(x: 0.4013, y: 0.2708)
-    private let vVertex = CGPoint(x: 0.5, y: 0.6167)
-    private let vEnd = CGPoint(x: 0.5975, y: 0.2708)
+    fileprivate static let vStart = CGPoint(x: 0.4013, y: 0.2708)
+    fileprivate static let vVertex = CGPoint(x: 0.5, y: 0.6167)
+    fileprivate static let vEnd = CGPoint(x: 0.5975, y: 0.2708)
+
+    /// 光点中心：前半程 起点→底部顶点，后半程 顶点→右上终点（两段等长，匀速）。
+    fileprivate static func vDotPoint(progress: CGFloat, size: CGSize) -> CGPoint {
+        let a = CGPoint(x: vStart.x * size.width, y: vStart.y * size.height)
+        let m = CGPoint(x: vVertex.x * size.width, y: vVertex.y * size.height)
+        let b = CGPoint(x: vEnd.x * size.width, y: vEnd.y * size.height)
+        let t = Double(progress)
+        if t < 0.5 {
+            let k = t / 0.5
+            return CGPoint(x: a.x + (m.x - a.x) * k, y: a.y + (m.y - a.y) * k)
+        }
+        let k = (t - 0.5) / 0.5
+        return CGPoint(x: m.x + (b.x - m.x) * k, y: m.y + (b.y - m.y) * k)
+    }
 
     @State private var dotProgress: CGFloat = 0
     @State private var isFadingOut = false
@@ -61,13 +75,12 @@ struct SplashView: View {
                             )
                             .blur(radius: 6)
 
-                        // 光点本体
-                        Circle()
+                        // 光点本体：Shape 的 animatableData 逐帧插值 progress 并重绘位置，
+                        // 保证轨迹是 V 形（.position 的隐式动画只会做起点→终点的直线插值）
+                        VDotShape(progress: dotProgress)
                             .fill(Color.white)
-                            .frame(width: 16, height: 16)
                             .shadow(color: .cyan.opacity(0.9), radius: 12)
                             .shadow(color: .white, radius: 5)
-                            .position(dotPosition(in: size))
                     }
                 }
             }
@@ -75,28 +88,14 @@ struct SplashView: View {
 
     private func vPath(in size: CGSize) -> Path {
         Path { path in
-            path.move(to: scaledPoint(vStart, in: size))
-            path.addLine(to: scaledPoint(vVertex, in: size))
-            path.addLine(to: scaledPoint(vEnd, in: size))
+            path.move(to: scaledPoint(Self.vStart, in: size))
+            path.addLine(to: scaledPoint(Self.vVertex, in: size))
+            path.addLine(to: scaledPoint(Self.vEnd, in: size))
         }
     }
 
     private func scaledPoint(_ point: CGPoint, in size: CGSize) -> CGPoint {
         CGPoint(x: point.x * size.width, y: point.y * size.height)
-    }
-
-    /// 光点位置：前半程 起点→底部顶点，后半程 顶点→右上终点（两段等长，匀速）。
-    private func dotPosition(in size: CGSize) -> CGPoint {
-        let a = scaledPoint(vStart, in: size)
-        let m = scaledPoint(vVertex, in: size)
-        let b = scaledPoint(vEnd, in: size)
-        let t = Double(dotProgress)
-        if t < 0.5 {
-            let k = t / 0.5
-            return CGPoint(x: a.x + (m.x - a.x) * k, y: a.y + (m.y - a.y) * k)
-        }
-        let k = (t - 0.5) / 0.5
-        return CGPoint(x: m.x + (b.x - m.x) * k, y: m.y + (b.y - m.y) * k)
     }
 
     // MARK: - 时序
@@ -121,5 +120,23 @@ struct SplashView: View {
         }
         try? await Task.sleep(nanoseconds: UInt64(fadeOutDuration * 1_000_000_000))
         onFinish()
+    }
+}
+
+/// 光点：progress 作为 animatableData，SwiftUI 每帧按插值后的 progress
+/// 在 V 路径对应位置重绘圆点，实现贴笔画的 V 形轨迹。
+private struct VDotShape: Shape {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let center = SplashView.vDotPoint(progress: progress, size: rect.size)
+        var path = Path()
+        path.addEllipse(in: CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16))
+        return path
     }
 }

@@ -490,6 +490,12 @@ struct SettingsView: View {
                         viewModel.resetProxyConfig()
                         syncProxyDraftFromViewModel()
                         proxyDraftResyncTick &+= 1
+                        // 键盘会话拆除的回调可能更晚才到：它会清空端口字段并把空文本
+                        // 回写进草稿，导致字段只显示占位符。延迟 300ms 再以 ViewModel
+                        // 为准恢复一次草稿并强刷字段，让端口以真实文本「7890」显示。
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        syncProxyDraftFromViewModel()
+                        proxyDraftResyncTick &+= 1
                     }
                 }
                 .buttonStyle(TVPillButtonStyle())
