@@ -406,13 +406,12 @@ struct SettingsView: View {
 
                 Spacer()
 
-                Toggle("", isOn: Binding(
+                TVKnobSwitch(isOn: Binding(
                     get: { viewModel.proxyConfig.isEnabled },
                     set: { enabled in
                         viewModel.setProxyEnabled(enabled)
                     }
                 ))
-                .labelsHidden()
                 .focused($focusedItem, equals: SettingsFocusID(row: .proxyToggle, index: 0, id: "proxy-toggle"))
 
                 Button("重置") {
@@ -458,7 +457,7 @@ struct SettingsView: View {
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyEndpoint, index: 1, id: "proxy-port")
                 )
-                .frame(width: 220)
+                .frame(width: 280)
             }
             .tvFullWidthFocusSection()
 
@@ -506,12 +505,7 @@ struct SettingsView: View {
 
             ForEach(Array(enabledSources.enumerated()), id: \.element.key) { idx, source in
                 let isProxied = viewModel.proxyPolicy(for: source.key) == .proxied
-                Toggle(isOn: Binding(
-                    get: { isProxied },
-                    set: { enabled in
-                        viewModel.setProxyPolicy(enabled ? .proxied : .followGlobal, for: source.key)
-                    }
-                )) {
+                HStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(source.name)
                             .font(.callout.weight(.semibold))
@@ -520,13 +514,22 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+
+                    Spacer()
+
+                    TVKnobSwitch(isOn: Binding(
+                        get: { isProxied },
+                        set: { enabled in
+                            viewModel.setProxyPolicy(enabled ? .proxied : .followGlobal, for: source.key)
+                        }
+                    ))
+                    .focused($focusedItem, equals: SettingsFocusID(
+                        row: .sourceProxyPolicy(idx),
+                        index: 0,
+                        id: "\(source.key)-proxy-toggle"
+                    ))
                 }
                 .padding(.vertical, 4)
-                .focused($focusedItem, equals: SettingsFocusID(
-                    row: .sourceProxyPolicy(idx),
-                    index: 0,
-                    id: "\(source.key)-proxy-toggle"
-                ))
                 .tvFullWidthFocusSection()
             }
         }
@@ -1010,13 +1013,12 @@ struct SettingsView: View {
         HStack(spacing: 12) {
             cacheRowLabel("自动清理缓存：")
 
-            Toggle("", isOn: Binding(
+            TVKnobSwitch(isOn: Binding(
                 get: { viewModel.autoClearCacheEnabled },
                 set: { enabled in
                     Task { await viewModel.setAutoClearCacheEnabled(enabled) }
                 }
             ))
-            .labelsHidden()
             .focused($focusedItem, equals: SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle"))
 
             Spacer()
@@ -1108,13 +1110,12 @@ struct SettingsView: View {
 
                 Spacer()
 
-                Toggle("", isOn: Binding(
+                TVKnobSwitch(isOn: Binding(
                     get: { viewModel.showHelperCaptions },
                     set: { enabled in
                         viewModel.setShowHelperCaptions(enabled)
                     }
                 ))
-                .labelsHidden()
                 .focused($focusedItem, equals: SettingsFocusID(row: .helperCaptionsToggle, index: 0, id: "helper-captions-toggle"))
             }
             .tvFullWidthFocusSection()

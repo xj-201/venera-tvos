@@ -383,6 +383,52 @@ extension View {
     }
 }
 
+/// tvOS-style vertical knob switch (capsule track + white circular knob), replacing text on/off pills.
+struct TVKnobSwitch: View {
+    @Binding var isOn: Bool
+    var tint: Color = .blue
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            Color.clear
+                .frame(width: 48, height: 84)
+        }
+        .buttonStyle(TVKnobSwitchStyle(isOn: isOn, tint: tint))
+    }
+}
+
+private struct TVKnobSwitchStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+    let isOn: Bool
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                Capsule()
+                    .fill(isOn ? tint.opacity(0.9) : Color.white.opacity(isFocused ? 0.28 : 0.16))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(isFocused ? Color.white : Color.white.opacity(0.22), lineWidth: isFocused ? 3 : 1)
+            )
+            .overlay(alignment: isOn ? .top : .bottom) {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 36, height: 36)
+                    .padding(6)
+                    .shadow(color: .black.opacity(0.28), radius: 4, y: 2)
+            }
+            .scaleEffect(configuration.isPressed ? 0.94 : (isFocused ? 1.08 : 1.0))
+            .shadow(color: isFocused ? Color.white.opacity(0.25) : .clear, radius: 12, y: 6)
+            .focusEffectDisabled()
+            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isOn)
+            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
+    }
+}
+
 struct TVPillButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
 

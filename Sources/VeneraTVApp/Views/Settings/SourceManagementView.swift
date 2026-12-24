@@ -567,12 +567,7 @@ struct SourceDetailSettingsView: View {
                 .font(.title3.weight(.bold))
 
             VStack(alignment: .leading, spacing: 14) {
-                Toggle(isOn: Binding(
-                    get: { isProxied },
-                    set: { enabled in
-                        viewModel.setProxyPolicy(enabled ? .proxied : .followGlobal, for: source.key)
-                    }
-                )) {
+                HStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("单独使用代理")
                             .font(.headline)
@@ -580,8 +575,17 @@ struct SourceDetailSettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+
+                    Spacer()
+
+                    TVKnobSwitch(isOn: Binding(
+                        get: { isProxied },
+                        set: { enabled in
+                            viewModel.setProxyPolicy(enabled ? .proxied : .followGlobal, for: source.key)
+                        }
+                    ))
+                    .focused($focusedItem, equals: SourceDetailFocusID(row: .proxyPolicy, index: 0, id: "proxy-toggle"))
                 }
-                .focused($focusedItem, equals: SourceDetailFocusID(row: .proxyPolicy, index: 0, id: "proxy-toggle"))
                 .tvFullWidthFocusSection()
 
                 if appViewModel.showHelperCaptions {
@@ -651,9 +655,10 @@ struct SourceDetailSettingsView: View {
         currentValue: SourceSettingValue?
     ) -> some View {
         let boolVal = currentValue?.boolValue ?? false
-        return Toggle(
-            boolVal ? "已开启" : "已关闭",
-            isOn: Binding(
+        return HStack {
+            Spacer()
+
+            TVKnobSwitch(isOn: Binding(
                 get: { boolVal },
                 set: { newValue in
                     let wrapped = SourceSettingValue.bool(newValue)
@@ -663,9 +668,9 @@ struct SourceDetailSettingsView: View {
                         await loadAllSettingValues()
                     }
                 }
-            )
-        )
-        .focused($focusedItem, equals: SourceDetailFocusID(row: .settingItem(rowIndex), index: 0, id: item.key))
+            ))
+            .focused($focusedItem, equals: SourceDetailFocusID(row: .settingItem(rowIndex), index: 0, id: item.key))
+        }
     }
 
     private func selectSettingRow(
