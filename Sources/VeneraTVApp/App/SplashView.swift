@@ -52,13 +52,14 @@ struct SplashView: View {
                     let size = proxy.size
                     ZStack {
                         // 光点已跑过部分的微光轨迹
+                        // 注意：trim 是 Shape 方法，必须在 stroke 之前调用
                         vPath(in: size)
+                            .trim(from: 0, to: dotProgress)
                             .stroke(
                                 Color.white.opacity(0.55),
                                 style: StrokeStyle(lineWidth: 10, lineCap: .round, lineJoin: .round)
                             )
                             .blur(radius: 6)
-                            .trim(from: 0, to: dotProgress)
 
                         // 光点本体
                         Circle()
