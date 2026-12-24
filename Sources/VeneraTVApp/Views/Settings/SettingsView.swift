@@ -397,25 +397,22 @@ struct SettingsView: View {
     private var globalProxySection: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 16) {
-                Text("全局网络代理")
-                    .font(.headline)
-
-                Text(viewModel.proxyConfig.summaryText)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(viewModel.proxyConfig.isEffectivelyActive ? .blue : .secondary)
-
-                Spacer()
-
-                Button {
-                    viewModel.setProxyEnabled(!viewModel.proxyConfig.isEnabled)
-                } label: {
-                    Label(
-                        viewModel.proxyConfig.isEnabled ? "已开启" : "已关闭",
-                        systemImage: viewModel.proxyConfig.isEnabled ? "checkmark.circle.fill" : "network"
-                    )
+                Toggle(isOn: Binding(
+                    get: { viewModel.proxyConfig.isEnabled },
+                    set: { enabled in
+                        viewModel.setProxyEnabled(enabled)
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("全局网络代理")
+                            .font(.headline)
+                        Text(viewModel.proxyConfig.summaryText)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(viewModel.proxyConfig.isEffectivelyActive ? .blue : .secondary)
+                    }
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.proxyConfig.isEnabled, tint: .blue))
                 .focused($focusedItem, equals: SettingsFocusID(row: .proxyToggle, index: 0, id: "proxy-toggle"))
+                .frame(maxWidth: .infinity)
 
                 Button("重置") {
                     viewModel.resetProxyConfig()
@@ -1034,25 +1031,16 @@ struct SettingsView: View {
     }
 
     private var cacheAutoClearRow: some View {
-        let isEnabled = viewModel.autoClearCacheEnabled
-        let title = isEnabled ? "已开启" : "已关闭"
-        let icon = isEnabled ? "checkmark.circle.fill" : "pause.circle"
-
-        return HStack(spacing: 12) {
-            cacheRowLabel("自动清理缓存：")
-
-            Button {
-                Task {
-                    await viewModel.setAutoClearCacheEnabled(!isEnabled)
-                }
-            } label: {
-                Label(title, systemImage: icon)
+        Toggle(isOn: Binding(
+            get: { viewModel.autoClearCacheEnabled },
+            set: { enabled in
+                Task { await viewModel.setAutoClearCacheEnabled(enabled) }
             }
-            .buttonStyle(TVPillButtonStyle(isSelected: isEnabled, tint: .blue))
-            .focused($focusedItem, equals: SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle"))
-
-            Spacer()
+        )) {
+            cacheRowLabel("自动清理缓存：")
         }
+        .focused($focusedItem, equals: SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle"))
+        .frame(maxWidth: .infinity)
         .tvFullWidthFocusSection()
     }
 
@@ -1128,33 +1116,25 @@ struct SettingsView: View {
     // MARK: - Category 5: 说明显示
 
     private var helperCaptionsSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("小字提示说明开关")
-                        .font(.headline)
-                    Text("控制推荐、聚合搜索、书架、历史及阅读器中的次要辅助说明文字显示；关闭后设置页说明仍会保留。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Button {
-                    viewModel.setShowHelperCaptions(!viewModel.showHelperCaptions)
-                } label: {
-                    Label(
-                        viewModel.showHelperCaptions ? "已开启" : "已关闭",
-                        systemImage: viewModel.showHelperCaptions ? "eye.fill" : "eye.slash"
-                    )
-                }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.showHelperCaptions, tint: .blue))
-                .focused($focusedItem, equals: SettingsFocusID(row: .helperCaptionsToggle, index: 0, id: "helper-captions-toggle"))
+        Toggle(isOn: Binding(
+            get: { viewModel.showHelperCaptions },
+            set: { enabled in
+                viewModel.setShowHelperCaptions(enabled)
             }
-            .tvFullWidthFocusSection()
+        )) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("小字提示说明开关")
+                    .font(.headline)
+                Text("控制推荐、聚合搜索、书架、历史及阅读器中的次要辅助说明文字显示；关闭后设置页说明仍会保留。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
+        .focused($focusedItem, equals: SettingsFocusID(row: .helperCaptionsToggle, index: 0, id: "helper-captions-toggle"))
+        .frame(maxWidth: .infinity)
         .padding(28)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+        .tvFullWidthFocusSection()
     }
 
     // MARK: - Category 6: 关于
