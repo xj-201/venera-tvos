@@ -1043,7 +1043,7 @@ struct SettingsView: View {
                     isSelected: viewModel.cacheMaxAgeDays == days,
                     focusID: SettingsFocusID(row: .cacheRetentionPresets, index: idx, id: "\(days)")
                 ) {
-                    Task { await viewModel.setMaxCacheAgeDays(days) }
+                    Task { await viewModel.setCacheMaxAgeDays(days) }
                 }
             }
 
