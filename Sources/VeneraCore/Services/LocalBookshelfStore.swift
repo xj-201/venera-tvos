@@ -2,12 +2,14 @@ import Foundation
 
 /// One comic saved inside a source's local favorites folder.
 public struct LocalFavoriteEntry: Hashable, Codable, Sendable {
-    public let comic: Comic
-    public let addedAt: Date
+    public var comic: Comic
+    /// `false` when the entry was restored from the durable mirror and still needs its
+    /// title/cover fetched from the source.
+    public var isHydrated: Bool
 
-    public init(comic: Comic, addedAt: Date = Date()) {
+    public init(comic: Comic, isHydrated: Bool = true) {
         self.comic = comic
-        self.addedAt = addedAt
+        self.isHydrated = isHydrated
     }
 }
 
@@ -18,21 +20,12 @@ struct LocalFavoriteFolder: Hashable, Codable, Sendable {
     var entries: [LocalFavoriteEntry]
 }
 
-/// Compact comic record mirrored into durable storage. Tags and description are re-fetched from
-/// the source when the detail page opens, so they are not worth the durable storage budget.
-struct LocalFavoriteRecord: Hashable, Codable, Sendable {
-    let id: String
-    let title: String
-    let cover: String
-    let subtitle: String?
-    let addedAt: Date
-}
-
-/// Compact per-folder payload written to the durable mirror.
+/// Durable mirror payload. Only comic IDs are stored (newest first), which keeps the mirror
+/// tiny enough for iCloud Key-Value Storage; titles and covers are re-fetched from the source.
 struct LocalFavoriteFolderPayload: Hashable, Codable, Sendable {
     let sourceKey: String
     let updatedAt: Date
-    let records: [LocalFavoriteRecord]
+    let ids: [String]
 }
 
 /// Actor-isolated store backing the local bookshelf used by comic sources that do not
@@ -41,16 +34,19 @@ struct LocalFavoriteFolderPayload: Hashable, Codable, Sendable {
 /// Every such source occupies exactly one folder keyed by `sourceKey`. Folder display names
 /// come from the installed source descriptor, so only the saved comics are persisted.
 ///
-/// Persistence has two layers: a JSON cache file (fast path) plus an optional durable mirror
-/// (`LocalBookshelfDurableStore`) that survives tvOS cache purges. When both hold a folder, the
-/// most recently updated copy wins; whichever side is missing gets healed on load. Timestamps are
-/// coded as fractional seconds since 1970 so rapid mutations keep a strict order.
+/// Persistence has two layers: a JSON cache file holding full comic snapshots (fast path, no
+/// network) plus an optional durable mirror (`LocalBookshelfDurableStore`) holding IDs only, so
+/// it survives tvOS cache purges. When both hold a folder the most recently updated copy wins;
+/// entries restored from the mirror without a cached snapshot come back as placeholders until
+/// `updateSnapshot(_:)` fills them in. Timestamps are coded as fractional seconds since 1970 so
+/// rapid mutations keep a strict order.
 public actor LocalBookshelfStore {
     /// Byte budget reserved for the durable mirror (iCloud Key-Value Storage allows 1 MB per app).
     public static let durableByteLimit = 900 * 1024
 
     private let fileURL: URL?
     private let durableStore: (any LocalBookshelfDurableStore)?
+    private let durableLimitBytes: Int
     private var foldersBySourceKey: [String: LocalFavoriteFolder] = [:]
     private var durableBytesBySourceKey: [String: Int] = [:]
     private var isLoaded = false
@@ -58,7 +54,8 @@ public actor LocalBookshelfStore {
     public init(
         storageURL: URL? = nil,
         persistToDisk: Bool = true,
-        durableStore: (any LocalBookshelfDurableStore)? = nil
+        durableStore: (any LocalBookshelfDurableStore)? = nil,
+        durableByteLimit: Int = LocalBookshelfStore.durableByteLimit
     ) {
         if persistToDisk {
             self.fileURL = storageURL ?? VeneraStoragePaths.appStorageDirectory()
@@ -67,11 +64,13 @@ public actor LocalBookshelfStore {
             self.fileURL = nil
         }
         self.durableStore = durableStore
+        self.durableLimitBytes = durableByteLimit
     }
 
     // MARK: - Reads
 
-    /// Saved comics of one source folder, most recently added first.
+    /// Saved comics of one source folder, most recently added first. Entries still waiting for
+    /// their snapshot come back as placeholders whose title is the comic ID.
     public func comics(sourceKey: String) async throws -> [Comic] {
         try await ensureLoaded()
         return foldersBySourceKey[sourceKey]?.entries.map(\.comic) ?? []
@@ -85,6 +84,14 @@ public actor LocalBookshelfStore {
     public func count(sourceKey: String) async throws -> Int {
         try await ensureLoaded()
         return foldersBySourceKey[sourceKey]?.entries.count ?? 0
+    }
+
+    /// Comic IDs whose title/cover still have to be fetched from the source.
+    public func pendingHydrationIDs(sourceKey: String) async throws -> [String] {
+        try await ensureLoaded()
+        return foldersBySourceKey[sourceKey]?.entries
+            .filter { !$0.isHydrated }
+            .map(\.comic.id) ?? []
     }
 
     // MARK: - Mutations
@@ -105,13 +112,28 @@ public actor LocalBookshelfStore {
             let projectedBytes = durableBytesBySourceKey.values.reduce(0, +)
                 - (durableBytesBySourceKey[comic.sourceKey] ?? 0)
                 + payload.count
-            guard projectedBytes <= Self.durableByteLimit else {
-                throw AppError.localBookshelfFull(limitBytes: Self.durableByteLimit)
+            guard projectedBytes <= durableLimitBytes else {
+                throw AppError.localBookshelfFull(limitBytes: durableLimitBytes)
             }
             durableStore.setFolderPayload(payload, forSourceKey: comic.sourceKey)
             durableBytesBySourceKey[comic.sourceKey] = payload.count
         }
 
+        foldersBySourceKey[comic.sourceKey] = folder
+        try persistFile()
+    }
+
+    /// Replaces a placeholder restored from the mirror with the snapshot fetched from its source.
+    /// The durable mirror is untouched because the stored IDs do not change.
+    public func updateSnapshot(_ comic: Comic) async throws {
+        try await ensureLoaded()
+        guard var folder = foldersBySourceKey[comic.sourceKey],
+              let index = folder.entries.firstIndex(where: { $0.comic.id == comic.id }),
+              !folder.entries[index].isHydrated else {
+            return
+        }
+        folder.entries[index].comic = comic
+        folder.entries[index].isHydrated = true
         foldersBySourceKey[comic.sourceKey] = folder
         try persistFile()
     }
@@ -179,7 +201,7 @@ public actor LocalBookshelfStore {
                 guard let mirrored = try? Self.decodePayload(data) else { continue }
                 if let existing = loaded[sourceKey] {
                     if mirrored.updatedAt > existing.updatedAt {
-                        loaded[sourceKey] = mirrored
+                        loaded[sourceKey] = Self.merging(mirrored: mirrored, cachedEntries: existing.entries)
                         fileNeedsWrite = true
                     } else if existing.updatedAt > mirrored.updatedAt {
                         mirrorKeysToPush.insert(sourceKey)
@@ -215,7 +237,7 @@ public actor LocalBookshelfStore {
             guard let folder = foldersBySourceKey[sourceKey],
                   let payload = try? Self.encodePayload(for: folder) else { continue }
             let projectedBytes = durableBytesBySourceKey.values.reduce(0, +) + payload.count
-            guard projectedBytes <= Self.durableByteLimit else { continue }
+            guard projectedBytes <= durableLimitBytes else { continue }
             durableStore?.setFolderPayload(payload, forSourceKey: sourceKey)
             durableBytesBySourceKey[sourceKey] = payload.count
         }
@@ -257,19 +279,30 @@ public actor LocalBookshelfStore {
         }
     }
 
+    /// Mirror order wins; IDs that already have a cached snapshot keep it instead of a placeholder.
+    private static func merging(
+        mirrored: LocalFavoriteFolder,
+        cachedEntries: [LocalFavoriteEntry]
+    ) -> LocalFavoriteFolder {
+        var cachedByID: [String: LocalFavoriteEntry] = [:]
+        for entry in cachedEntries where entry.isHydrated {
+            cachedByID[entry.comic.id] = entry
+        }
+        let entries = mirrored.entries.map { placeholder in
+            cachedByID[placeholder.comic.id] ?? placeholder
+        }
+        return LocalFavoriteFolder(
+            sourceKey: mirrored.sourceKey,
+            updatedAt: mirrored.updatedAt,
+            entries: entries
+        )
+    }
+
     private static func encodePayload(for folder: LocalFavoriteFolder) throws -> Data {
         let payload = LocalFavoriteFolderPayload(
             sourceKey: folder.sourceKey,
             updatedAt: folder.updatedAt,
-            records: folder.entries.map { entry in
-                LocalFavoriteRecord(
-                    id: entry.comic.id,
-                    title: entry.comic.title,
-                    cover: entry.comic.cover,
-                    subtitle: entry.comic.subtitle,
-                    addedAt: entry.addedAt
-                )
-            }
+            ids: folder.entries.map(\.comic.id)
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
@@ -280,16 +313,10 @@ public actor LocalBookshelfStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
         let payload = try decoder.decode(LocalFavoriteFolderPayload.self, from: data)
-        let entries = payload.records.map { record in
+        let entries = payload.ids.map { id in
             LocalFavoriteEntry(
-                comic: Comic(
-                    id: record.id,
-                    sourceKey: payload.sourceKey,
-                    title: record.title,
-                    cover: record.cover,
-                    subtitle: record.subtitle
-                ),
-                addedAt: record.addedAt
+                comic: Comic(id: id, sourceKey: payload.sourceKey, title: id, cover: ""),
+                isHydrated: false
             )
         }
         return LocalFavoriteFolder(
