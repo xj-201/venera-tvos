@@ -93,9 +93,6 @@ public final class AppViewModel {
 
     public var selectedTab: AppTab = .discover
     public var isInitialized: Bool = false
-    /// 启动时首次源扫描（`initialize` → `refreshSources`）是否已完成。
-    /// 各页签用它区分「尚未加载完」与「真的没有安装源」，避免启动时闪现添加源引导页。
-    public private(set) var isSourceListLoaded: Bool = false
     public var isLoading: Bool = false
     public var allSources: [ComicSourceDescriptor] = []
     public var activeSources: [ComicSourceDescriptor] = []
@@ -328,7 +325,6 @@ public final class AppViewModel {
         }
 
         await refreshSources()
-        isSourceListLoaded = true
         await historyViewModel.load()
         await settingsViewModel.performAutomaticCacheCleanup(force: false)
     }
