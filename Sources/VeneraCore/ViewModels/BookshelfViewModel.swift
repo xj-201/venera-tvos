@@ -1,22 +1,29 @@
 import Foundation
 import Observation
 
-/// ViewModel managing per-source account bookshelves (`ComicSource.favorites != nil`).
+/// ViewModel managing per-source account bookshelves (`ComicSource.favorites != nil`)
+/// plus the local bookshelf used by sources without account favorites.
 ///
-/// Strictly implements per-source remote account favorites (single-folder and multi-folder)
-/// and account authentication (`password`, `cookies`, or LAN QR `webviewCompanion`).
-/// Cross-source local bookshelves are intentionally omitted.
+/// Remote sources keep their account-bound favorites (single-folder and multi-folder) and
+/// authentication (`password`, `cookies`, or LAN QR `webviewCompanion`). Enabled sources that
+/// declare no `favorites` occupy one folder each inside the local bookshelf instead.
 @MainActor
 @Observable
 public final class BookshelfViewModel {
     private let sourceManager: ComicSourceManager
     private let favoriteStatusStore: FavoriteStatusStore?
+    private let localBookshelfStore: LocalBookshelfStore?
 
     // MARK: - Sources & Selection
 
     public var favoriteSources: [ComicSourceDescriptor] = []
+    /// Enabled sources without account favorites; each occupies one folder in the local bookshelf.
+    public private(set) var localBookshelfSources: [ComicSourceDescriptor] = []
+    public private(set) var isLocalBookshelfSelected: Bool = false
     public var selectedSourceKey: String?
     public var authStateBySource: [String: AccountAuthState] = [:]
+
+    public var hasLocalBookshelf: Bool { !localBookshelfSources.isEmpty }
 
     public var selectedSource: ComicSourceDescriptor? {
         guard let selectedSourceKey else { return nil }
@@ -77,17 +84,29 @@ public final class BookshelfViewModel {
 
     public init(
         sourceManager: ComicSourceManager,
-        favoriteStatusStore: FavoriteStatusStore? = nil
+        favoriteStatusStore: FavoriteStatusStore? = nil,
+        localBookshelfStore: LocalBookshelfStore? = nil
     ) {
         self.sourceManager = sourceManager
         self.favoriteStatusStore = favoriteStatusStore
+        self.localBookshelfStore = localBookshelfStore
     }
 
     // MARK: - Source Management
 
     public func updateSources(_ enabledSources: [ComicSourceDescriptor]) async {
         favoriteSources = enabledSources.filter(\.supportsFavorites)
+        localBookshelfSources = enabledSources.filter { !$0.supportsFavorites }
         refreshAuthStates()
+
+        if isLocalBookshelfSelected {
+            if hasLocalBookshelf {
+                await loadLocalFolders(autoSelectFirst: true)
+                return
+            }
+            isLocalBookshelfSelected = false
+            clearContentState()
+        }
 
         if let currentKey = selectedSourceKey,
            favoriteSources.contains(where: { $0.key == currentKey }) {
@@ -96,6 +115,8 @@ public final class BookshelfViewModel {
 
         if let first = favoriteSources.first {
             await selectSource(first.key)
+        } else if hasLocalBookshelf {
+            await selectLocalBookshelf()
         } else {
             selectionGeneration &+= 1
             selectedSourceKey = nil
@@ -121,6 +142,7 @@ public final class BookshelfViewModel {
     public func selectSource(_ sourceKey: String) async {
         guard let source = favoriteSources.first(where: { $0.key == sourceKey }) else { return }
         selectionGeneration &+= 1
+        isLocalBookshelfSelected = false
         selectedSourceKey = source.key
         clearAuthInputs()
         clearContentState()
@@ -129,6 +151,18 @@ public final class BookshelfViewModel {
         if isSelectedSourceLoggedIn {
             await loadBookshelfContent(refresh: true)
         }
+    }
+
+    /// Switches to the local bookshelf, where every enabled source without account favorites
+    /// occupies one folder.
+    public func selectLocalBookshelf() async {
+        guard hasLocalBookshelf else { return }
+        selectionGeneration &+= 1
+        isLocalBookshelfSelected = true
+        selectedSourceKey = nil
+        clearAuthInputs()
+        clearContentState()
+        await loadLocalFolders(autoSelectFirst: true)
     }
 
     // MARK: - Account Authentication
@@ -243,6 +277,14 @@ public final class BookshelfViewModel {
     // MARK: - Bookshelf Content Loading (Single-Folder & Multi-Folder)
 
     public func loadBookshelfContent(refresh: Bool = false) async {
+        if isLocalBookshelfSelected {
+            if refresh {
+                contentErrorMessage = nil
+            }
+            await loadLocalFolders(autoSelectFirst: true)
+            return
+        }
+
         guard let source = selectedSource, let favConfig = source.favorites else { return }
         guard isSelectedSourceLoggedIn else {
             clearContentState()
@@ -323,6 +365,11 @@ public final class BookshelfViewModel {
     }
 
     public func loadComicsForCurrentSelection(refresh: Bool = false) async {
+        if isLocalBookshelfSelected {
+            await loadLocalComics(refresh: refresh)
+            return
+        }
+
         guard let source = selectedSource, let favConfig = source.favorites else { return }
         if favConfig.multiFolder && selectedFolder == nil {
             comics = []
@@ -454,6 +501,10 @@ public final class BookshelfViewModel {
 
     @discardableResult
     public func removeFavorite(comic: Comic) async -> Bool {
+        if isLocalBookshelfSelected {
+            return await removeLocalFavorite(comic: comic)
+        }
+
         guard let source = selectedSource,
               source.favorites?.supportsAddOrRemove == true else {
             return false
@@ -548,6 +599,83 @@ public final class BookshelfViewModel {
                 selectedFolder = nil
             }
             await loadFolders(autoSelectFirst: true)
+            return true
+        } catch {
+            contentErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    // MARK: - Local Bookshelf (sources without account favorites)
+
+    /// Rebuilds local folders from the enabled sources lacking account favorites, keeping the
+    /// current folder when it still exists.
+    private func loadLocalFolders(autoSelectFirst: Bool) async {
+        let localFolders = localBookshelfSources.map {
+            FavoriteFolder(id: $0.key, name: $0.name, sourceKey: $0.key)
+        }
+        folders = localFolders
+
+        if let currentFolder = selectedFolder,
+           let matching = localFolders.first(where: { $0.id == currentFolder.id }) {
+            selectedFolder = matching
+            await loadComicsForCurrentSelection(refresh: true)
+        } else if autoSelectFirst, let first = localFolders.first {
+            selectedFolder = first
+            await loadComicsForCurrentSelection(refresh: true)
+        } else {
+            selectedFolder = nil
+            comics = []
+        }
+    }
+
+    private func loadLocalComics(refresh: Bool) async {
+        guard let folder = selectedFolder, let localBookshelfStore else {
+            comics = []
+            return
+        }
+
+        if refresh {
+            comics = []
+            contentErrorMessage = nil
+        }
+
+        let generation = selectionGeneration
+        let targetFolderID = folder.id
+        isLoadingComics = true
+        defer {
+            if selectionGeneration == generation {
+                isLoadingComics = false
+            }
+        }
+
+        do {
+            let loaded = try await localBookshelfStore.comics(sourceKey: folder.sourceKey)
+            guard selectionGeneration == generation,
+                  isLocalBookshelfSelected,
+                  selectedFolder?.id == targetFolderID else {
+                return
+            }
+            comics = loaded
+            favoriteStatusStore?.replaceSourceFavorites(loaded, sourceKey: folder.sourceKey)
+        } catch {
+            guard selectionGeneration == generation, isLocalBookshelfSelected else { return }
+            contentErrorMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    private func removeLocalFavorite(comic: Comic) async -> Bool {
+        guard let localBookshelfStore else { return false }
+
+        isMutatingRemote = true
+        contentErrorMessage = nil
+        defer { isMutatingRemote = false }
+
+        do {
+            try await localBookshelfStore.remove(comicId: comic.id, sourceKey: comic.sourceKey)
+            comics.removeAll { $0.id == comic.id && $0.sourceKey == comic.sourceKey }
+            favoriteStatusStore?.setFavorited(false, comic: comic)
             return true
         } catch {
             contentErrorMessage = error.localizedDescription

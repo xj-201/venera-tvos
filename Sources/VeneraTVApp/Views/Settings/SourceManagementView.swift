@@ -18,6 +18,7 @@ struct SourceManagementView: View {
 
     @State private var importURLString = ""
     @State private var pendingDeleteSource: ComicSourceDescriptor?
+    @State private var pendingDeleteLocalCount: Int?
     @State private var isSourceOrderPresented = false
     private typealias SourceManagementFocusID = TVRowFocusItem<SourceManagementFocusRow>
     @FocusState private var focusedItem: SourceManagementFocusID?
@@ -94,8 +95,21 @@ struct SourceManagementView: View {
                 }
             }
         } message: {
-            Text("将移除「\(pendingDeleteSource?.name ?? "")」及其本地凭据与设置数据。")
+            Text(deleteConfirmationMessage)
         }
+    }
+
+    private var deleteConfirmationMessage: String {
+        guard let target = pendingDeleteSource else { return "" }
+        var message = "将移除「\(target.name)」及其本地凭据与设置数据。"
+        if !target.supportsFavorites {
+            if let count = pendingDeleteLocalCount, count > 0 {
+                message += "\n该源在本地书架中的 \(count) 本收藏漫画也会一并移除。"
+            } else {
+                message += "\n该源在本地书架中的收藏漫画也会一并移除。"
+            }
+        }
+        return message
     }
 
     private var importHeaderSection: some View {
@@ -331,6 +345,10 @@ struct SourceManagementView: View {
 
                     Button(role: .destructive) {
                         pendingDeleteSource = source
+                        pendingDeleteLocalCount = nil
+                        Task {
+                            pendingDeleteLocalCount = await viewModel.localFavoriteCount(sourceKey: source.key)
+                        }
                     } label: {
                         Image(systemName: "trash")
                     }
