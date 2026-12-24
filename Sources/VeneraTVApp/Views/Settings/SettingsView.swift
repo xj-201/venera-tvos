@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 import VeneraCore
 
 /// Navigation routes inside the Settings tab.
@@ -228,8 +231,8 @@ struct SettingsView: View {
         ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    Text(selectedCategory.title)
-                        .font(.title2.weight(.bold))
+                    Color.clear
+                        .frame(height: 1)
                         .id("settings-detail-top")
 
                     if let status = viewModel.statusMessage, !status.isEmpty {
@@ -547,7 +550,7 @@ struct SettingsView: View {
         let range = ComicListDisplayPreferences.allowedColumnsRange
 
         return VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 18) {
                 Text("每行显示漫画数量")
                     .font(.headline)
 
@@ -562,8 +565,13 @@ struct SettingsView: View {
                 ) { delta in
                     viewModel.setListColumnsPerRow(viewModel.listColumnsPerRow + delta)
                 }
+
+                Spacer()
             }
             .tvFullWidthFocusSection()
+
+            Text("卡片标题下方展示字段（最多选择 \(ComicListDisplayPreferences.maxSelectedFields) 项，已选 \(activeFields.count)/\(ComicListDisplayPreferences.maxSelectedFields)）")
+                .font(.headline)
 
             listSourceSelectorView
 
@@ -572,9 +580,6 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 12) {
-                Text("卡片标题下方展示字段（最多选择 \(ComicListDisplayPreferences.maxSelectedFields) 项，已选 \(activeFields.count)/\(ComicListDisplayPreferences.maxSelectedFields)）")
-                    .font(.headline)
-
                 Text("「列表直出」零额外请求；带有「需额外加载详情 / 可能触发风控」的字段会逐卡请求详情接口。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -709,7 +714,7 @@ struct SettingsView: View {
                     viewModel.resetAllPerSourceListDisplayFields()
                     appViewModel.showToast("已清除所有漫画源定制，全部使用全局设置")
                 } label: {
-                    Label("使用全局设置", systemImage: "globe")
+                    Label("全局设置", systemImage: "globe")
                 }
                 .buttonStyle(TVPillButtonStyle())
                 .focused($focusedItem, equals: SettingsFocusID(row: .listReset, index: 0, id: "list-apply-global"))
@@ -962,7 +967,7 @@ struct SettingsView: View {
                 Button(role: .destructive) {
                     isClearCacheAlertPresented = true
                 } label: {
-                    Label("清空全部缓存", systemImage: "trash")
+                    Label("清空缓存", systemImage: "trash")
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -996,62 +1001,90 @@ struct SettingsView: View {
             }
             .tvFullWidthFocusSection()
 
-            HStack(spacing: 12) {
-                Text("自动清理上限：")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 228, alignment: .leading)
-
-                ForEach(Array(sizePresets.enumerated()), id: \.element) { idx, mb in
-                    Button {
-                        Task { await viewModel.setMaxCacheSizeMB(mb) }
-                    } label: {
-                        Text("\(mb) MB")
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(TVPillButtonStyle(
-                        isSelected: viewModel.maxCacheSizeMB == mb,
-                        tint: .blue,
-                        horizontalPadding: 18
-                    ))
-                    .focused($focusedItem, equals: SettingsFocusID(row: .cachePresets, index: idx, id: "\(mb)"))
+            cacheNodeSliderRow(
+                title: "自动清理上限：",
+                presets: sizePresets,
+                selectedValue: viewModel.maxCacheSizeMB,
+                valueText: { "\($0) MB" },
+                focusID: SettingsFocusID(row: .cachePresets, index: 0, id: "cache-size-slider"),
+                onSelect: { mb in
+                    Task { await viewModel.setMaxCacheSizeMB(mb) }
                 }
-
-                Spacer()
-            }
-            .tvFullWidthFocusSection()
+            )
 
             if viewModel.autoClearCacheEnabled {
-                HStack(spacing: 12) {
-                    Text("自动清理间隔：")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .frame(minWidth: 228, alignment: .leading)
-
-                    ForEach(Array(agePresets.enumerated()), id: \.element) { idx, days in
-                        Button {
-                            Task { await viewModel.setCacheMaxAgeDays(days) }
-                        } label: {
-                            Text("\(days) 天")
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .buttonStyle(TVPillButtonStyle(isSelected: viewModel.cacheMaxAgeDays == days, tint: .blue))
-                        .focused($focusedItem, equals: SettingsFocusID(row: .cacheRetentionPresets, index: idx, id: "\(days)"))
+                cacheNodeSliderRow(
+                    title: "自动清理间隔：",
+                    presets: agePresets,
+                    selectedValue: viewModel.cacheMaxAgeDays,
+                    valueText: { "\($0) 天" },
+                    focusID: SettingsFocusID(row: .cacheRetentionPresets, index: 0, id: "cache-age-slider"),
+                    onSelect: { days in
+                        Task { await viewModel.setCacheMaxAgeDays(days) }
                     }
-
-                    Spacer()
-                }
-                .tvFullWidthFocusSection()
+                )
             }
         }
         .padding(28)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func cacheNodeSliderRow(
+        title: String,
+        presets: [Int],
+        selectedValue: Int,
+        valueText: @escaping (Int) -> String,
+        focusID: SettingsFocusID,
+        onSelect: @escaping (Int) -> Void
+    ) -> some View {
+        let selectedIndex = presets.firstIndex(of: selectedValue) ?? 0
+        let maxIndex = max(1, presets.count - 1)
+
+        return HStack(spacing: 16) {
+            Text(title)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 228, alignment: .leading)
+
+            VStack(spacing: 8) {
+                Slider(
+                    value: Binding(
+                        get: { Double(selectedIndex) },
+                        set: { newValue in
+                            let idx = min(max(Int(newValue.rounded()), 0), presets.count - 1)
+                            guard presets.indices.contains(idx), presets[idx] != selectedValue else { return }
+                            onSelect(presets[idx])
+                        }
+                    ),
+                    in: 0...Double(maxIndex),
+                    step: 1
+                )
+                .tint(.blue)
+                .focused($focusedItem, equals: focusID)
+
+                HStack(spacing: 0) {
+                    ForEach(Array(presets.enumerated()), id: \.offset) { idx, value in
+                        VStack(spacing: 4) {
+                            Circle()
+                                .fill(idx == selectedIndex ? Color.blue : Color.white.opacity(0.4))
+                                .frame(width: 6, height: 6)
+                            Text(valueText(value))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(idx == selectedIndex ? Color.blue : Color.secondary)
+                        }
+                        if idx != presets.count - 1 {
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .tvFullWidthFocusSection()
     }
 
     // MARK: - Category 5: 说明显示
@@ -1089,16 +1122,46 @@ struct SettingsView: View {
     // MARK: - Category 6: 关于
 
     private var aboutSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Venera tvOS 纯在线漫画阅读器")
-                .font(.headline)
-            Text("原生复用 Venera .js 漫画源与 assets/init.js 运行时；专注大屏在线浏览、聚合搜索、源内账号书架、评论互动与 4K 在线阅读。网络请求使用系统路由网络。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Venera tvOS 纯在线漫画阅读器")
+                    .font(.headline)
+                Text("原生复用 Venera .js 漫画源与 assets/init.js 运行时；专注大屏在线浏览、聚合搜索、源内账号书架、评论互动与 4K 在线阅读。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(alignment: .top, spacing: 40) {
+                aboutQRCodeCard(title: "本项目仓库", urlString: "https://github.com/xj-201/venera-tvos")
+                aboutQRCodeCard(title: "上游 Venera 仓库", urlString: "https://github.com/venera-app/venera")
+                Spacer()
+            }
         }
         .padding(28)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func aboutQRCodeCard(title: String, urlString: String) -> some View {
+        VStack(spacing: 10) {
+            #if canImport(UIKit)
+            if let pngData = LANCompanionServer.generateQRCodePNG(from: urlString, scale: 8),
+               let uiImage = UIImage(data: pngData) {
+                Image(uiImage: uiImage)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 200, height: 200)
+                    .padding(12)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+            }
+            #endif
+            Text(title)
+                .font(.callout.weight(.semibold))
+            Text(urlString.replacingOccurrences(of: "https://", with: ""))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func bannerView(message: String, tint: Color, systemImage: String) -> some View {
@@ -1197,17 +1260,9 @@ struct SettingsView: View {
         case .cacheAutoToggle:
             return SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle")
         case .cachePresets:
-            let sizePresets = SettingsViewModel.allowedCacheMaxSizeMBPresets
-            if let idx = sizePresets.firstIndex(of: viewModel.maxCacheSizeMB) {
-                return SettingsFocusID(row: .cachePresets, index: idx, id: "\(sizePresets[idx])")
-            }
-            return SettingsFocusID(row: .cachePresets, index: 0, id: "\(sizePresets[0])")
+            return SettingsFocusID(row: .cachePresets, index: 0, id: "cache-size-slider")
         case .cacheRetentionPresets:
-            let agePresets = SettingsViewModel.allowedCacheMaxAgeDaysPresets
-            if let idx = agePresets.firstIndex(of: viewModel.cacheMaxAgeDays) {
-                return SettingsFocusID(row: .cacheRetentionPresets, index: idx, id: "\(agePresets[idx])")
-            }
-            return SettingsFocusID(row: .cacheRetentionPresets, index: 0, id: "\(agePresets[0])")
+            return SettingsFocusID(row: .cacheRetentionPresets, index: 0, id: "cache-age-slider")
         case .helperCaptionsToggle:
             return SettingsFocusID(row: .helperCaptionsToggle, index: 0, id: "helper-captions-toggle")
         }
