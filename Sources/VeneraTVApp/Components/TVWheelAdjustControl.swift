@@ -141,21 +141,16 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
                 TVWheelSoundPlayer.shared.playStepTick()
             },
             onFocusChanged: { focused in
+                // 只同步“聚焦到本控件”的情况；离开控件不再自动退出编辑态，
+                // 编辑态只由 select / 返回键显式退出，避免连续滑动时中途散焦。
                 if focused {
                     if focusBinding.wrappedValue != focusID {
                         focusBinding.wrappedValue = focusID
                     }
-                } else if isEditing {
-                    isEditing = false
                 }
             }
         )
         .frame(height: 62)
-        .onChange(of: focusBinding.wrappedValue) { _, newFocus in
-            if isEditing && newFocus != nil && newFocus != focusID {
-                isEditing = false
-            }
-        }
         .onDisappear {
             isEditing = false
         }
@@ -385,6 +380,12 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         let nowFocused = isFocused
+        // 编辑态下焦点必须锁定在本控件：连续上滑若被系统抢走焦点（例如滑到悬浮胶囊），
+        // 立即把焦点拉回并继续保持编辑态，只有 select / 返回键才能退出。
+        if isEditing && !nowFocused {
+            requestFocus()
+            return
+        }
         coordinator.addCoordinatedAnimations({
             self.updateAppearance(animated: false)
         }, completion: nil)
