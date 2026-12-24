@@ -771,6 +771,7 @@ struct SourceBookshelfView: View {
             }
             .padding(.horizontal, TVLayout.horizontalPadding)
             .padding(.vertical, TVLayout.verticalPadding)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
         .toolbar(.hidden, for: .navigationBar)
     }
