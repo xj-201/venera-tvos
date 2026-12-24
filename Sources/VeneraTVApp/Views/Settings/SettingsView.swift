@@ -577,7 +577,7 @@ struct SettingsView: View {
 
                 TVWheelAdjustButton(
                     title: nil,
-                    valueText: "\(viewModel.listColumnsPerRow)",
+                    valueText: "\(viewModel.listColumnsPerRow) 本",
                     canDecrement: viewModel.listColumnsPerRow > range.lowerBound,
                     canIncrement: viewModel.listColumnsPerRow < range.upperBound,
                     tint: .blue,
@@ -591,8 +591,13 @@ struct SettingsView: View {
             }
             .tvFullWidthFocusSection()
 
-            Text("卡片标题下方展示字段（最多选择 \(ComicListDisplayPreferences.maxSelectedFields) 项，已选 \(activeFields.count)/\(ComicListDisplayPreferences.maxSelectedFields)）")
-                .font(.headline)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("卡片标题下方展示字段")
+                    .font(.headline)
+                Text("最多选择 \(ComicListDisplayPreferences.maxSelectedFields) 项，已选 \(activeFields.count)/\(ComicListDisplayPreferences.maxSelectedFields)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             listSourceSelectorView
 
