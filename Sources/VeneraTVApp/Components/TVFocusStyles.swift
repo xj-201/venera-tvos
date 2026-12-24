@@ -383,7 +383,7 @@ extension View {
     }
 }
 
-/// tvOS-style vertical knob switch (capsule track + white circular knob), replacing text on/off pills.
+/// tvOS-style horizontal knob switch (capsule track + white circular knob), replacing text on/off pills.
 struct TVKnobSwitch: View {
     @Binding var isOn: Bool
     var tint: Color = .blue
@@ -393,7 +393,7 @@ struct TVKnobSwitch: View {
             isOn.toggle()
         } label: {
             Color.clear
-                .frame(width: 48, height: 84)
+                .frame(width: 84, height: 48)
         }
         .buttonStyle(TVKnobSwitchStyle(isOn: isOn, tint: tint))
     }
@@ -414,7 +414,7 @@ private struct TVKnobSwitchStyle: ButtonStyle {
                 Capsule()
                     .strokeBorder(isFocused ? Color.white : Color.white.opacity(0.22), lineWidth: isFocused ? 3 : 1)
             )
-            .overlay(alignment: isOn ? .top : .bottom) {
+            .overlay(alignment: isOn ? .leading : .trailing) {
                 Circle()
                     .fill(Color.white)
                     .frame(width: 36, height: 36)
