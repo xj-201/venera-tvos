@@ -950,120 +950,135 @@ struct SettingsView: View {
     // MARK: - Category 4: 缓存管理
 
     private var cacheManagementSection: some View {
-        let sizePresets = SettingsViewModel.allowedCacheMaxSizeMBPresets
-        let agePresets = SettingsViewModel.allowedCacheMaxAgeDaysPresets
         let maxBytes = max(1, viewModel.maxCacheSizeBytes)
         let usageRatio = min(1.0, max(0.0, Double(viewModel.cacheUsageBytes) / Double(maxBytes)))
 
         return VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 28) {
-                CacheUsagePieChartView(
-                    usageRatio: usageRatio,
-                    usedText: viewModel.formattedCacheUsage,
-                    lastCleanupText: viewModel.formattedLastCacheCleanup
-                )
-
-                Spacer()
-
-                Button(role: .destructive) {
-                    isClearCacheAlertPresented = true
-                } label: {
-                    Label("清空缓存", systemImage: "trash")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .buttonStyle(TVPillButtonStyle(tint: .red))
-                .focused($focusedItem, equals: SettingsFocusID(row: .cacheActions, index: 0, id: "clear-cache"))
-            }
-            .tvFullWidthFocusSection()
-
-            HStack(spacing: 12) {
-                Text("自动清理缓存：")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 228, alignment: .leading)
-
-                Button {
-                    Task {
-                        await viewModel.setAutoClearCacheEnabled(!viewModel.autoClearCacheEnabled)
-                    }
-                } label: {
-                    Label(
-                        viewModel.autoClearCacheEnabled ? "已开启" : "已关闭",
-                        systemImage: viewModel.autoClearCacheEnabled ? "checkmark.circle.fill" : "pause.circle"
-                    )
-                }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.autoClearCacheEnabled, tint: .blue))
-                .focused($focusedItem, equals: SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle"))
-
-                Spacer()
-            }
-            .tvFullWidthFocusSection()
-
-            HStack(spacing: 12) {
-                Text("自动清理上限：")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 228, alignment: .leading)
-
-                ForEach(Array(sizePresets.enumerated()), id: \.element) { idx, mb in
-                    Button {
-                        Task { await viewModel.setMaxCacheSizeMB(mb) }
-                    } label: {
-                        Text("\(mb) MB")
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(TVPillButtonStyle(
-                        isSelected: viewModel.maxCacheSizeMB == mb,
-                        tint: .blue,
-                        horizontalPadding: 18,
-                        minWidth: 140
-                    ))
-                    .focused($focusedItem, equals: SettingsFocusID(row: .cachePresets, index: idx, id: "\(mb)"))
-                }
-
-                Spacer()
-            }
-            .tvFullWidthFocusSection()
+            cacheSummaryRow(usageRatio: usageRatio)
+            cacheAutoClearRow
+            cacheSizePresetsRow
 
             if viewModel.autoClearCacheEnabled {
-                HStack(spacing: 12) {
-                    Text("自动清理间隔：")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .frame(minWidth: 228, alignment: .leading)
-
-                    ForEach(Array(agePresets.enumerated()), id: \.element) { idx, days in
-                        Button {
-                            Task { await viewModel.setMaxCacheAgeDays(days) }
-                        } label: {
-                            Text("\(days) 天")
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .buttonStyle(TVPillButtonStyle(
-                            isSelected: viewModel.cacheMaxAgeDays == days,
-                            tint: .blue,
-                            horizontalPadding: 18,
-                            minWidth: 140
-                        ))
-                        .focused($focusedItem, equals: SettingsFocusID(row: .cacheRetentionPresets, index: idx, id: "\(days)"))
-                    }
-
-                    Spacer()
-                }
-                .tvFullWidthFocusSection()
+                cacheAgePresetsRow
             }
         }
         .padding(28)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func cacheSummaryRow(usageRatio: Double) -> some View {
+        HStack(spacing: 28) {
+            CacheUsagePieChartView(
+                usageRatio: usageRatio,
+                usedText: viewModel.formattedCacheUsage,
+                lastCleanupText: viewModel.formattedLastCacheCleanup
+            )
+
+            Spacer()
+
+            Button(role: .destructive) {
+                isClearCacheAlertPresented = true
+            } label: {
+                Label("清空缓存", systemImage: "trash")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(TVPillButtonStyle(tint: .red))
+            .focused($focusedItem, equals: SettingsFocusID(row: .cacheActions, index: 0, id: "clear-cache"))
+        }
+        .tvFullWidthFocusSection()
+    }
+
+    private var cacheAutoClearRow: some View {
+        let isEnabled = viewModel.autoClearCacheEnabled
+        let title = isEnabled ? "已开启" : "已关闭"
+        let icon = isEnabled ? "checkmark.circle.fill" : "pause.circle"
+
+        return HStack(spacing: 12) {
+            cacheRowLabel("自动清理缓存：")
+
+            Button {
+                Task {
+                    await viewModel.setAutoClearCacheEnabled(!isEnabled)
+                }
+            } label: {
+                Label(title, systemImage: icon)
+            }
+            .buttonStyle(TVPillButtonStyle(isSelected: isEnabled, tint: .blue))
+            .focused($focusedItem, equals: SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle"))
+
+            Spacer()
+        }
+        .tvFullWidthFocusSection()
+    }
+
+    private var cacheSizePresetsRow: some View {
+        let presets = SettingsViewModel.allowedCacheMaxSizeMBPresets
+        return HStack(spacing: 12) {
+            cacheRowLabel("自动清理上限：")
+
+            ForEach(Array(presets.enumerated()), id: \.element) { idx, mb in
+                cachePresetButton(
+                    title: "\(mb) MB",
+                    isSelected: viewModel.maxCacheSizeMB == mb,
+                    focusID: SettingsFocusID(row: .cachePresets, index: idx, id: "\(mb)")
+                ) {
+                    Task { await viewModel.setMaxCacheSizeMB(mb) }
+                }
+            }
+
+            Spacer()
+        }
+        .tvFullWidthFocusSection()
+    }
+
+    private var cacheAgePresetsRow: some View {
+        let presets = SettingsViewModel.allowedCacheMaxAgeDaysPresets
+        return HStack(spacing: 12) {
+            cacheRowLabel("自动清理间隔：")
+
+            ForEach(Array(presets.enumerated()), id: \.element) { idx, days in
+                cachePresetButton(
+                    title: "\(days) 天",
+                    isSelected: viewModel.cacheMaxAgeDays == days,
+                    focusID: SettingsFocusID(row: .cacheRetentionPresets, index: idx, id: "\(days)")
+                ) {
+                    Task { await viewModel.setMaxCacheAgeDays(days) }
+                }
+            }
+
+            Spacer()
+        }
+        .tvFullWidthFocusSection()
+    }
+
+    private func cacheRowLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: 228, alignment: .leading)
+    }
+
+    private func cachePresetButton(
+        title: String,
+        isSelected: Bool,
+        focusID: SettingsFocusID,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(TVPillButtonStyle(
+            isSelected: isSelected,
+            tint: .blue,
+            horizontalPadding: 18,
+            minWidth: 140
+        ))
+        .focused($focusedItem, equals: focusID)
     }
 
     // MARK: - Category 5: 说明显示
