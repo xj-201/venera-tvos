@@ -1075,8 +1075,8 @@ struct SettingsView: View {
         .buttonStyle(TVPillButtonStyle(
             isSelected: isSelected,
             tint: .blue,
-            horizontalPadding: 18,
-            minWidth: 140
+            horizontalPadding: 0,
+            minWidth: 160
         ))
         .focused($focusedItem, equals: focusID)
     }
