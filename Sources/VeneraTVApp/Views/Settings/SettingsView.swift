@@ -102,6 +102,7 @@ struct SettingsView: View {
             HStack(alignment: .top, spacing: 44) {
                 sidebarNavigation
                     .frame(width: 360)
+                    .padding(.top, 43)
                     .focusSection()
                     .focusScope(sidebarFocusScope)
 
