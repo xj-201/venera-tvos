@@ -20,15 +20,13 @@ struct OnlineReaderView: View {
 
     @State private var isChapterPickerPresented = false
     @State private var isChapterCommentsPresented = false
+    @State private var isCommentComposerFocused = false
+    @State private var isCommentComposerAvailable = false
+    @State private var commentComposerFocusRequestID = 0
     @State private var isJogOverlayVisible = false
     @State private var jogHideTask: Task<Void, Never>?
     @State private var isZoomed = false
     @State private var zoomPanOffset: CGSize = .zero
-    /// WP-12：单击已登记、正在等待双击判定的非阻塞提示状态。
-    /// `selectPendingProgress` 由 0 走到 1，正好覆盖双击判定窗口。
-    @State private var isSelectPending = false
-    @State private var selectPendingProgress: CGFloat = 0
-    @State private var selectPendingTask: Task<Void, Never>?
     /// ORCH-02（分页模式）：解码失败占位图由子视图 `ReaderPageImageView` 的
     /// `@State decodeFailed` 驱动，此时 VM 的 pageState 仍是 `.loaded`。
     /// 子视图上报后暂存于此，与 VM 的 `.failed` 合并为统一的重试态，
@@ -118,8 +116,10 @@ struct OnlineReaderView: View {
                     appViewModel: appViewModel,
                     comic: details,
                     episodeId: chapter.chapterId,
-                    onClose: {
-                        isChapterCommentsPresented = false
+                    focusComposerRequestID: commentComposerFocusRequestID,
+                    onComposerStateChange: { available, focused in
+                        isCommentComposerAvailable = available
+                        isCommentComposerFocused = focused
                     }
                 )
                 .transition(.opacity)
@@ -138,8 +138,6 @@ struct OnlineReaderView: View {
             viewModel.toggleOverlay()
         }
         .onChange(of: viewModel.isOverlayVisible) { _, visible in
-            // HUD 打开即离开翻页语境：清掉「单击待确认」提示，避免下次关 HUD 时闪出旧状态。
-            clearSelectPending()
             if visible {
                 isJogOverlayVisible = false
                 if viewModel.isTimelinePreviewActive {
@@ -177,9 +175,6 @@ struct OnlineReaderView: View {
             }
         }
         .onChange(of: viewModel.currentPageIndex) { _, _ in
-            // 页真的翻了 = 「等待双击确认」已经结束，提示可以收掉。
-            // 这比让提示自己等满窗口更准确：连打时页面会先于窗口更新。
-            clearSelectPending()
             // 清掉已经不在当前显示页中的解码失败记录，避免旧页残留影响新页。
             decodeFailedPageIndices = decodeFailedPageIndices.intersection(
                 Set(viewModel.displayedPageIndices)
@@ -199,7 +194,13 @@ struct OnlineReaderView: View {
             if isChapterPickerPresented {
                 isChapterPickerPresented = false
             } else if isChapterCommentsPresented {
-                isChapterCommentsPresented = false
+                if isCommentComposerAvailable && !isCommentComposerFocused {
+                    commentComposerFocusRequestID += 1
+                } else {
+                    isChapterCommentsPresented = false
+                    isCommentComposerFocused = false
+                    isCommentComposerAvailable = false
+                }
             } else if viewModel.isTimelinePreviewActive {
                 viewModel.cancelTimelinePreview()
             } else if viewModel.isOverlayVisible {
@@ -219,7 +220,6 @@ struct OnlineReaderView: View {
         }
         .onDisappear {
             jogHideTask?.cancel()
-            selectPendingTask?.cancel()
             let vm = viewModel
             Task { @MainActor in
                 await vm.cleanupOnDisappear()
@@ -410,9 +410,6 @@ struct OnlineReaderView: View {
                     onConfirmTimelinePreview: {
                         resetZoom()
                         viewModel.confirmTimelinePreviewJump()
-                    },
-                    onSelectPending: { window in
-                        beginSelectPending(window: window)
                     }
                 )
                 .ignoresSafeArea()
@@ -422,9 +419,6 @@ struct OnlineReaderView: View {
                     bottomPageStatusPill(label: pageIndicatorLabel(for: indices))
                 }
 
-                if isSelectPending && !isControlsLocked && !isZoomed {
-                    selectPendingIndicator
-                }
             }
             .frame(width: canvasSize.width, height: canvasSize.height)
         }
@@ -524,9 +518,6 @@ struct OnlineReaderView: View {
                 onRetryPage: { pageIndex in
                     // ORCH-02：复用既有 retryPage(at:)，不新增加载路径。
                     viewModel.retryPage(at: pageIndex)
-                },
-                onSelectPending: { window in
-                    beginSelectPending(window: window)
                 }
             )
             .ignoresSafeArea()
@@ -535,9 +526,6 @@ struct OnlineReaderView: View {
                 bottomPageStatusPill(label: "\(viewModel.currentDisplayPageNumber) / \(viewModel.totalPages)")
             }
 
-            if isSelectPending && !isControlsLocked && !isZoomed {
-                selectPendingIndicator
-            }
         }
         #else
         ScrollView(.vertical) {
@@ -580,9 +568,6 @@ struct OnlineReaderView: View {
     // MARK: - Zoom Helpers
 
     private func toggleZoom() {
-        // 进入放大前收掉「等待双击确认」提示：它描述的是翻页等待，放大态没有这个语义。
-        // 退出放大走 resetZoom()，那里也会清。
-        clearSelectPending()
         if isZoomed {
             resetZoom()
         } else {
@@ -592,71 +577,8 @@ struct OnlineReaderView: View {
     }
 
     private func resetZoom() {
-        clearSelectPending()
         zoomPanOffset = .zero
         isZoomed = false
-    }
-
-    // MARK: - Single-Press Pending Hint (WP-12)
-
-    /// 单击已登记、正在等待双击判定。**纯视觉**反馈：不可聚焦、不拦截按键、
-    /// 不阻塞翻页，窗口结束后提示自动消失。
-    private func beginSelectPending(window: Double) {
-        selectPendingTask?.cancel()
-        // 先把进度归零（无动画），再动画走到满：否则连打时圆环会从上一轮的满值
-        // 直接停在新的一轮，看起来像「卡住了」。
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            selectPendingProgress = 0
-        }
-        isSelectPending = true
-        withAnimation(.linear(duration: max(0.05, window))) {
-            selectPendingProgress = 1
-        }
-        selectPendingTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(window))
-            guard !Task.isCancelled else { return }
-            isSelectPending = false
-            selectPendingProgress = 0
-        }
-    }
-
-    private func clearSelectPending() {
-        selectPendingTask?.cancel()
-        selectPendingTask = nil
-        if isSelectPending {
-            isSelectPending = false
-        }
-        selectPendingProgress = 0
-    }
-
-    /// 左下角的小圆环：从空到满正好覆盖双击判定窗口。
-    /// 放左下是为了不和右下角的页码胶囊 / 放大倍率徽标重叠。
-    private var selectPendingIndicator: some View {
-        VStack {
-            Spacer()
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .strokeBorder(.white.opacity(0.28), lineWidth: 2)
-                    Circle()
-                        .trim(from: 0, to: selectPendingProgress)
-                        .stroke(.white.opacity(0.92), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }
-                .frame(width: 22, height: 22)
-                if appViewModel.showHelperCaptions {
-                    Text("已按下 · 确认中")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.75))
-                }
-                Spacer()
-            }
-            .padding(28)
-        }
-        .allowsHitTesting(false)
-        .transition(.opacity)
     }
 
     private func clampedPagedPanOffset(
@@ -893,6 +815,8 @@ struct OnlineReaderView: View {
 
                 if canOpenChapterComments {
                     Button {
+                        isCommentComposerFocused = false
+                        isCommentComposerAvailable = false
                         isChapterCommentsPresented = true
                     } label: {
                         Label("章评", systemImage: "bubble.right")
@@ -916,18 +840,20 @@ struct OnlineReaderView: View {
                 .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .blue, horizontalPadding: 16, minHeight: 62))
                 .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.jogToggle, id: "jog-toggle"))
 
-                Button {
-                    viewModel.setArcTimelinePreviewEnabled(!viewModel.isArcTimelinePreviewEnabled)
-                } label: {
-                    Label(
-                        viewModel.isArcTimelinePreviewEnabled ? "时间线预览：开启" : "时间线预览：关闭",
-                        systemImage: "photo.on.rectangle.angled"
-                    )
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                if viewModel.isJogWheelEnabled {
+                    Button {
+                        viewModel.setArcTimelinePreviewEnabled(!viewModel.isArcTimelinePreviewEnabled)
+                    } label: {
+                        Label(
+                            viewModel.isArcTimelinePreviewEnabled ? "时间线预览：开启" : "时间线预览：关闭",
+                            systemImage: "photo.on.rectangle.angled"
+                        )
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isArcTimelinePreviewEnabled, tint: .blue, horizontalPadding: 16, minHeight: 62))
+                    .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.jogPreviewToggle, id: "jog-preview-toggle"))
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isArcTimelinePreviewEnabled, tint: .blue, horizontalPadding: 16, minHeight: 62))
-                .focused($focusedOverlayItem, equals: ReaderHUDFocusID(row: .jumpRow, index: ReaderHUDJumpSlot.jogPreviewToggle, id: "jog-preview-toggle"))
 
                 Spacer()
             }
@@ -1048,8 +974,10 @@ struct OnlineReaderView: View {
             return item.id == "close"
         case .jumpRow:
             switch item.id {
-            case "prev-ch", "chapter-picker", "next-ch", "jog-toggle", "jog-preview-toggle":
+            case "prev-ch", "chapter-picker", "next-ch", "jog-toggle":
                 return true
+            case "jog-preview-toggle":
+                return viewModel.isJogWheelEnabled
             case "ch-comments":
                 return canOpenChapterComments
             default:
@@ -1308,39 +1236,27 @@ private struct ReaderCommentsOverlay: View {
     let appViewModel: AppViewModel
     let comic: ComicDetails
     let episodeId: String
-    let onClose: () -> Void
-
-    @FocusState private var isCloseFocused: Bool
+    let focusComposerRequestID: Int
+    let onComposerStateChange: (Bool, Bool) -> Void
 
     var body: some View {
         ZStack {
             Color.black.opacity(0.96).ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text("章节评论")
-                        .font(.title2.weight(.bold))
-                    Spacer()
-                    Button("关闭") {
-                        onClose()
-                    }
-                    .buttonStyle(TVPillButtonStyle())
-                    .focused($isCloseFocused)
-                }
-                .padding(.horizontal, TVLayout.horizontalPadding)
-                .padding(.top, 44)
+                Text("章节评论")
+                    .font(.title2.weight(.bold))
+                    .padding(.horizontal, TVLayout.horizontalPadding)
+                    .padding(.top, 44)
 
                 CommentsView(
                     appViewModel: appViewModel,
                     comic: comic,
                     episodeId: episodeId,
-                    handleExitCommand: false
+                    handleExitCommand: false,
+                    focusComposerRequestID: focusComposerRequestID,
+                    onComposerStateChange: onComposerStateChange
                 )
-            }
-        }
-        .onAppear {
-            DispatchQueue.main.async {
-                isCloseFocused = true
             }
         }
     }

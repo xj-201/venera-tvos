@@ -6,21 +6,28 @@ struct CommentsView: View {
     let appViewModel: AppViewModel
     let comic: ComicDetails
     private let handleExitCommand: Bool
+    private let focusComposerRequestID: Int
+    private let onComposerStateChange: ((Bool, Bool) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var viewModel: CommentsViewModel
     @State private var selectedReplyTarget: Comment?
+    @FocusState private var isComposerFocused: Bool
 
     init(
         appViewModel: AppViewModel,
         comic: ComicDetails,
         replyToComment: Comment? = nil,
         episodeId: String? = nil,
-        handleExitCommand: Bool = true
+        handleExitCommand: Bool = true,
+        focusComposerRequestID: Int = 0,
+        onComposerStateChange: ((Bool, Bool) -> Void)? = nil
     ) {
         self.appViewModel = appViewModel
         self.comic = comic
         self.handleExitCommand = handleExitCommand
+        self.focusComposerRequestID = focusComposerRequestID
+        self.onComposerStateChange = onComposerStateChange
         _viewModel = State(
             initialValue: appViewModel.makeCommentsViewModel(
                 comic: comic,
@@ -49,6 +56,19 @@ struct CommentsView: View {
             }
             .task {
                 await viewModel.loadInitial()
+            }
+            .onAppear {
+                onComposerStateChange?(viewModel.canSendComment, isComposerFocused)
+            }
+            .onChange(of: focusComposerRequestID) { _, _ in
+                guard viewModel.canSendComment else { return }
+                isComposerFocused = true
+            }
+            .onChange(of: isComposerFocused) { _, focused in
+                onComposerStateChange?(viewModel.canSendComment, focused)
+            }
+            .onChange(of: viewModel.canSendComment) { _, available in
+                onComposerStateChange?(available, available ? isComposerFocused : false)
             }
             .fullScreenCover(item: $selectedReplyTarget) { target in
                 CommentsView(
@@ -166,6 +186,7 @@ struct CommentsView: View {
     private var composerBar: some View {
         HStack(spacing: 18) {
             TextField("发表评论（支持语音听写 / 手机键盘）", text: $viewModel.draftComment)
+                .focused($isComposerFocused)
                 .submitLabel(.send)
                 .onSubmit {
                     Task { await viewModel.sendComment() }

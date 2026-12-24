@@ -264,6 +264,7 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
 
     private var lastPanY: CGFloat = 0
     private var accumulatedDeltaY: CGFloat = 0
+    private var didStepInCurrentPan = false
     private let stepThreshold: CGFloat = 28
     private var pendingSuppressedEndPressTypes: Set<UIPress.PressType> = []
     private var preferredMinWidth: CGFloat = 176
@@ -477,22 +478,25 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
         case .began:
             lastPanY = point.y
             accumulatedDeltaY = 0
+            didStepInCurrentPan = false
         case .changed:
             let dy = point.y - lastPanY
             lastPanY = point.y
             accumulatedDeltaY += dy
 
-            while accumulatedDeltaY <= -stepThreshold {
-                accumulatedDeltaY += stepThreshold
+            // 一次完整滑动手势最多只调整 1 档：滑幅再大也不再连续触发多步。
+            guard !didStepInCurrentPan else { return }
+            if accumulatedDeltaY <= -stepThreshold {
+                didStepInCurrentPan = true
                 onStep?(1)
-            }
-            while accumulatedDeltaY >= stepThreshold {
-                accumulatedDeltaY -= stepThreshold
+            } else if accumulatedDeltaY >= stepThreshold {
+                didStepInCurrentPan = true
                 onStep?(-1)
             }
         default:
             lastPanY = 0
             accumulatedDeltaY = 0
+            didStepInCurrentPan = false
         }
     }
 

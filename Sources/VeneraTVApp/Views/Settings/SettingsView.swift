@@ -608,9 +608,7 @@ struct SettingsView: View {
 
             listSourceSelectorView
 
-            if selectedDisplaySourceKey == nil || viewModel.hasCustomListDisplayFields(for: selectedDisplaySourceKey ?? "") {
-                listResetRow
-            }
+            listResetRow
 
             VStack(alignment: .leading, spacing: 12) {
                 Text("「列表直出」零额外请求；带有「需额外加载详情 / 可能触发风控」的字段会逐卡请求详情接口。")
@@ -686,11 +684,6 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, -14)
                 .onChange(of: focusedItem) { _, newValue in
-                    // WP-05: focus movement must only scroll the selector, never switch the
-                    // editing source. Source selection changes exclusively in the Button
-                    // actions above (and when an enabled source disappears). Mutating
-                    // `selectedDisplaySourceKey` here also added/removed `listResetRow`,
-                    // changing the row set underneath the Focus Engine.
                     guard let newValue, newValue.row == .listSourceSelector else { return }
                     withAnimation(.easeInOut(duration: 0.2)) {
                         if newValue.index == 0 {
@@ -698,6 +691,19 @@ struct SettingsView: View {
                         } else {
                             proxy.scrollTo(newValue, anchor: .center)
                         }
+                    }
+                    // 焦点在「全局 / 各漫画源」之间移动时，自动切换到该源对应的标签选项，
+                    // 无需再按确定键。listResetRow 始终保留占位，避免行集合变化冲击焦点。
+                    let newSourceKey: String?
+                    if newValue.id == "__global__" {
+                        newSourceKey = nil
+                    } else if newValue.id.hasPrefix("src-") {
+                        newSourceKey = String(newValue.id.dropFirst("src-".count))
+                    } else {
+                        newSourceKey = selectedDisplaySourceKey
+                    }
+                    if newSourceKey != selectedDisplaySourceKey {
+                        selectedDisplaySourceKey = newSourceKey
                     }
                 }
             }
@@ -763,6 +769,7 @@ struct SettingsView: View {
 
             Spacer()
         }
+        .frame(minHeight: 62, alignment: .leading)
         .tvFullWidthFocusSection()
     }
 
@@ -945,7 +952,11 @@ struct SettingsView: View {
 
                 HStack(spacing: 16) {
                     Button {
-                        viewModel.setJogWheelEnabled(!viewModel.isJogWheelEnabled)
+                        let enabling = !viewModel.isJogWheelEnabled
+                        viewModel.setJogWheelEnabled(enabling)
+                        if !enabling && isArcTimelinePreviewEnabled {
+                            isArcTimelinePreviewEnabled = false
+                        }
                     } label: {
                         Label(
                             viewModel.isJogWheelEnabled ? "已开启：沿圆环顺/逆时针画圈微调跳转" : "已关闭圆环手势",
@@ -955,24 +966,28 @@ struct SettingsView: View {
                     .buttonStyle(TVPillButtonStyle(isSelected: viewModel.isJogWheelEnabled, tint: .blue))
                     .focused($focusedItem, equals: SettingsFocusID(row: .jogWheel, index: 0, id: "jog"))
 
-                    Button {
-                        isArcTimelinePreviewEnabled.toggle()
-                    } label: {
-                        Label(
-                            isArcTimelinePreviewEnabled ? "预览开关：开启" : "预览开关：关闭",
-                            systemImage: isArcTimelinePreviewEnabled ? "rectangle.stack.fill" : "rectangle.stack"
-                        )
+                    if viewModel.isJogWheelEnabled {
+                        Button {
+                            isArcTimelinePreviewEnabled.toggle()
+                        } label: {
+                            Label(
+                                isArcTimelinePreviewEnabled ? "预览开关：开启" : "预览开关：关闭",
+                                systemImage: isArcTimelinePreviewEnabled ? "rectangle.stack.fill" : "rectangle.stack"
+                            )
+                        }
+                        .buttonStyle(TVPillButtonStyle(isSelected: isArcTimelinePreviewEnabled, tint: .blue))
+                        .focused($focusedItem, equals: SettingsFocusID(row: .jogWheel, index: 1, id: "arc-preview"))
                     }
-                    .buttonStyle(TVPillButtonStyle(isSelected: isArcTimelinePreviewEnabled, tint: .blue))
-                    .focused($focusedItem, equals: SettingsFocusID(row: .jogWheel, index: 1, id: "arc-preview"))
 
                     Spacer()
                 }
                 .tvFullWidthFocusSection()
 
-                Text("开启预览后单页/双页在底部显示悬浮预览图，条漫在右侧显示竖列预览；确定跳转，返回取消。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if viewModel.isJogWheelEnabled {
+                    Text("开启预览后单页/双页在底部显示悬浮预览图，条漫在右侧显示竖列预览；确定跳转，返回取消。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding(28)
