@@ -115,6 +115,11 @@ struct SettingsView: View {
                 guard navPath.isEmpty, !isClearCacheAlertPresented else { return }
                 tabBarNavigator?.returnToTabBar()
             }
+            .onChange(of: navPath) { _, newPath in
+                if !newPath.contains(.sourceManagement) {
+                    viewModel.indexEntries = []
+                }
+            }
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
                 case .sourceManagement:
