@@ -99,7 +99,7 @@ struct RootTabView: View {
                 appViewModel: appViewModel,
                 viewModel: appViewModel.settingsViewModel
             )
-            .background(Color.black.ignoresSafeArea())
+            .tvModalBackdrop()
         }
         .sheet(item: $appViewModel.activeDialog) { prompt in
             JSDialogPromptView(prompt: prompt)

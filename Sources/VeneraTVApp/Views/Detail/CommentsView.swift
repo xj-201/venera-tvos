@@ -57,7 +57,7 @@ struct CommentsView: View {
                     replyToComment: target,
                     episodeId: viewModel.episodeId
                 )
-                .background(Color.black.ignoresSafeArea())
+                .tvModalBackdrop()
             }
             .alert(
                 "评论操作提示",

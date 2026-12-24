@@ -120,7 +120,7 @@ struct ComicDetailView: View {
                     appViewModel: appViewModel,
                     comic: details
                 )
-                .background(Color.black.ignoresSafeArea())
+                .tvModalBackdrop()
             }
         }
         .fullScreenCover(isPresented: $isFolderPickerPresented) {
@@ -128,11 +128,11 @@ struct ComicDetailView: View {
                 appViewModel: appViewModel,
                 viewModel: viewModel
             )
-            .background(Color.black.ignoresSafeArea())
+            .tvModalBackdrop()
         }
         .fullScreenCover(isPresented: $isRatingSheetPresented) {
             StarRatingSheet(viewModel: viewModel)
-                .background(Color.black.ignoresSafeArea())
+                .tvModalBackdrop()
         }
         .fullScreenCover(isPresented: $isDescriptionSheetPresented) {
             NavigationStack {
@@ -148,7 +148,7 @@ struct ComicDetailView: View {
                 }
                 .toolbar(.hidden, for: .navigationBar)
             }
-            .background(Color.black.ignoresSafeArea())
+            .tvModalBackdrop()
             .onExitCommand {
                 isDescriptionSheetPresented = false
             }

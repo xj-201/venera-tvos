@@ -369,6 +369,20 @@ struct TVPosterCardButtonStyle: ButtonStyle {
 }
 
 /// Focus-reactive pill button style for source switchers, category tags, and filter chips.
+extension View {
+    /// Full-screen modal backdrop: blurred system material with a dark tint, matching tvOS sheet's dark glass look.
+    func tvModalBackdrop() -> some View {
+        background(
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                Color.black.opacity(0.45)
+            }
+            .ignoresSafeArea()
+        )
+    }
+}
+
 struct TVPillButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
 
