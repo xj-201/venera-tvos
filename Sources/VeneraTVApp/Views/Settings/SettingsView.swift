@@ -496,9 +496,9 @@ struct SettingsView: View {
     private var enabledSourcesProxySection: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("已启用漫画源代理")
+                Text("分源代理")
                     .font(.headline)
-                Text("开启则强制使用代理，关闭则跟随全局")
+                Text("开启后该源独立使用代理，不受全局开关影响；关闭则跟随全局")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
