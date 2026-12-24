@@ -1,6 +1,40 @@
 import XCTest
 @testable import VeneraCore
 
+/// In-memory stand-in for iCloud Key-Value Storage.
+private final class InMemoryDurableStore: LocalBookshelfDurableStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var payloads: [String: Data] = [:]
+
+    func loadFolderPayloads() -> [String: Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        return payloads
+    }
+
+    func setFolderPayload(_ data: Data?, forSourceKey sourceKey: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let data {
+            payloads[sourceKey] = data
+        } else {
+            payloads.removeValue(forKey: sourceKey)
+        }
+    }
+
+    var sourceKeys: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return payloads.keys.sorted()
+    }
+
+    var totalBytes: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return payloads.values.reduce(0, +)
+    }
+}
+
 final class LocalBookshelfStoreTests: XCTestCase {
     private func makeTempDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
@@ -71,6 +105,89 @@ final class LocalBookshelfStoreTests: XCTestCase {
         try await store.clearAll()
         let comics = try await store.comics(sourceKey: "srcA")
         XCTAssertTrue(comics.isEmpty)
+    }
+
+    func testDurableMirrorRestoresPurgedCacheFile() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("local_bookshelf.json")
+        let mirror = InMemoryDurableStore()
+
+        let store = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+        try await store.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
+        try await store.add(makeComic(id: "c2", sourceKey: "srcA", title: "Second"))
+
+        // Simulate tvOS purging the cache file.
+        try FileManager.default.removeItem(at: fileURL)
+
+        let restored = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+        let comics = try await restored.comics(sourceKey: "srcA")
+        XCTAssertEqual(comics.map(\.id), ["c2", "c1"])
+        XCTAssertEqual(comics.first?.title ?? "", "Second")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+    }
+
+    func testDurableMirrorWinsWhenNewerThanCacheFile() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("local_bookshelf.json")
+
+        let fileOnly = LocalBookshelfStore(storageURL: fileURL)
+        try await fileOnly.add(makeComic(id: "c1", sourceKey: "srcA"))
+
+        let mirror = InMemoryDurableStore()
+        let mirrorOnly = LocalBookshelfStore(persistToDisk: false, durableStore: mirror)
+        try await mirrorOnly.add(makeComic(id: "c1", sourceKey: "srcA"))
+        try await mirrorOnly.add(makeComic(id: "c2", sourceKey: "srcA"))
+
+        let merged = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+        let comics = try await merged.comics(sourceKey: "srcA")
+        XCTAssertEqual(comics.map(\.id), ["c2", "c1"])
+    }
+
+    func testDurableMirrorKeysFollowFolderLifecycle() async throws {
+        let mirror = InMemoryDurableStore()
+        let store = LocalBookshelfStore(persistToDisk: false, durableStore: mirror)
+
+        try await store.add(makeComic(id: "c1", sourceKey: "srcA"))
+        try await store.add(makeComic(id: "c1", sourceKey: "srcB"))
+        XCTAssertEqual(mirror.sourceKeys, ["srcA", "srcB"])
+
+        try await store.remove(comicId: "c1", sourceKey: "srcA")
+        XCTAssertEqual(mirror.sourceKeys, ["srcB"])
+
+        try await store.removeFolder(sourceKey: "srcB")
+        XCTAssertTrue(mirror.sourceKeys.isEmpty)
+    }
+
+    func testDurableMirrorBudgetRejectsNewEntries() async throws {
+        let mirror = InMemoryDurableStore()
+        let store = LocalBookshelfStore(persistToDisk: false, durableStore: mirror)
+
+        // Every record carries a ~4 KB cover URL, so the durable budget fills up quickly.
+        let longCover = String(repeating: "c", count: 4_000)
+        var accepted = 0
+        var rejection: (any Error)?
+        for index in 0..<400 {
+            do {
+                try await store.add(
+                    Comic(id: "c\(index)", sourceKey: "srcA", title: "T\(index)", cover: longCover)
+                )
+                accepted += 1
+            } catch {
+                rejection = error
+                break
+            }
+        }
+
+        XCTAssertNotNil(rejection)
+        XCTAssertEqual(
+            rejection as? AppError,
+            .localBookshelfFull(limitBytes: LocalBookshelfStore.durableByteLimit)
+        )
+        let count = try await store.count(sourceKey: "srcA")
+        XCTAssertEqual(count, accepted)
+        XCTAssertLessThanOrEqual(mirror.totalBytes, LocalBookshelfStore.durableByteLimit)
     }
 
     #if canImport(JavaScriptCore)

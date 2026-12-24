@@ -173,7 +173,10 @@ public final class AppViewModel {
         let resolvedFavoriteStatusURL = favoriteStatusStorageURL
             ?? historyStorageURL?.deletingLastPathComponent().appendingPathComponent("favorite_status.json", isDirectory: false)
         let favoriteStatusStore = FavoriteStatusStore(storageURL: resolvedFavoriteStatusURL)
-        let localBookshelfStore = LocalBookshelfStore(storageURL: localBookshelfStorageURL)
+        let localBookshelfStore = LocalBookshelfStore(
+            storageURL: localBookshelfStorageURL,
+            durableStore: LocalBookshelfDurableStoreFactory.platformDefault
+        )
 
         self.cookieStore = cookieStore
         self.networkClient = networkClient

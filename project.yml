@@ -30,6 +30,8 @@ targets:
     dependencies:
       - package: VeneraTVPackage
         product: VeneraCore
+    entitlements:
+      path: Resources/VeneraTV.entitlements
     settings:
       base:
         PRODUCT_NAME: VeneraTV
