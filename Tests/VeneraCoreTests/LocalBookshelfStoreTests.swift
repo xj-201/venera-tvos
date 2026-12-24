@@ -31,7 +31,7 @@ private final class InMemoryDurableStore: LocalBookshelfDurableStore, @unchecked
     var totalBytes: Int {
         lock.lock()
         defer { lock.unlock() }
-        return payloads.values.reduce(0, +)
+        return payloads.values.reduce(0) { $0 + $1.count }
     }
 }
 
