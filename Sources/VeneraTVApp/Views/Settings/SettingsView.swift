@@ -102,7 +102,7 @@ struct SettingsView: View {
             HStack(alignment: .top, spacing: 44) {
                 sidebarNavigation
                     .frame(width: 360)
-                    .padding(.top, 71)
+                    .padding(.top, 43)
                     .focusSection()
                     .focusScope(sidebarFocusScope)
 
@@ -110,6 +110,7 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .focusSection()
             }
+            .padding(.top, 28)
             .padding(.horizontal, TVLayout.horizontalPadding)
             .padding(.bottom, TVLayout.verticalPadding)
             .toolbar(.hidden, for: .navigationBar)
@@ -232,7 +233,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     Color.clear
-                        .frame(height: 43)
+                        .frame(height: 1)
                         .id("settings-detail-top")
 
                     if let status = viewModel.statusMessage, !status.isEmpty {
@@ -260,10 +261,10 @@ struct SettingsView: View {
                     }
                 }
                 .padding(.horizontal, 24)
-                .padding(.bottom, 14)
+                .padding(.vertical, 14)
                 .padding(.bottom, 48)
             }
-            .ignoresSafeArea(edges: .top)
+            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
             .onChange(of: selectedCategory) { _, _ in
                 focusedItem = nil
                 scrollProxy.scrollTo("settings-detail-top", anchor: .top)
