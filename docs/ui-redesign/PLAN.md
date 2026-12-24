@@ -1,6 +1,6 @@
 # Venera tvOS UI 重设计 · 空壳先行（无常驻顶栏、无标题按钮、无左缘把手）
 
-> 状态：已批准的计划文档（仅计划，尚未改 App 代码）。
+> 状态：**早期计划文档（已被最终实现取代）**。最终方案改用 tvOS 18 原生 `TabView` + `.sidebarAdaptable`、部署目标 tvOS 18.0、删除页名胶囊与推荐页大标题，未实现本文档的 Gate A/Gate B 交付物；以 `docs/ui-redesign/HANDOFF.md` 为准。
 > 工作目录：`/Users/maxiu/Documents/venera-tvos/.agents/worktrees/dsh-newui`
 
 ## 本轮调整（回应反馈）
@@ -194,7 +194,7 @@ swift test
 
 ## 七、假设与非目标
 
-- 保持深色、中文、tvOS 17+、无第三方依赖；抽屉固定 520 宽、5 个标签；强调色取 `#6EA8FF`。
-- 不做：tvOS 18 `sidebarAdaptable`、常驻左栏、全局边缘滑动手势、换肤、改 Core/插件/数据/网络、重画封面与 App Icon。
-- 风险：焦点引擎对几何与身份极敏感 → 先换皮、再排布、逐屏验证；禁用前保存焦点；空态首选不存在时回退；把手已删除，不涉及把手可达性；若某页 `☰` 随内容滚走，Menu 仍始终可用。
-- **本轮不改任何 App 文件；计划批准后只制作 `docs/ui-redesign/` 下的空壳与图片，交你评审；你确认设计后才开始 Gate B 代码修改。**
+- 保持深色、中文、无第三方依赖；强调色取 `#6EA8FF`。~~tvOS 17+~~ → **最终实现为 tvOS 18.0+**（采用原生 `sidebarAdaptable` 所需）。
+- ~~不做：tvOS 18 `sidebarAdaptable`~~ → **最终实现采用 tvOS 18 原生 `TabView` + `.sidebarAdaptable`**（用户确认，取代自建抽屉）；常驻左栏、全局边缘滑动手势、换肤、重画封面与 App Icon 仍不做。`VeneraCore` 保持原语义，未改路由行为。
+- 风险：焦点引擎对几何与身份极敏感 → 先换皮、再排布、逐屏验证；禁用前保存焦点；空态首选不存在时回退。
+- ~~本轮不改任何 App 文件~~ → 本分支已完成 Gate B 风格的 App 改动，最终范围与验证状态见 `docs/ui-redesign/HANDOFF.md`；Gate A 空壳/PNG 与 PLAN 中的 `TVTheme`/`TVButtons`/`TVDrawer*` 未实现，不作为本 PR 验收项。

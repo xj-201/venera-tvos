@@ -366,7 +366,6 @@ struct TVPosterCardButtonStyle: ButtonStyle {
     }
 }
 
-/// Focus-reactive pill button style for source switchers, category tags, and filter chips.
 extension View {
     /// Full-screen modal backdrop: blurred system material with a dark tint, matching tvOS sheet's dark glass look.
     func tvModalBackdrop() -> some View {
@@ -385,6 +384,7 @@ extension View {
 struct TVKnobSwitch: View {
     @Binding var isOn: Bool
     var tint: Color = .blue
+    var label: String = ""
 
     var body: some View {
         Button {
@@ -394,6 +394,9 @@ struct TVKnobSwitch: View {
                 .frame(width: 84, height: 48)
         }
         .buttonStyle(TVKnobSwitchStyle(isOn: isOn, tint: tint))
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(Text(isOn ? "开启" : "关闭"))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
@@ -427,6 +430,7 @@ private struct TVKnobSwitchStyle: ButtonStyle {
     }
 }
 
+/// Focus-reactive pill button style for source switchers, category tags, and filter chips.
 struct TVPillButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
 
@@ -730,6 +734,7 @@ struct TVAlignedTextField<FocusID: Hashable>: View {
     var centered: Bool = false
     let focusBinding: FocusState<FocusID?>.Binding
     let focusID: FocusID
+    var onEditingEnded: (() -> Void)? = nil
 
     var body: some View {
         TVAlignedTextFieldRepresentable(
@@ -742,7 +747,8 @@ struct TVAlignedTextField<FocusID: Hashable>: View {
                 if focused, focusBinding.wrappedValue != focusID {
                     focusBinding.wrappedValue = focusID
                 }
-            }
+            },
+            onEditingEnded: onEditingEnded
         )
     }
 }
@@ -754,6 +760,7 @@ private struct TVAlignedTextFieldRepresentable: UIViewRepresentable {
     let centered: Bool
     let isTargetFocus: Bool
     let onFocusChanged: (Bool) -> Void
+    let onEditingEnded: (() -> Void)?
 
     final class Coordinator {
         var wasTargetFocus = false
@@ -792,6 +799,7 @@ private struct TVAlignedTextFieldRepresentable: UIViewRepresentable {
             }
         }
         field.onFocusChanged = onFocusChanged
+        field.onEditingEnded = onEditingEnded
         field.configure(
             placeholder: placeholder,
             isSecure: isSecure,
@@ -804,6 +812,7 @@ private struct TVAlignedTextFieldRepresentable: UIViewRepresentable {
 private final class TVAlignedUITextField: UITextField {
     var onTextChange: ((String) -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
+    var onEditingEnded: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -827,6 +836,12 @@ private final class TVAlignedUITextField: UITextField {
         rightViewMode = .always
 
         addTarget(self, action: #selector(handleEditingChanged), for: .editingChanged)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleEditingEnded),
+            name: UITextField.textDidEndEditingNotification,
+            object: self
+        )
     }
 
     @available(*, unavailable)
@@ -845,6 +860,10 @@ private final class TVAlignedUITextField: UITextField {
 
     @objc private func handleEditingChanged() {
         onTextChange?(text ?? "")
+    }
+
+    @objc private func handleEditingEnded() {
+        onEditingEnded?()
     }
 
     override var canBecomeFocused: Bool { true }

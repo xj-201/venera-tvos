@@ -2,7 +2,7 @@
 
 ## 1. Overview & Confirmed Product Boundaries
 
-**Venera tvOS** is a native Swift 6 / SwiftUI application targeting **tvOS 17.0+** (Apple TV 4K) that runs existing Venera `.js` comic source plugins via Apple's built-in `JavaScriptCore` framework and the verbatim `Resources/init.js` contract.
+**Venera tvOS** is a native Swift 6 / SwiftUI application targeting **tvOS 18.0+** (Apple TV 4K) that runs existing Venera `.js` comic source plugins via Apple's built-in `JavaScriptCore` framework and the verbatim `Resources/init.js` contract.
 
 ### Enforced Architectural Constraints
 
@@ -15,7 +15,7 @@
 
 ## 2. Package & Module Structure
 
-`Package.swift` (`swift-tools-version: 6.0`, platforms `.tvOS(.v17), .macOS(.v14)`) defines:
+`Package.swift` (`swift-tools-version: 6.0`, platforms `.tvOS(.v18), .macOS(.v14)`) defines:
 
 ### 2.1 `VeneraCore` Library (`Sources/VeneraCore/`)
 
@@ -121,7 +121,7 @@ Status: **NOT_RUN** — never compiled or executed. See [TESTING.md](TESTING.md)
 
 ```mermaid
 flowchart TD
-    subgraph TVApp["VeneraTVApp (tvOS 17+ SwiftUI)"]
+    subgraph TVApp["VeneraTVApp (tvOS 18+ SwiftUI)"]
         Views["RootTabView & Feature Views<br/>Focus Engine + Siri Remote"]
         InfoPlist["Info.plist<br/>NSLocalNetworkUsageDescription"]
     end
@@ -228,11 +228,13 @@ Because tvOS lacks `WKWebView` and a general file picker:
 
 | Tab (`AppTab`) | Root View | Primary Subviews & Responsibilities |
 |---|---|---|
-| **发现 (`discover`)** | `DiscoverView` | Source switcher; explore feeds (`singlePageWithMultiPart`, `multiPageComicList`, `mixed`), `CategoryBrowseView`, `CategoryComicsView`, `RankingComicsView` |
+| **推荐 (`discover`)** | `DiscoverView` | Source switcher; explore feeds (`singlePageWithMultiPart`, `multiPageComicList`, `mixed`), `CategoryBrowseView`, `CategoryComicsView`, `RankingComicsView` |
 | **搜索 (`search`)** | `AggregatedSearchView` | Siri dictation / Continuity Keyboard search bar, source filter chips, search history, concurrent per-source shelves, `SourceSearchResultView` drilldown |
 | **书架 (`bookshelf`)** | `SourceBookshelfView` | `NavigationSplitView`: sources with `favorites != nil` & login badge on left; account login (password / cookies / LAN QR) or single/multi-folder remote favorites on right |
 | **历史 (`history`)** | `HistoryView` | Recently read online comics via `HistoryStore` with resume reading (`ReaderLaunchTarget`) |
 | **设置 (`settings`)** | `SettingsView` | `SourceManagementView` (import/enable/delete `.js` + `SourceDetailSettingsView`), `LANCompanionView` (QR + URL), default `ReadingMode`, `ImageCacheService` usage/clear |
+
+- **Navigation Shell**: `RootTabView` uses the native tvOS 18 `TabView` with `.tabViewStyle(.sidebarAdaptable)` — five tabs: 推荐 / 搜索 / 书架 / 历史 / 设置. There is no custom drawer or top tab bar. Shared UI primitives live in `Components/TVFocusStyles.swift`: `TVPillButtonStyle` (62pt pill buttons), `TVKnobSwitch` (84×48 horizontal knob switch with accessibility label/value), `TVAlignedTextField` (`UITextField` bridge with centered vertical/horizontal text alignment), and `.tvModalBackdrop()` (ultraThinMaterial + dark tint for full-screen modal covers). LAN companion, comments, rating, description, and favorite-folder pickers are presented with `.fullScreenCover` instead of `.sheet`, because tvOS sheets have a fixed system size.
 
 - **Siri Remote Mapping**:
   - **Directional Swipe/Click**: Focus Engine navigation across cards, shelves, folders, and chapters.

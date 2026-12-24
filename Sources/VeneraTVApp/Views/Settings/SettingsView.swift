@@ -411,7 +411,7 @@ struct SettingsView: View {
                     set: { enabled in
                         viewModel.setProxyEnabled(enabled)
                     }
-                ))
+                ), label: "全局代理")
                 .focused($focusedItem, equals: SettingsFocusID(row: .proxyToggle, index: 0, id: "proxy-toggle"))
             }
             .tvFullWidthFocusSection()
@@ -429,7 +429,8 @@ struct SettingsView: View {
                     placeholder: "服务器地址（如 192.168.1.2）",
                     text: $proxyHostInput,
                     focusBinding: $focusedItem,
-                    focusID: SettingsFocusID(row: .proxyType, index: ProxyType.allCases.count, id: "proxy-host")
+                    focusID: SettingsFocusID(row: .proxyType, index: ProxyType.allCases.count, id: "proxy-host"),
+                    onEditingEnded: { autoSaveProxyConfiguration() }
                 )
 
                 TVAlignedTextField(
@@ -437,7 +438,8 @@ struct SettingsView: View {
                     text: $proxyPortInput,
                     centered: true,
                     focusBinding: $focusedItem,
-                    focusID: SettingsFocusID(row: .proxyType, index: ProxyType.allCases.count + 1, id: "proxy-port")
+                    focusID: SettingsFocusID(row: .proxyType, index: ProxyType.allCases.count + 1, id: "proxy-port"),
+                    onEditingEnded: { autoSaveProxyConfiguration() }
                 )
                 .frame(width: 260)
 
@@ -450,7 +452,8 @@ struct SettingsView: View {
                     placeholder: "用户名（可选）",
                     text: $proxyUsernameInput,
                     focusBinding: $focusedItem,
-                    focusID: SettingsFocusID(row: .proxyAuth, index: 0, id: "proxy-user")
+                    focusID: SettingsFocusID(row: .proxyAuth, index: 0, id: "proxy-user"),
+                    onEditingEnded: { autoSaveProxyConfiguration() }
                 )
                 .frame(width: 320)
 
@@ -459,7 +462,8 @@ struct SettingsView: View {
                     text: $proxyPasswordInput,
                     isSecure: true,
                     focusBinding: $focusedItem,
-                    focusID: SettingsFocusID(row: .proxyAuth, index: 1, id: "proxy-pass")
+                    focusID: SettingsFocusID(row: .proxyAuth, index: 1, id: "proxy-pass"),
+                    onEditingEnded: { autoSaveProxyConfiguration() }
                 )
                 .frame(width: 320)
 
@@ -474,16 +478,21 @@ struct SettingsView: View {
             }
             .tvFullWidthFocusSection()
 
+            if let portError = proxyPortValidationMessage {
+                Text(portError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
             Text("仅作用于本应用内图片与漫画源请求（不修改系统网络设置）；需填写有效服务器地址与端口后生效。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         .padding(28)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
-        .onChange(of: proxyHostInput) { _, _ in autoSaveProxyConfiguration() }
-        .onChange(of: proxyPortInput) { _, _ in autoSaveProxyConfiguration() }
-        .onChange(of: proxyUsernameInput) { _, _ in autoSaveProxyConfiguration() }
-        .onChange(of: proxyPasswordInput) { _, _ in autoSaveProxyConfiguration() }
+        .onDisappear {
+            autoSaveProxyConfiguration()
+        }
     }
 
     private var enabledSourcesProxySection: some View {
@@ -503,7 +512,7 @@ struct SettingsView: View {
                         Text(source.name)
                             .font(.callout.weight(.semibold))
                             .lineLimit(1)
-                        Text(viewModel.effectiveProxyStatusText(for: source.key))
+                        Text(viewModel.proxyStatusCaption(for: source.key))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -515,7 +524,7 @@ struct SettingsView: View {
                         set: { enabled in
                             viewModel.setProxyPolicy(enabled ? .proxied : .followGlobal, for: source.key)
                         }
-                    ))
+                    ), label: source.name)
                     .focused($focusedItem, equals: SettingsFocusID(
                         row: .sourceProxyPolicy(idx),
                         index: 0,
@@ -535,6 +544,15 @@ struct SettingsView: View {
         proxyPortInput = String(viewModel.proxyConfig.port)
         proxyUsernameInput = viewModel.proxyConfig.username ?? ""
         proxyPasswordInput = viewModel.proxyConfig.password ?? ""
+    }
+
+    private var proxyPortValidationMessage: String? {
+        let trimmed = proxyPortInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "端口不能为空（1–65535）" }
+        guard let port = Int(trimmed), (1...65535).contains(port) else {
+            return "端口需为 1–65535 之间的整数"
+        }
+        return nil
     }
 
     private func autoSaveProxyConfiguration() {
@@ -1012,7 +1030,7 @@ struct SettingsView: View {
                 set: { enabled in
                     Task { await viewModel.setAutoClearCacheEnabled(enabled) }
                 }
-            ))
+            ), label: "自动清理缓存")
             .focused($focusedItem, equals: SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle"))
 
             Spacer()
@@ -1109,7 +1127,7 @@ struct SettingsView: View {
                     set: { enabled in
                         viewModel.setShowHelperCaptions(enabled)
                     }
-                ))
+                ), label: "小字提示说明")
                 .focused($focusedItem, equals: SettingsFocusID(row: .helperCaptionsToggle, index: 0, id: "helper-captions-toggle"))
             }
             .tvFullWidthFocusSection()
@@ -1384,5 +1402,20 @@ private struct CacheUsagePieChartView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
+    }
+}
+
+extension SettingsViewModel {
+    /// Caption shown under a source's proxy switch in Settings.
+    /// When the global proxy is enabled, every source shows the same follow-global
+    /// caption regardless of its own per-source policy; actual routing still follows
+    /// `effectiveProxyStatusText` / `NetworkClient.shouldUseProxy`.
+    func proxyStatusCaption(for sourceKey: String) -> String {
+        guard proxyConfig.isEnabled else {
+            return effectiveProxyStatusText(for: sourceKey)
+        }
+        return proxyConfig.isEffectivelyActive
+            ? "跟随全局（已开启 · \(proxyConfig.trimmedHost):\(proxyConfig.port)）"
+            : "跟随全局（未配置服务器）"
     }
 }

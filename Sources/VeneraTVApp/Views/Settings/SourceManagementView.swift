@@ -589,7 +589,7 @@ struct SourceDetailSettingsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("单独使用代理")
                             .font(.headline)
-                        Text(viewModel.effectiveProxyStatusText(for: source.key))
+                        Text(viewModel.proxyStatusCaption(for: source.key))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -601,7 +601,7 @@ struct SourceDetailSettingsView: View {
                         set: { enabled in
                             viewModel.setProxyPolicy(enabled ? .proxied : .followGlobal, for: source.key)
                         }
-                    ))
+                    ), label: "单独使用代理")
                     .focused($focusedItem, equals: SourceDetailFocusID(row: .proxyPolicy, index: 0, id: "proxy-toggle"))
                 }
                 .tvFullWidthFocusSection()
@@ -686,7 +686,7 @@ struct SourceDetailSettingsView: View {
                         await loadAllSettingValues()
                     }
                 }
-            ))
+            ), label: item.title)
             .focused($focusedItem, equals: SourceDetailFocusID(row: .settingItem(rowIndex), index: 0, id: item.key))
         }
     }

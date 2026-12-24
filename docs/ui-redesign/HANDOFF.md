@@ -1,73 +1,47 @@
-# 交接文档 · 左侧栏导航改造（2026-12-24）
+# 交接文档 · UI 重设计最终实现状态（2026-12-24）
+
+> 本文档取代早先"自建左侧栏 / tvOS 17"版本，描述当前 `dsh-newui` 分支的**实际实现**。
 
 ## 一句话现状
 
-顶部 TabBar 已替换为**左侧唤出侧栏**（无悬浮胶囊、仅 Menu/返回键唤出），代码已完成并通过模拟器编译，**唯一截图已拍但尚未人工查看交互细节**。未提交 git。
+导航采用 **tvOS 18 原生 `TabView` + `.tabViewStyle(.sidebarAdaptable)`**（5 个标签：推荐 / 搜索 / 书架 / 历史 / 设置），部署目标为 **tvOS 18.0**；不再有自建侧栏、页名胶囊、`TVSidebarNavigator` / `TVSidebarView` 文件，也不再有 `TVTabBarNavigator` / 顶部 TabBar。
 
-## 方向变化（本会话的关键转折）
+## 最终方案（用户确认）
 
-1. **起点**：`docs/ui-redesign/PLAN.md` 是"左侧抽屉 + ☰ 图标"的方案，`draft-01/` 是可交互空壳原型。
-2. **第一次转向**：用户要求"官方左侧栏效果，但不留悬浮胶囊"。查证结论：
-   - tvOS 18 官方 `sidebarAdaptable` / `NavigationSplitView` 选中后**强制折叠成悬浮胶囊**，无公开 API 可关 → 要"无胶囊"只能自建。
-   - 参考项目 `never88gone/thldytv` 只有截图无源码，且是"顶部胶囊导航"，不是侧栏，不构成参考。
-3. **最终决定（用户拍板）**：自建侧栏，**只通过遥控器 Menu/返回键唤出**，并明确要求：
-   - 不加任何 `☰` 图标 / 左缘把手 / 固定顶栏。
-   - 页名胶囊：推荐页胶囊「推荐」、搜索页胶囊「聚合搜索」在搜索框左侧、书架页胶囊「书架」在收藏夹左侧、历史/设置胶囊即「历史」「设置」。
-   - 改完不直接编译（后续用户主动要求模拟器验证）。
+1. **导航**：从自建 `TVSidebar*` 覆盖层方案回退为原生 tvOS 18 `sidebarAdaptable`，因为用户明确要求使用 tvOS 18 官方侧栏 API；随之将部署目标从 17.0 升到 18.0。原生侧栏选中态会折叠为系统悬浮胶囊，属系统行为，不再自建。
+2. **页名胶囊与标题**：全部 5 个页面的页名胶囊已删除；推荐页顶部「推荐页」大标题删除；侧栏「搜索」标签文字由「聚合搜索」改为「搜索」。`Color.veneraAccent` 已删除。
+3. **全屏弹窗**：LAN 扫码助手、评论、收藏夹选择、评分、作品简介、回复弹窗由 `.sheet` 改为 `.fullScreenCover`，背景统一 `.tvModalBackdrop()`（`ultraThinMaterial` + 黑 45% 压暗）。tvOS 的 sheet 尺寸固定且无公开 API 调整，内容会被裁剪。
+4. **设置页**：
+   - 删除各分类顶部标题（保留 1pt 透明锚点 `settings-detail-top` 供回顶滚动），左侧分类与右侧内容顶部对齐（43pt）。
+   - 右侧滚动区域加 28pt 连续圆角裁剪（`clipShape(RoundedRectangle(cornerRadius: 28))`）。
+   - 列表外观：每行数量滚轮显示「N 本」；「卡片标题下方展示字段」括号说明移到标题下方小字。
+   - 缓存管理：清空按钮文案「清空缓存」；自动清理上限/间隔为固定 160 等宽胶囊按钮（曾尝试自建滑杆，因交互/需求改为等宽胶囊并已删除滑杆代码）。
+   - 关于：说明文字删除结尾"网络请求使用系统路由网络。"；新增本项目与上游 Venera 仓库二维码。
+   - 代理设置：标题「全局代理」，去掉摘要小字；协议按钮与地址/端口同一行；用户名/密码各固定 320 宽；删除「保存代理」按钮，改为**输入结束（`onEditingEnded`）自动保存**并在端口非法时显示行内红字校验提示；「重置」按钮移到用户名/密码行右侧；全局开关靠右。
+   - 分源代理：标题「分源代理」，小字「开启后该源独立使用代理，不受全局开关影响；关闭则跟随全局」。
+   - 开关控件：新增自建横向拨钮 `TVKnobSwitch`（84×48，带 accessibility label/value），替换 tvOS 上会渲染成「打开/关闭」文字胶囊的系统 `Toggle`（全局代理、分源代理、自动清理缓存、小字提示说明、源详情代理策略与布尔源参数）。阅读设置的两个开关保留原胶囊按钮。
+   - 代理输入框：`TVAlignedTextField` 使用 UIKit `UITextField` 的 `contentVerticalAlignment = .center` 与端口 `textAlignment = .center`。
 
-## 已完成的改动（9 个文件）
+## 代理状态文案
 
-### 新增
-| 文件 | 内容 |
-|---|---|
-| `Sources/VeneraTVApp/App/TVSidebarNavigator.swift` | `@Observable` 协调器：`isPresented`、`canPresent` 闭包（阻断覆盖层校验）、`present()`/`dismiss()`/`select(_:in:)`。选择标签只改 `selectedTab` 并关闭，**保留各标签导航栈**（与旧顶部栏行为一致） |
-| `Sources/VeneraTVApp/App/TVSidebarView.swift` | `TVSidebarPanel`（520 宽、右侧两角 32、ultraThinMaterial + 黑 55% 叠加、右缘 1pt 描边、全屏 scrim、顶部品牌区、5 行标签、底部"返回键 关闭"）+ `TVSidebarRowButtonStyle` + `Color.veneraAccent`（#6EAFF，代码内定义，不依赖缺失的 AccentColor 资产） |
+- Core 的 `SettingsViewModel.effectiveProxyStatusText(for:)` **保持原语义**（`.direct` 仍返回「直连（不使用代理）」，`Wave7ProxyCacheAndReaderModeTests` 断言不变）。
+- 设置页显示层新增 `SettingsViewModel.proxyStatusCaption(for:)`（定义在 `SettingsView.swift` 扩展）：全局代理开启时，所有源行统一显示「跟随全局（已开启 · host:port）」或「跟随全局（未配置服务器）」，与分源开关无关；实际路由仍按 `NetworkClient.shouldUseProxy` 执行。
+- 因此 `VeneraCore` 在本分支**没有**行为改动（仅 tvOS 18 部署目标相关配置在工程层调整）。
 
-### 修改
-| 文件 | 改动 |
-|---|---|
-| `App/RootTabView.swift` | 删除顶部 TabBar 及 `TVTabBarNavigator`/`TVTabBarItemButtonStyle`；改为内容 ZStack + 侧栏覆盖层（`.move(edge: .leading)` 动画）；内容区 `.focusScope(contentFocusScope)` + `.disabled(侧栏打开时)`；侧栏关闭后 `resetFocus(in:)` 恢复焦点（延迟一个 `Task.yield()` tick，防被禁用态吞掉）；`onAppear` 注入 `canPresent = { !hasBlockingGlobalOverlay }` |
-| `Views/Discover/DiscoverView.swift` | 页面标题「推荐页」；源胶囊行首加「推荐」页名胶囊；`.onExitCommand` → `sidebarNavigator?.present()` |
-| `Views/Search/AggregatedSearchView.swift` | 搜索框左侧「聚合搜索」胶囊，**仅根标签显示**（`if headerTitle == nil` 守卫，标签子页不出现）；排序弹层标题改「聚合搜索页漫画源排序」 |
-| `Views/Bookshelf/SourceBookshelfView.swift` | 收藏夹胶囊左侧「书架」胶囊；两处 `.onExitCommand`（空态 + 详情面板）改唤出侧栏 |
-| `Views/History/HistoryView.swift` | 头部行首「历史」胶囊；`.onExitCommand` 改唤出 |
-| `Views/Settings/SettingsView.swift` | 侧栏顶部「设置」胶囊替换原 largeTitle；`.onExitCommand` 改唤出 |
-| `Views/Settings/SourceManagementView.swift` | 能力标签「发现」→「推荐」 |
+## 与 `PLAN.md` 的关系
 
-### 刻意未动
-- `TVLayout.usableContentWidth = 1644`、网格列数算法、`VeneraCore`、各页焦点 ID 体系（`TVRowFocusItem`/`.focused`/`.tvRowFocusNavigation`）全部保持不变。
-- 部署目标仍为 tvOS 17.0（`project.yml`）。
+`docs/ui-redesign/PLAN.md` 是早期"自建抽屉 + ☰ 图标 + tvOS 17 + 不做 sidebarAdaptable"的计划，已被本最终方案取代；文首与 §七已加注说明。PLAN 中 Gate A/Gate B 交付物（prototype/mockups、`TVTheme`/`TVButtons`、`TVDrawer*`、相关测试）**未实现**，不作为本 PR 验收项。
 
-## 本轮修掉的两个真实 bug
-1. `canPresent` 语义写反（会变成"有覆盖层才允许打开"）→ 已改为 `{ !hasBlockingGlobalOverlay }`。
-2. 侧栏关闭与内容解禁同帧发生，`resetFocus` 被禁用态吞掉 → 延迟一个 tick + `guard !isPresented` 防重入。
+## 验证证据（按 `docs/TESTING.md`）
 
-## 模拟器验证进度
-- ✅ `xcodegen generate` 成功
-- ✅ `xcodebuild ... build` **BUILD SUCCEEDED**（`-derivedDataPath build/DerivedData`，destination `B276D59C-158F-454C-A19C-AB3C641F9476`）
-- ✅ 已安装并启动（PID 62680）
-- ⚠️ 已拍首屏截图 `docs/ui-redesign/sim/01-launch.png`（3840×2160），**但本模型无法直接查看图片内容**——需要人工确认首屏显示效果（推荐页标题、源胶囊、推荐胶囊、网格正常）。
+- 当前环境（Linux 云端容器）无法运行 `xcodegen` / `xcodebuild` / `swift test`：构建、模拟器测试、Core 测试均记为 **NOT_RUN**。
+- 已执行的静态检查：改动 Swift 文件 `swiftc -parse` 全部通过；`git merge-tree` 验证与 `main` 无冲突。
+- 合入前需在 macOS 上补跑并附 run id 与日志：`xcodegen generate`、`xcodebuild build`（tvOS 18 模拟器）、`xcodebuild test`、`swift test`。
 
-## 待办（按优先级）
-1. **人工看首屏截图** `docs/ui-redesign/sim/01-launch.png`：确认推荐页标题/胶囊/网格正常。
-2. **交互验证（模拟器，需 Siri Remote 或 simctl 模拟按键）**：
-   - Menu 打开侧栏 → 5 行（推荐/聚合搜索/书架/历史/设置）→ 选中切换；
-   - 侧栏内 Menu 关闭，焦点是否回到内容区正确位置（`resetFocus` 会回到内容区默认焦点；若体验不佳需给各页首选入口补 `prefersDefaultFocus`）；
-   - 已推入子页面时按 Menu 应逐层返回，**不应**误开侧栏（各页 `navPath.isEmpty` 守卫已保留，预期安全但未实测）；
-   - LAN 助手/JS 对话框/错误弹窗/阅读器打开时按 Menu **不应**唤出侧栏（`canPresent` 守卫，预期安全但未实测）。
-3. 其余页面截图（搜索/书架/历史/设置）+ 侧栏展开态截图。
-4. 全部验证通过后 git commit（当前未提交，7 改 2 新）。
+## 关键约束（给后续会话）
 
-## 关键设计约束（给后续会话）
-- 侧栏是**覆盖层**，不改变内容宽度；`TVLayout.usableContentWidth` 恒为 1644。
-- 侧栏**只靠 Menu/返回键**唤出，无任何常驻可见入口（用户明确要求无胶囊、无 ☰）。
-- 侧栏唤出职责在各根页面 `.onExitCommand`（保留 navPath 守卫），RootTabView 内容层不再挂 `onExitCommand`——否则子页面按 Menu 会误开侧栏。
-- 强调色统一用 `Color.veneraAccent`（TVSidebarView.swift 顶部 extension），不要新增 `Color.accentColor`（项目无 AccentColor 资产，会回退系统蓝）。
-- 页名胶囊均为**纯展示**（不可聚焦），用 `.accessibilityAddTraits(.isHeader)`。
-
-## 环境备忘
-- worktree：`/Users/maxiu/Documents/venera-tvos/.agents/worktrees/dsh-newui`
-- 模拟器 UDID：`B276D59C-158F-454C-A19C-AB3C641F9476`（tvos-test-device，AppleTVSimulator26.2）
-- 构建产物：`build/DerivedData/Build/Products/Debug-appletvsimulator/VeneraTV.app`
-- 截图目录：`docs/ui-redesign/sim/`
-- 注意：`~/Library/Caches/org.swift.swiftpm` 写入曾被沙箱拦截，需 `danger-full-access` 或重定向 HOME 才能解析包依赖。
+- 部署目标：`Package.swift` / `project.yml` / `README.md` 均为 tvOS 18.0；勿再按 tvOS 17 添加兼容分支。
+- 导航：`RootTabView` 使用原生 `TabView` + `.sidebarAdaptable`，标签为 推荐 / 搜索 / 书架 / 历史 / 设置；不恢复 `TVTabBarNavigator` 与顶部 TabBar。
+- 弹窗：新增模态使用 `.fullScreenCover` + `.tvModalBackdrop()`，不要回退 `.sheet`。
+- 开关：设置页开关统一用 `TVKnobSwitch` 并提供 `label`；不要用系统 `Toggle`（tvOS 会显示文字胶囊）。
+- 输入框：代理相关输入使用 `TVAlignedTextField`，自动保存挂在 `onEditingEnded`，不要在 `onChange` 里逐键保存。
