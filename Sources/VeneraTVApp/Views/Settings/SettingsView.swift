@@ -446,25 +446,34 @@ struct SettingsView: View {
             .tvFullWidthFocusSection()
 
             HStack(spacing: 16) {
-                TextField("服务器地址（如 192.168.1.2）", text: $proxyHostInput)
-                    .focused($focusedItem, equals: SettingsFocusID(row: .proxyEndpoint, index: 0, id: "proxy-host"))
-                    .submitLabel(.done)
+                proxyInputField(
+                    "服务器地址（如 192.168.1.2）",
+                    text: $proxyHostInput,
+                    focusID: SettingsFocusID(row: .proxyEndpoint, index: 0, id: "proxy-host")
+                )
 
-                TextField("端口（7890）", text: $proxyPortInput)
-                    .frame(width: 220)
-                    .focused($focusedItem, equals: SettingsFocusID(row: .proxyEndpoint, index: 1, id: "proxy-port"))
-                    .submitLabel(.done)
+                proxyInputField(
+                    "端口（7890）",
+                    text: $proxyPortInput,
+                    focusID: SettingsFocusID(row: .proxyEndpoint, index: 1, id: "proxy-port"),
+                    centered: true
+                )
+                .frame(width: 220)
             }
             .tvFullWidthFocusSection()
 
             HStack(spacing: 16) {
-                TextField("用户名（可选）", text: $proxyUsernameInput)
-                    .focused($focusedItem, equals: SettingsFocusID(row: .proxyAuth, index: 0, id: "proxy-user"))
-                    .submitLabel(.done)
+                proxyInputField(
+                    "用户名（可选）",
+                    text: $proxyUsernameInput,
+                    focusID: SettingsFocusID(row: .proxyAuth, index: 0, id: "proxy-user")
+                )
 
-                SecureField("密码（可选）", text: $proxyPasswordInput)
-                    .focused($focusedItem, equals: SettingsFocusID(row: .proxyAuth, index: 1, id: "proxy-pass"))
-                    .submitLabel(.done)
+                proxySecureField(
+                    "密码（可选）",
+                    text: $proxyPasswordInput,
+                    focusID: SettingsFocusID(row: .proxyAuth, index: 1, id: "proxy-pass")
+                )
 
                 Button("保存代理") {
                     saveProxyConfiguration()
@@ -484,8 +493,13 @@ struct SettingsView: View {
 
     private var enabledSourcesProxySection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("已启用漫画源代理（开启则强制使用代理，关闭则跟随全局）")
-                .font(.headline)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("已启用漫画源代理")
+                    .font(.headline)
+                Text("开启则强制使用代理，关闭则跟随全局")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             ForEach(Array(enabledSources.enumerated()), id: \.element.key) { idx, source in
                 let isProxied = viewModel.proxyPolicy(for: source.key) == .proxied
@@ -515,6 +529,36 @@ struct SettingsView: View {
         }
         .padding(28)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func proxyInputField(
+        _ placeholder: String,
+        text: Binding<String>,
+        focusID: SettingsFocusID,
+        centered: Bool = false
+    ) -> some View {
+        TextField(placeholder, text: text)
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(centered ? .center : .leading)
+            .focused($focusedItem, equals: focusID)
+            .submitLabel(.done)
+            .padding(.horizontal, 22)
+            .frame(height: 62)
+            .background(Color.white.opacity(0.12), in: Capsule())
+    }
+
+    private func proxySecureField(
+        _ placeholder: String,
+        text: Binding<String>,
+        focusID: SettingsFocusID
+    ) -> some View {
+        SecureField(placeholder, text: text)
+            .textFieldStyle(.plain)
+            .focused($focusedItem, equals: focusID)
+            .submitLabel(.done)
+            .padding(.horizontal, 22)
+            .frame(height: 62)
+            .background(Color.white.opacity(0.12), in: Capsule())
     }
 
     private func syncProxyDraftFromViewModel() {
