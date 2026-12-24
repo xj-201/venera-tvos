@@ -366,6 +366,70 @@ struct TVPosterCardButtonStyle: ButtonStyle {
     }
 }
 
+extension View {
+    /// Full-screen modal backdrop: blurred system material with a dark tint, matching tvOS sheet's dark glass look.
+    func tvModalBackdrop() -> some View {
+        background(
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                Color.black.opacity(0.45)
+            }
+            .ignoresSafeArea()
+        )
+    }
+}
+
+/// tvOS-style horizontal knob switch (capsule track + white circular knob), replacing text on/off pills.
+struct TVKnobSwitch: View {
+    @Binding var isOn: Bool
+    var tint: Color = .blue
+    var label: String = ""
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            Color.clear
+                .frame(width: 84, height: 48)
+        }
+        .buttonStyle(TVKnobSwitchStyle(isOn: isOn, tint: tint))
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(Text(isOn ? "开启" : "关闭"))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+private struct TVKnobSwitchStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+    let isOn: Bool
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                Capsule()
+                    .fill(isOn ? tint.opacity(0.9) : Color.white.opacity(isFocused ? 0.28 : 0.16))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(isFocused ? Color.white : Color.white.opacity(0.22), lineWidth: isFocused ? 3 : 1)
+            )
+            .overlay(alignment: isOn ? .leading : .trailing) {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 36, height: 36)
+                    .padding(6)
+                    .shadow(color: .black.opacity(0.28), radius: 4, y: 2)
+            }
+            .scaleEffect(configuration.isPressed ? 0.94 : (isFocused ? 1.08 : 1.0))
+            .shadow(color: isFocused ? Color.white.opacity(0.25) : .clear, radius: 12, y: 6)
+            .focusEffectDisabled()
+            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isOn)
+            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isFocused)
+    }
+}
+
 /// Focus-reactive pill button style for source switchers, category tags, and filter chips.
 struct TVPillButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
@@ -657,3 +721,179 @@ struct SourceOrderSheet: View {
         }
     }
 }
+
+#if canImport(UIKit)
+import UIKit
+
+/// tvOS text field backed by `UITextField`, using UIKit's official alignment properties
+/// (`contentVerticalAlignment = .center` and `textAlignment`) while syncing SwiftUI focus state.
+struct TVAlignedTextField<FocusID: Hashable>: View {
+    let placeholder: String
+    @Binding var text: String
+    var isSecure: Bool = false
+    var centered: Bool = false
+    let focusBinding: FocusState<FocusID?>.Binding
+    let focusID: FocusID
+    var onEditingEnded: (() -> Void)? = nil
+
+    var body: some View {
+        TVAlignedTextFieldRepresentable(
+            placeholder: placeholder,
+            text: $text,
+            isSecure: isSecure,
+            centered: centered,
+            isTargetFocus: focusBinding.wrappedValue == focusID,
+            onFocusChanged: { focused in
+                if focused, focusBinding.wrappedValue != focusID {
+                    focusBinding.wrappedValue = focusID
+                }
+            },
+            onEditingEnded: onEditingEnded
+        )
+    }
+}
+
+private struct TVAlignedTextFieldRepresentable: UIViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    let isSecure: Bool
+    let centered: Bool
+    let isTargetFocus: Bool
+    let onFocusChanged: (Bool) -> Void
+    let onEditingEnded: (() -> Void)?
+
+    final class Coordinator {
+        var wasTargetFocus = false
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> TVAlignedUITextField {
+        let field = TVAlignedUITextField()
+        apply(to: field)
+        field.text = text
+        return field
+    }
+
+    func updateUIView(_ uiView: TVAlignedUITextField, context: Context) {
+        apply(to: uiView)
+        if uiView.text != text {
+            uiView.text = text
+        }
+        if isTargetFocus && !context.coordinator.wasTargetFocus && !uiView.isFocused {
+            uiView.requestFocus()
+        }
+        context.coordinator.wasTargetFocus = isTargetFocus
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TVAlignedUITextField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 400, height: 62)
+    }
+
+    private func apply(to field: TVAlignedUITextField) {
+        field.onTextChange = { newText in
+            if text != newText {
+                text = newText
+            }
+        }
+        field.onFocusChanged = onFocusChanged
+        field.onEditingEnded = onEditingEnded
+        field.configure(
+            placeholder: placeholder,
+            isSecure: isSecure,
+            centered: centered
+        )
+    }
+}
+
+@MainActor
+private final class TVAlignedUITextField: UITextField {
+    var onTextChange: ((String) -> Void)?
+    var onFocusChanged: ((Bool) -> Void)?
+    var onEditingEnded: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        contentVerticalAlignment = .center
+        textColor = .white
+        tintColor = .white
+        font = UIFont.preferredFont(forTextStyle: .callout)
+        backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        borderStyle = .none
+        layer.cornerRadius = 14
+        layer.cornerCurve = .continuous
+        autocorrectionType = .no
+        autocapitalizationType = .none
+
+        let leadingSpacer = UIView(frame: CGRect(x: 0, y: 0, width: 22, height: 1))
+        let trailingSpacer = UIView(frame: CGRect(x: 0, y: 0, width: 22, height: 1))
+        leftView = leadingSpacer
+        leftViewMode = .always
+        rightView = trailingSpacer
+        rightViewMode = .always
+
+        addTarget(self, action: #selector(handleEditingChanged), for: .editingChanged)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleEditingEnded),
+            name: UITextField.textDidEndEditingNotification,
+            object: self
+        )
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(placeholder: String, isSecure: Bool, centered: Bool) {
+        attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.45)]
+        )
+        isSecureTextEntry = isSecure
+        textAlignment = centered ? .center : .left
+    }
+
+    @objc private func handleEditingChanged() {
+        onTextChange?(text ?? "")
+    }
+
+    @objc private func handleEditingEnded() {
+        onEditingEnded?()
+    }
+
+    override var canBecomeFocused: Bool { true }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        let focused = isFocused
+        coordinator.addCoordinatedAnimations({
+            self.updateFocusChrome(focused: focused)
+        }, completion: nil)
+        Task { @MainActor [weak self] in
+            self?.onFocusChanged?(focused)
+        }
+    }
+
+    private func updateFocusChrome(focused: Bool) {
+        layer.borderWidth = focused ? 3 : 0
+        layer.borderColor = UIColor.white.cgColor
+        transform = focused ? CGAffineTransform(scaleX: 1.02, y: 1.02) : .identity
+    }
+
+    func requestFocus() {
+        guard window != nil else { return }
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, self.window != nil else { return }
+            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
+            self.setNeedsFocusUpdate()
+            self.updateFocusIfNeeded()
+        }
+    }
+}
+#endif

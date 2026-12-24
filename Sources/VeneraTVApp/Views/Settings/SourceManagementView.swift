@@ -375,7 +375,7 @@ struct SourceManagementView: View {
 
     private func capabilitySummary(for source: ComicSourceDescriptor) -> String {
         var tags: [String] = ["key: \(source.key)"]
-        if source.supportsExplore { tags.append("发现") }
+        if source.supportsExplore { tags.append("推荐") }
         if source.supportsCategory { tags.append("分类") }
         if source.supportsSearch { tags.append("搜索") }
         if source.supportsFavorites { tags.append("书架") }
@@ -585,21 +585,25 @@ struct SourceDetailSettingsView: View {
                 .font(.title3.weight(.bold))
 
             VStack(alignment: .leading, spacing: 14) {
-                Toggle(isOn: Binding(
-                    get: { isProxied },
-                    set: { enabled in
-                        viewModel.setProxyPolicy(enabled ? .proxied : .followGlobal, for: source.key)
-                    }
-                )) {
+                HStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("单独使用代理")
                             .font(.headline)
-                        Text(viewModel.effectiveProxyStatusText(for: source.key))
+                        Text(viewModel.proxyStatusCaption(for: source.key))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+
+                    Spacer()
+
+                    TVKnobSwitch(isOn: Binding(
+                        get: { isProxied },
+                        set: { enabled in
+                            viewModel.setProxyPolicy(enabled ? .proxied : .followGlobal, for: source.key)
+                        }
+                    ), label: "单独使用代理")
+                    .focused($focusedItem, equals: SourceDetailFocusID(row: .proxyPolicy, index: 0, id: "proxy-toggle"))
                 }
-                .focused($focusedItem, equals: SourceDetailFocusID(row: .proxyPolicy, index: 0, id: "proxy-toggle"))
                 .tvFullWidthFocusSection()
 
                 if appViewModel.showHelperCaptions {
@@ -669,9 +673,10 @@ struct SourceDetailSettingsView: View {
         currentValue: SourceSettingValue?
     ) -> some View {
         let boolVal = currentValue?.boolValue ?? false
-        return Toggle(
-            boolVal ? "已开启" : "已关闭",
-            isOn: Binding(
+        return HStack {
+            Spacer()
+
+            TVKnobSwitch(isOn: Binding(
                 get: { boolVal },
                 set: { newValue in
                     let wrapped = SourceSettingValue.bool(newValue)
@@ -681,9 +686,9 @@ struct SourceDetailSettingsView: View {
                         await loadAllSettingValues()
                     }
                 }
-            )
-        )
-        .focused($focusedItem, equals: SourceDetailFocusID(row: .settingItem(rowIndex), index: 0, id: item.key))
+            ), label: item.title)
+            .focused($focusedItem, equals: SourceDetailFocusID(row: .settingItem(rowIndex), index: 0, id: item.key))
+        }
     }
 
     private func selectSettingRow(

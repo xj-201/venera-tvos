@@ -2,7 +2,7 @@ name: VeneraTV
 options:
   bundleIdPrefix: com.venera.tvos
   deploymentTarget:
-    tvOS: "17.0"
+    tvOS: "18.0"
   xcodeVersion: "16.0"
   createIntermediateGroups: true
 
@@ -14,13 +14,13 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    TVOS_DEPLOYMENT_TARGET: "17.0"
+    TVOS_DEPLOYMENT_TARGET: "18.0"
 
 targets:
   VeneraTV:
     type: application
     platform: tvOS
-    deploymentTarget: "17.0"
+    deploymentTarget: "18.0"
     sources:
       - path: Sources/VeneraTVApp
         excludes:
@@ -57,7 +57,7 @@ targets:
   VeneraTVAppTests:
     type: bundle.unit-test
     platform: tvOS
-    deploymentTarget: "17.0"
+    deploymentTarget: "18.0"
     sources:
       - path: Tests/VeneraTVAppTests
     dependencies:

@@ -31,7 +31,6 @@ struct DiscoverView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: DiscoverViewModel
 
-    @Environment(TVTabBarNavigator.self) private var tabBarNavigator: TVTabBarNavigator?
     @State private var navPath: [DiscoverRoute] = []
     @State private var isSourceOrderPresented = false
     @FocusState private var focusedItem: DiscoverFocusID?
@@ -46,10 +45,6 @@ struct DiscoverView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .onExitCommand {
-                guard navPath.isEmpty, !isSourceOrderPresented else { return }
-                tabBarNavigator?.returnToTabBar()
-            }
             .navigationDestination(for: DiscoverRoute.self) { route in
                 switch route {
                 case .categories:
@@ -130,7 +125,7 @@ struct DiscoverView: View {
             .sheet(isPresented: $isSourceOrderPresented) {
                 SourceOrderSheet(
                     appViewModel: appViewModel,
-                    title: "发现页漫画源排序",
+                    title: "推荐页漫画源排序",
                     sources: viewModel.availableSources
                 )
             }

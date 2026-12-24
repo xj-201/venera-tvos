@@ -17,8 +17,8 @@ private enum HistoryFocusRow: Hashable {
 struct HistoryView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: HistoryViewModel
+
     @Environment(ReaderPresenter.self) private var readerPresenter
-    @Environment(TVTabBarNavigator.self) private var tabBarNavigator: TVTabBarNavigator?
 
     @State private var navPath: [HistoryRoute] = []
     @State private var isClearConfirmPresented = false
@@ -56,10 +56,6 @@ struct HistoryView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .onExitCommand {
-                guard navPath.isEmpty, !isClearConfirmPresented else { return }
-                tabBarNavigator?.returnToTabBar()
-            }
             .navigationDestination(for: HistoryRoute.self) { route in
                 switch route {
                 case .comic(let comicRoute):

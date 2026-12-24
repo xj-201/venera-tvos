@@ -114,24 +114,27 @@ struct ComicDetailView: View {
         .onChange(of: viewModel.supportsFavorites) { _, _ in
             settleInitialFocusIfNeeded()
         }
-        .sheet(isPresented: $isCommentsPresented) {
+        .fullScreenCover(isPresented: $isCommentsPresented) {
             if let details = viewModel.details {
                 CommentsView(
                     appViewModel: appViewModel,
                     comic: details
                 )
+                .tvModalBackdrop()
             }
         }
-        .sheet(isPresented: $isFolderPickerPresented) {
+        .fullScreenCover(isPresented: $isFolderPickerPresented) {
             FavoriteFolderPickerSheet(
                 appViewModel: appViewModel,
                 viewModel: viewModel
             )
+            .tvModalBackdrop()
         }
-        .sheet(isPresented: $isRatingSheetPresented) {
+        .fullScreenCover(isPresented: $isRatingSheetPresented) {
             StarRatingSheet(viewModel: viewModel)
+                .tvModalBackdrop()
         }
-        .sheet(isPresented: $isDescriptionSheetPresented) {
+        .fullScreenCover(isPresented: $isDescriptionSheetPresented) {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
@@ -144,6 +147,10 @@ struct ComicDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toolbar(.hidden, for: .navigationBar)
+            }
+            .tvModalBackdrop()
+            .onExitCommand {
+                isDescriptionSheetPresented = false
             }
         }
         .alert(
@@ -925,6 +932,9 @@ private struct FavoriteFolderPickerSheet: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .onExitCommand {
+                dismiss()
+            }
             .task {
                 if viewModel.isLoggedInToSource {
                     await viewModel.loadFavoriteFoldersForPicker()
@@ -996,6 +1006,10 @@ private struct StarRatingSheet: View {
                 }
             }
             .padding(60)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onExitCommand {
+                dismiss()
+            }
             .onAppear {
                 if let existing = viewModel.currentRatingStars {
                     halfStars = max(0, min(10, Int((existing * 2.0).rounded())))

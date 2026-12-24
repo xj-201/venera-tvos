@@ -15,7 +15,6 @@ struct AggregatedSearchView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: SearchViewModel
 
-    @Environment(TVTabBarNavigator.self) private var tabBarNavigator: TVTabBarNavigator?
     @State private var navPath: [SearchRoute] = []
 
     var body: some View {
@@ -39,10 +38,6 @@ struct AggregatedSearchView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .onExitCommand {
-                guard navPath.isEmpty else { return }
-                tabBarNavigator?.returnToTabBar()
-            }
             .navigationDestination(for: SearchRoute.self) { route in
                 switch route {
                 case .drilldown:
@@ -325,7 +320,7 @@ struct AggregatedSearchContentView: View {
         .sheet(isPresented: $isSourceOrderPresented) {
             SourceOrderSheet(
                 appViewModel: appViewModel,
-                title: "搜索页漫画源排序",
+                title: "聚合搜索页漫画源排序",
                 sources: viewModel.searchableSources
             )
         }

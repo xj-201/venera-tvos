@@ -15,3 +15,6 @@ TestResults.xcresult
 agent-reports/
 __pycache__/
 *.pyc
+
+# Uploaded workspace attachments (never commit)
+.uploads/
