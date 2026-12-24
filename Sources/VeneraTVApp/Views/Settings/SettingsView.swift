@@ -481,20 +481,21 @@ struct SettingsView: View {
 
                 Button("重置") {
                     viewModel.resetProxyConfig()
-                    syncProxyDraftFromViewModel()
+                    // 重置后端口草稿置空：端口框与地址框一样显示灰色占位符
+                    // 「端口（7890）」，默认端口只作为提示，不显示为真实文本。
+                    syncProxyDraftFromViewModel(clearPortDraft: true)
                     proxyDraftResyncTick &+= 1
                     // 兜底：tvOS 上迟到的键盘/焦点回调可能在重置后把旧端口写回草稿，
-                    // 下一轮 runloop 再重置并同步一次，保证地址与端口都恢复默认。
+                    // 下一轮 runloop 再重置并同步一次，保证两个输入框都回到占位符状态。
                     Task { @MainActor in
                         await Task.yield()
                         viewModel.resetProxyConfig()
-                        syncProxyDraftFromViewModel()
+                        syncProxyDraftFromViewModel(clearPortDraft: true)
                         proxyDraftResyncTick &+= 1
-                        // 键盘会话拆除的回调可能更晚才到：它会清空端口字段并把空文本
-                        // 回写进草稿，导致字段只显示占位符。延迟 300ms 再以 ViewModel
-                        // 为准恢复一次草稿并强刷字段，让端口以真实文本「7890」显示。
+                        // 键盘会话拆除的回调可能更晚才到并回写残留文本，
+                        // 延迟 300ms 再以「清空」状态恢复一次草稿并强刷字段。
                         try? await Task.sleep(nanoseconds: 300_000_000)
-                        syncProxyDraftFromViewModel()
+                        syncProxyDraftFromViewModel(clearPortDraft: true)
                         proxyDraftResyncTick &+= 1
                     }
                 }
@@ -564,16 +565,20 @@ struct SettingsView: View {
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
     }
 
-    private func syncProxyDraftFromViewModel() {
+    /// 以 ViewModel 为准刷新代理草稿。`clearPortDraft` 为 true 时端口草稿置空，
+    /// 让端口框像地址框一样显示灰色占位符「端口（7890）」而非真实文本。
+    private func syncProxyDraftFromViewModel(clearPortDraft: Bool = false) {
         proxyHostInput = viewModel.proxyConfig.host
-        proxyPortInput = String(viewModel.proxyConfig.port)
+        proxyPortInput = clearPortDraft ? "" : String(viewModel.proxyConfig.port)
         proxyUsernameInput = viewModel.proxyConfig.username ?? ""
         proxyPasswordInput = viewModel.proxyConfig.password ?? ""
     }
 
     private var proxyPortValidationMessage: String? {
         let trimmed = proxyPortInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "端口不能为空（1–65535）" }
+        // 空端口是合法状态：自动保存会回退到已保存/默认端口，因此不提示错误，
+        // 与地址框留空显示占位符的行为保持一致。
+        guard !trimmed.isEmpty else { return nil }
         guard let port = Int(trimmed), (1...65535).contains(port) else {
             return "端口需为 1–65535 之间的整数"
         }
