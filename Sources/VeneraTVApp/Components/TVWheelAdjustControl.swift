@@ -656,7 +656,6 @@ private final class TVNodeSliderUIView: UIView, UIGestureRecognizerDelegate {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
         backgroundColor = .clear
-        layer.cornerCurve = .continuous
         contentMode = .redraw
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -685,7 +684,6 @@ private final class TVNodeSliderUIView: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = min(bounds.height / 2, 22)
         setNeedsDisplay()
     }
 
@@ -697,32 +695,32 @@ private final class TVNodeSliderUIView: UIView, UIGestureRecognizerDelegate {
 
     override func draw(_ rect: CGRect) {
         let midY = bounds.midY
-        let lineHeight: CGFloat = 6
+        let barHeight = min(34, max(12, bounds.height - 8))
         let startX = nodeX(at: 0)
         let endX = nodeX(at: nodeCount - 1)
         let selectedX = nodeX(at: selectedIndex)
 
-        let baseRect = CGRect(x: startX, y: midY - lineHeight / 2, width: max(0, endX - startX), height: lineHeight)
-        let basePath = UIBezierPath(roundedRect: baseRect, cornerRadius: lineHeight / 2)
-        UIColor.white.withAlphaComponent(0.22).setFill()
+        let baseRect = CGRect(x: startX, y: midY - barHeight / 2, width: max(0, endX - startX), height: barHeight)
+        let basePath = UIBezierPath(roundedRect: baseRect, cornerRadius: barHeight / 2)
+        UIColor.white.withAlphaComponent(isFocused ? 0.3 : 0.2).setFill()
         basePath.fill()
 
         if selectedX > startX {
-            let activeRect = CGRect(x: startX, y: midY - lineHeight / 2, width: selectedX - startX, height: lineHeight)
-            let activePath = UIBezierPath(roundedRect: activeRect, cornerRadius: lineHeight / 2)
+            let activeRect = CGRect(x: startX, y: midY - barHeight / 2, width: selectedX - startX, height: barHeight)
+            let activePath = UIBezierPath(roundedRect: activeRect, cornerRadius: barHeight / 2)
             tintColorValue.setFill()
             activePath.fill()
         }
 
         for idx in 0..<nodeCount {
             let isSelected = idx == selectedIndex
-            let radius: CGFloat = isSelected ? 8 : 5
+            let radius: CGFloat = isSelected ? 10 : 7
             let x = nodeX(at: idx)
             let circle = UIBezierPath(ovalIn: CGRect(x: x - radius, y: midY - radius, width: radius * 2, height: radius * 2))
             if isSelected {
                 tintColorValue.setFill()
             } else {
-                (isFocused ? UIColor.white : UIColor.white.withAlphaComponent(0.75)).setFill()
+                (isFocused ? UIColor.white : UIColor.white.withAlphaComponent(0.8)).setFill()
             }
             circle.fill()
             if isSelected {
@@ -734,14 +732,7 @@ private final class TVNodeSliderUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func updateChrome() {
-        layer.borderWidth = isFocused ? 3 : 1
-        layer.borderColor = (isFocused ? UIColor.white : UIColor.white.withAlphaComponent(0.16)).cgColor
-        backgroundColor = isFocused ? UIColor.white.withAlphaComponent(0.16) : UIColor.white.withAlphaComponent(0.08)
         transform = isFocused ? CGAffineTransform(scaleX: 1.03, y: 1.03) : .identity
-        layer.shadowColor = UIColor.white.cgColor
-        layer.shadowOpacity = isFocused ? 0.2 : 0
-        layer.shadowRadius = 10
-        layer.shadowOffset = CGSize(width: 0, height: 4)
         setNeedsDisplay()
     }
 
