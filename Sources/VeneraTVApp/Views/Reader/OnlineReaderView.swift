@@ -1284,7 +1284,8 @@ private struct ReaderCommentsOverlay: View {
                 CommentsView(
                     appViewModel: appViewModel,
                     comic: comic,
-                    episodeId: episodeId
+                    episodeId: episodeId,
+                    handleExitCommand: false
                 )
             }
         }

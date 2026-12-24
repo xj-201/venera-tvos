@@ -87,7 +87,7 @@ struct RootTabView: View {
         .environment(appViewModel.settingsViewModel)
         .environment(appViewModel.favoriteStatusStore)
         .environment(appViewModel.metadataEnricher)
-        .sheet(isPresented: Binding(
+        .fullScreenCover(isPresented: Binding(
             get: { appViewModel.isLANCompanionPresented },
             set: { isPresented in
                 if !isPresented {
@@ -99,6 +99,7 @@ struct RootTabView: View {
                 appViewModel: appViewModel,
                 viewModel: appViewModel.settingsViewModel
             )
+            .background(Color.black.ignoresSafeArea())
         }
         .sheet(item: $appViewModel.activeDialog) { prompt in
             JSDialogPromptView(prompt: prompt)

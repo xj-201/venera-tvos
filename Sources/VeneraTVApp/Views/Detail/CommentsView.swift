@@ -5,7 +5,9 @@ import VeneraCore
 struct CommentsView: View {
     let appViewModel: AppViewModel
     let comic: ComicDetails
+    private let handleExitCommand: Bool
 
+    @Environment(\.dismiss) private var dismiss
     @State private var viewModel: CommentsViewModel
     @State private var selectedReplyTarget: Comment?
 
@@ -13,10 +15,12 @@ struct CommentsView: View {
         appViewModel: AppViewModel,
         comic: ComicDetails,
         replyToComment: Comment? = nil,
-        episodeId: String? = nil
+        episodeId: String? = nil,
+        handleExitCommand: Bool = true
     ) {
         self.appViewModel = appViewModel
         self.comic = comic
+        self.handleExitCommand = handleExitCommand
         _viewModel = State(
             initialValue: appViewModel.makeCommentsViewModel(
                 comic: comic,
@@ -40,16 +44,20 @@ struct CommentsView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .onExitCommand(if: handleExitCommand) {
+                dismiss()
+            }
             .task {
                 await viewModel.loadInitial()
             }
-            .sheet(item: $selectedReplyTarget) { target in
+            .fullScreenCover(item: $selectedReplyTarget) { target in
                 CommentsView(
                     appViewModel: appViewModel,
                     comic: comic,
                     replyToComment: target,
                     episodeId: viewModel.episodeId
                 )
+                .background(Color.black.ignoresSafeArea())
             }
             .alert(
                 "评论操作提示",
@@ -176,6 +184,17 @@ struct CommentsView: View {
         .padding(.vertical, 20)
         .background(.black.opacity(0.45))
         .focusSection()
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func onExitCommand(if enabled: Bool, perform action: @escaping () -> Void) -> some View {
+        if enabled {
+            self.onExitCommand(perform: action)
+        } else {
+            self
+        }
     }
 }
 
