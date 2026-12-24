@@ -673,3 +673,164 @@ struct SourceOrderSheet: View {
         }
     }
 }
+
+#if canImport(UIKit)
+import UIKit
+
+/// tvOS text field backed by `UITextField`, using UIKit's official alignment properties
+/// (`contentVerticalAlignment = .center` and `textAlignment`) while syncing SwiftUI focus state.
+struct TVAlignedTextField<FocusID: Hashable>: View {
+    let placeholder: String
+    @Binding var text: String
+    var isSecure: Bool = false
+    var centered: Bool = false
+    let focusBinding: FocusState<FocusID?>.Binding
+    let focusID: FocusID
+
+    var body: some View {
+        TVAlignedTextFieldRepresentable(
+            placeholder: placeholder,
+            text: $text,
+            isSecure: isSecure,
+            centered: centered,
+            isTargetFocus: focusBinding.wrappedValue == focusID,
+            onFocusChanged: { focused in
+                if focused, focusBinding.wrappedValue != focusID {
+                    focusBinding.wrappedValue = focusID
+                }
+            }
+        )
+    }
+}
+
+private struct TVAlignedTextFieldRepresentable: UIViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    let isSecure: Bool
+    let centered: Bool
+    let isTargetFocus: Bool
+    let onFocusChanged: (Bool) -> Void
+
+    final class Coordinator {
+        var wasTargetFocus = false
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> TVAlignedUITextField {
+        let field = TVAlignedUITextField()
+        apply(to: field)
+        field.text = text
+        return field
+    }
+
+    func updateUIView(_ uiView: TVAlignedUITextField, context: Context) {
+        apply(to: uiView)
+        if uiView.text != text {
+            uiView.text = text
+        }
+        if isTargetFocus && !context.coordinator.wasTargetFocus && !uiView.isFocused {
+            uiView.requestFocus()
+        }
+        context.coordinator.wasTargetFocus = isTargetFocus
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TVAlignedUITextField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 400, height: 62)
+    }
+
+    private func apply(to field: TVAlignedUITextField) {
+        field.onTextChange = { newText in
+            if text != newText {
+                text = newText
+            }
+        }
+        field.onFocusChanged = onFocusChanged
+        field.configure(
+            placeholder: placeholder,
+            isSecure: isSecure,
+            centered: centered
+        )
+    }
+}
+
+@MainActor
+private final class TVAlignedUITextField: UITextField {
+    var onTextChange: ((String) -> Void)?
+    var onFocusChanged: ((Bool) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        contentVerticalAlignment = .center
+        textColor = .white
+        tintColor = .white
+        font = UIFont.preferredFont(forTextStyle: .callout)
+        backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        borderStyle = .none
+        layer.cornerRadius = 14
+        layer.cornerCurve = .continuous
+        autocorrectionType = .no
+        autocapitalizationType = .none
+
+        let leadingSpacer = UIView(frame: CGRect(x: 0, y: 0, width: 22, height: 1))
+        let trailingSpacer = UIView(frame: CGRect(x: 0, y: 0, width: 22, height: 1))
+        leftView = leadingSpacer
+        leftViewMode = .always
+        rightView = trailingSpacer
+        rightViewMode = .always
+
+        addTarget(self, action: #selector(handleEditingChanged), for: .editingChanged)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(placeholder: String, isSecure: Bool, centered: Bool) {
+        attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.45)]
+        )
+        isSecureTextEntry = isSecure
+        textAlignment = centered ? .center : .left
+    }
+
+    @objc private func handleEditingChanged() {
+        onTextChange?(text ?? "")
+    }
+
+    override var canBecomeFocused: Bool { true }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        let focused = isFocused
+        coordinator.addCoordinatedAnimations({
+            self.updateFocusChrome(focused: focused)
+        }, completion: nil)
+        Task { @MainActor [weak self] in
+            self?.onFocusChanged?(focused)
+        }
+    }
+
+    private func updateFocusChrome(focused: Bool) {
+        layer.borderWidth = focused ? 3 : 0
+        layer.borderColor = UIColor.white.cgColor
+        transform = focused ? CGAffineTransform(scaleX: 1.02, y: 1.02) : .identity
+    }
+
+    func requestFocus() {
+        guard window != nil else { return }
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, self.window != nil else { return }
+            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
+            self.setNeedsFocusUpdate()
+            self.updateFocusIfNeeded()
+        }
+    }
+}
+#endif

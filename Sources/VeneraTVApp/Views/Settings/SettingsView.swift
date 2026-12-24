@@ -397,22 +397,23 @@ struct SettingsView: View {
     private var globalProxySection: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 16) {
-                Toggle(isOn: Binding(
+                Text("全局网络代理")
+                    .font(.headline)
+
+                Text(viewModel.proxyConfig.summaryText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(viewModel.proxyConfig.isEffectivelyActive ? .blue : .secondary)
+
+                Spacer()
+
+                Toggle("", isOn: Binding(
                     get: { viewModel.proxyConfig.isEnabled },
                     set: { enabled in
                         viewModel.setProxyEnabled(enabled)
                     }
-                )) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("全局网络代理")
-                            .font(.headline)
-                        Text(viewModel.proxyConfig.summaryText)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(viewModel.proxyConfig.isEffectivelyActive ? .blue : .secondary)
-                    }
-                }
+                ))
+                .labelsHidden()
                 .focused($focusedItem, equals: SettingsFocusID(row: .proxyToggle, index: 0, id: "proxy-toggle"))
-                .frame(maxWidth: .infinity)
 
                 Button("重置") {
                     viewModel.resetProxyConfig()
@@ -443,32 +444,37 @@ struct SettingsView: View {
             .tvFullWidthFocusSection()
 
             HStack(spacing: 16) {
-                proxyInputField(
-                    "服务器地址（如 192.168.1.2）",
+                TVAlignedTextField(
+                    placeholder: "服务器地址（如 192.168.1.2）",
                     text: $proxyHostInput,
+                    focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyEndpoint, index: 0, id: "proxy-host")
                 )
 
-                proxyInputField(
-                    "端口（7890）",
+                TVAlignedTextField(
+                    placeholder: "端口（7890）",
                     text: $proxyPortInput,
-                    focusID: SettingsFocusID(row: .proxyEndpoint, index: 1, id: "proxy-port"),
-                    centered: true
+                    centered: true,
+                    focusBinding: $focusedItem,
+                    focusID: SettingsFocusID(row: .proxyEndpoint, index: 1, id: "proxy-port")
                 )
                 .frame(width: 220)
             }
             .tvFullWidthFocusSection()
 
             HStack(spacing: 16) {
-                proxyInputField(
-                    "用户名（可选）",
+                TVAlignedTextField(
+                    placeholder: "用户名（可选）",
                     text: $proxyUsernameInput,
+                    focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyAuth, index: 0, id: "proxy-user")
                 )
 
-                proxySecureField(
-                    "密码（可选）",
+                TVAlignedTextField(
+                    placeholder: "密码（可选）",
                     text: $proxyPasswordInput,
+                    isSecure: true,
+                    focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyAuth, index: 1, id: "proxy-pass")
                 )
 
@@ -526,36 +532,6 @@ struct SettingsView: View {
         }
         .padding(28)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
-    }
-
-    private func proxyInputField(
-        _ placeholder: String,
-        text: Binding<String>,
-        focusID: SettingsFocusID,
-        centered: Bool = false
-    ) -> some View {
-        TextField(placeholder, text: text)
-            .textFieldStyle(.plain)
-            .multilineTextAlignment(centered ? .center : .leading)
-            .focused($focusedItem, equals: focusID)
-            .submitLabel(.done)
-            .padding(.horizontal, 22)
-            .frame(height: 62)
-            .background(Color.white.opacity(0.12), in: Capsule())
-    }
-
-    private func proxySecureField(
-        _ placeholder: String,
-        text: Binding<String>,
-        focusID: SettingsFocusID
-    ) -> some View {
-        SecureField(placeholder, text: text)
-            .textFieldStyle(.plain)
-            .focused($focusedItem, equals: focusID)
-            .submitLabel(.done)
-            .padding(.horizontal, 22)
-            .frame(height: 62)
-            .background(Color.white.opacity(0.12), in: Capsule())
     }
 
     private func syncProxyDraftFromViewModel() {
@@ -1031,16 +1007,20 @@ struct SettingsView: View {
     }
 
     private var cacheAutoClearRow: some View {
-        Toggle(isOn: Binding(
-            get: { viewModel.autoClearCacheEnabled },
-            set: { enabled in
-                Task { await viewModel.setAutoClearCacheEnabled(enabled) }
-            }
-        )) {
+        HStack(spacing: 12) {
             cacheRowLabel("自动清理缓存：")
+
+            Toggle("", isOn: Binding(
+                get: { viewModel.autoClearCacheEnabled },
+                set: { enabled in
+                    Task { await viewModel.setAutoClearCacheEnabled(enabled) }
+                }
+            ))
+            .labelsHidden()
+            .focused($focusedItem, equals: SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle"))
+
+            Spacer()
         }
-        .focused($focusedItem, equals: SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle"))
-        .frame(maxWidth: .infinity)
         .tvFullWidthFocusSection()
     }
 
@@ -1116,25 +1096,31 @@ struct SettingsView: View {
     // MARK: - Category 5: 说明显示
 
     private var helperCaptionsSection: some View {
-        Toggle(isOn: Binding(
-            get: { viewModel.showHelperCaptions },
-            set: { enabled in
-                viewModel.setShowHelperCaptions(enabled)
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("小字提示说明开关")
+                        .font(.headline)
+                    Text("控制推荐、聚合搜索、书架、历史及阅读器中的次要辅助说明文字显示；关闭后设置页说明仍会保留。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Toggle("", isOn: Binding(
+                    get: { viewModel.showHelperCaptions },
+                    set: { enabled in
+                        viewModel.setShowHelperCaptions(enabled)
+                    }
+                ))
+                .labelsHidden()
+                .focused($focusedItem, equals: SettingsFocusID(row: .helperCaptionsToggle, index: 0, id: "helper-captions-toggle"))
             }
-        )) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("小字提示说明开关")
-                    .font(.headline)
-                Text("控制推荐、聚合搜索、书架、历史及阅读器中的次要辅助说明文字显示；关闭后设置页说明仍会保留。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            .tvFullWidthFocusSection()
         }
-        .focused($focusedItem, equals: SettingsFocusID(row: .helperCaptionsToggle, index: 0, id: "helper-captions-toggle"))
-        .frame(maxWidth: .infinity)
         .padding(28)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
-        .tvFullWidthFocusSection()
     }
 
     // MARK: - Category 6: 关于
