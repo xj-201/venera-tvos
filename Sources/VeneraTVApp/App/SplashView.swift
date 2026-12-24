@@ -3,8 +3,9 @@ import SwiftUI
 /// 启动页：放大版 App 图标居中展示，一枚光点沿图标中的 V 字母笔画跑动；
 /// 光点跑完（3 秒）后淡出启动页，交还主界面（默认选中「推荐」页签）。
 ///
-/// V 路径坐标取自图标前景层（800x480）内圈 V 笔画的中心线：
-/// 两段笔画等长，光点前半程滑向底部顶点、后半程滑回右上，全程贴合白色笔画。
+/// V 路径坐标取自图标前景层（800x480）外圈 V（字母主体两笔）的中心线：
+/// 两段笔画等长，光点前半程沿左笔滑向底部顶点、后半程沿右笔滑回右上，
+/// 全程贴合白色笔画中心；底部两笔间的小缺口在中央交汇处滑过。
 struct SplashView: View {
     var onFinish: () -> Void
 
@@ -15,11 +16,11 @@ struct SplashView: View {
     /// 跑完后的淡出时长（秒）
     private let fadeOutDuration: Double = 0.3
 
-    // MARK: - V 路径（相对合成图标图的归一化坐标，取自前景层内圈 V 笔画中心线）
+    // MARK: - V 路径（相对合成图标图的归一化坐标，取自前景层外圈 V 笔画中心线）
 
-    fileprivate static let vStart = CGPoint(x: 0.4013, y: 0.2708)
-    fileprivate static let vVertex = CGPoint(x: 0.5, y: 0.6167)
-    fileprivate static let vEnd = CGPoint(x: 0.5975, y: 0.2708)
+    fileprivate static let vStart = CGPoint(x: 0.3240, y: 0.2458)
+    fileprivate static let vVertex = CGPoint(x: 0.5, y: 0.7667)
+    fileprivate static let vEnd = CGPoint(x: 0.6755, y: 0.2458)
 
     /// 光点中心：前半程 起点→底部顶点，后半程 顶点→右上终点（两段等长，匀速）。
     fileprivate static func vDotPoint(progress: CGFloat, size: CGSize) -> CGPoint {
