@@ -82,6 +82,7 @@ struct SettingsView: View {
     @State private var proxyPortInput = "7890"
     @State private var proxyUsernameInput = ""
     @State private var proxyPasswordInput = ""
+    @State private var proxyDraftResyncTick = 0
     @AppStorage(ReaderPreferenceKeys.arcTimelinePreviewEnabled) private var isArcTimelinePreviewEnabled = false
     @AppStorage(ReaderPreferenceKeys.pagedDirection) private var storedPagedDirectionRaw = ""
 
@@ -269,8 +270,13 @@ struct SettingsView: View {
                 .padding(.bottom, 48)
             }
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .onChange(of: selectedCategory) { _, _ in
+            .onChange(of: selectedCategory) { _, newCategory in
                 focusedItem = nil
+                // 重新进入代理设置时以 ViewModel 为准刷新草稿，
+                // 避免上次会话残留的地址/端口草稿覆盖已保存的配置。
+                if newCategory == .proxy {
+                    syncProxyDraftFromViewModel()
+                }
                 scrollProxy.scrollTo("settings-detail-top", anchor: .top)
             }
             .onChange(of: focusedSidebarCategory) { _, newCategory in
@@ -430,7 +436,8 @@ struct SettingsView: View {
                     text: $proxyHostInput,
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyType, index: ProxyType.allCases.count, id: "proxy-host"),
-                    onEditingEnded: { autoSaveProxyConfiguration() }
+                    onEditingEnded: { autoSaveProxyConfiguration() },
+                    resyncToken: proxyDraftResyncTick
                 )
 
                 TVAlignedTextField(
@@ -439,7 +446,8 @@ struct SettingsView: View {
                     centered: true,
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyType, index: ProxyType.allCases.count + 1, id: "proxy-port"),
-                    onEditingEnded: { autoSaveProxyConfiguration() }
+                    onEditingEnded: { autoSaveProxyConfiguration() },
+                    resyncToken: proxyDraftResyncTick
                 )
                 .frame(width: 260)
 
@@ -453,7 +461,8 @@ struct SettingsView: View {
                     text: $proxyUsernameInput,
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyAuth, index: 0, id: "proxy-user"),
-                    onEditingEnded: { autoSaveProxyConfiguration() }
+                    onEditingEnded: { autoSaveProxyConfiguration() },
+                    resyncToken: proxyDraftResyncTick
                 )
                 .frame(width: 320)
 
@@ -463,7 +472,8 @@ struct SettingsView: View {
                     isSecure: true,
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyAuth, index: 1, id: "proxy-pass"),
-                    onEditingEnded: { autoSaveProxyConfiguration() }
+                    onEditingEnded: { autoSaveProxyConfiguration() },
+                    resyncToken: proxyDraftResyncTick
                 )
                 .frame(width: 320)
 
@@ -472,6 +482,15 @@ struct SettingsView: View {
                 Button("重置") {
                     viewModel.resetProxyConfig()
                     syncProxyDraftFromViewModel()
+                    proxyDraftResyncTick &+= 1
+                    // 兜底：tvOS 上迟到的键盘/焦点回调可能在重置后把旧端口写回草稿，
+                    // 下一轮 runloop 再重置并同步一次，保证地址与端口都恢复默认。
+                    Task { @MainActor in
+                        await Task.yield()
+                        viewModel.resetProxyConfig()
+                        syncProxyDraftFromViewModel()
+                        proxyDraftResyncTick &+= 1
+                    }
                 }
                 .buttonStyle(TVPillButtonStyle())
                 .focused($focusedItem, equals: SettingsFocusID(row: .proxyAuth, index: 2, id: "proxy-reset"))

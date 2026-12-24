@@ -735,6 +735,8 @@ struct TVAlignedTextField<FocusID: Hashable>: View {
     let focusBinding: FocusState<FocusID?>.Binding
     let focusID: FocusID
     var onEditingEnded: (() -> Void)? = nil
+    /// 变化时强制 UIKit 字段重新应用绑定文本（用于「重置」等外部改写场景）。
+    var resyncToken: Int = 0
 
     var body: some View {
         TVAlignedTextFieldRepresentable(
@@ -742,6 +744,7 @@ struct TVAlignedTextField<FocusID: Hashable>: View {
             text: $text,
             isSecure: isSecure,
             centered: centered,
+            resyncToken: resyncToken,
             isTargetFocus: focusBinding.wrappedValue == focusID,
             onFocusChanged: { focused in
                 if focused, focusBinding.wrappedValue != focusID {
@@ -758,6 +761,7 @@ private struct TVAlignedTextFieldRepresentable: UIViewRepresentable {
     @Binding var text: String
     let isSecure: Bool
     let centered: Bool
+    let resyncToken: Int
     let isTargetFocus: Bool
     let onFocusChanged: (Bool) -> Void
     let onEditingEnded: (() -> Void)?

@@ -21,7 +21,18 @@ struct AggregatedSearchView: View {
         NavigationStack(path: $navPath) {
             Group {
                 if viewModel.searchableSources.isEmpty {
-                    TVNoSourcesOnboardingView(appViewModel: appViewModel)
+                    // 源列表尚未扫描完成时先显示加载态，避免启动瞬间误提示「暂无可用漫画源」。
+                    if appViewModel.isSourceListLoaded {
+                        TVNoSourcesOnboardingView(appViewModel: appViewModel)
+                    } else {
+                        VStack(spacing: 16) {
+                            ProgressView()
+                            Text("正在加载漫画源…")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 } else {
                     AggregatedSearchContentView(
                         appViewModel: appViewModel,
