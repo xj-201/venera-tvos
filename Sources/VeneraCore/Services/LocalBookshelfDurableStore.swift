@@ -28,7 +28,7 @@ public struct ICloudKeyValueDurableStore: LocalBookshelfDurableStore {
     public func loadFolderPayloads() -> [String: Data] {
         _ = store.synchronize()
         var payloads: [String: Data] = [:]
-        for (key, value) in store.dictionaryRepresentation() where key.hasPrefix(Self.keyPrefix) {
+        for (key, value) in store.dictionaryRepresentation where key.hasPrefix(Self.keyPrefix) {
             guard let data = value as? Data else { continue }
             payloads[String(key.dropFirst(Self.keyPrefix.count))] = data
         }
