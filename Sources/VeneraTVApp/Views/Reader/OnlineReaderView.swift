@@ -23,6 +23,9 @@ struct OnlineReaderView: View {
     @State private var isCommentComposerFocused = false
     @State private var isCommentComposerAvailable = false
     @State private var commentComposerFocusRequestID = 0
+    /// 记录本次打开章评后是否已经由第一次返回键把焦点移到输入框：
+    /// 移过之后的下一次返回一律退出评论界面，避免键盘收起导致的焦点回调抖动。
+    @State private var didRequireComposerFocusByBack = false
     @State private var isJogOverlayVisible = false
     @State private var jogHideTask: Task<Void, Never>?
     @State private var isZoomed = false
@@ -120,6 +123,12 @@ struct OnlineReaderView: View {
                     onComposerStateChange: { available, focused in
                         isCommentComposerAvailable = available
                         isCommentComposerFocused = focused
+                    },
+                    onClose: {
+                        isChapterCommentsPresented = false
+                        isCommentComposerFocused = false
+                        isCommentComposerAvailable = false
+                        didRequireComposerFocusByBack = false
                     }
                 )
                 .transition(.opacity)
@@ -194,12 +203,14 @@ struct OnlineReaderView: View {
             if isChapterPickerPresented {
                 isChapterPickerPresented = false
             } else if isChapterCommentsPresented {
-                if isCommentComposerAvailable && !isCommentComposerFocused {
+                if isCommentComposerAvailable, !isCommentComposerFocused, !didRequireComposerFocusByBack {
+                    didRequireComposerFocusByBack = true
                     commentComposerFocusRequestID += 1
                 } else {
                     isChapterCommentsPresented = false
                     isCommentComposerFocused = false
                     isCommentComposerAvailable = false
+                    didRequireComposerFocusByBack = false
                 }
             } else if viewModel.isTimelinePreviewActive {
                 viewModel.cancelTimelinePreview()
@@ -816,7 +827,15 @@ struct OnlineReaderView: View {
                 if canOpenChapterComments {
                     Button {
                         isCommentComposerFocused = false
-                        isCommentComposerAvailable = false
+                        didRequireComposerFocusByBack = false
+                        // 提前按源能力初始化可发送状态：进入评论后第一次按返回时
+                        // 立即就能把焦点移到评论输入框，不必等回调到达。
+                        if let details = viewModel.details,
+                           let source = appViewModel.allSources.first(where: { $0.key == details.sourceKey }) {
+                            isCommentComposerAvailable = source.supportsSendChapterComment
+                        } else {
+                            isCommentComposerAvailable = false
+                        }
                         isChapterCommentsPresented = true
                     } label: {
                         Label("章评", systemImage: "bubble.right")
@@ -1238,16 +1257,29 @@ private struct ReaderCommentsOverlay: View {
     let episodeId: String
     let focusComposerRequestID: Int
     let onComposerStateChange: (Bool, Bool) -> Void
+    let onClose: () -> Void
+
+    @FocusState private var isCloseFocused: Bool
 
     var body: some View {
         ZStack {
             Color.black.opacity(0.96).ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 16) {
-                Text("章节评论")
-                    .font(.title2.weight(.bold))
-                    .padding(.horizontal, TVLayout.horizontalPadding)
-                    .padding(.top, 44)
+                HStack {
+                    Text("章节评论")
+                        .font(.title2.weight(.bold))
+                    Spacer()
+                    // 恢复原有的“关闭”按钮，并保持进入评论时焦点默认落在它上面，
+                    // 这样返回键不会因为输入框恰好已聚焦而直接退出评论界面。
+                    Button("关闭") {
+                        onClose()
+                    }
+                    .buttonStyle(TVPillButtonStyle())
+                    .focused($isCloseFocused)
+                }
+                .padding(.horizontal, TVLayout.horizontalPadding)
+                .padding(.top, 44)
 
                 CommentsView(
                     appViewModel: appViewModel,
@@ -1257,6 +1289,11 @@ private struct ReaderCommentsOverlay: View {
                     focusComposerRequestID: focusComposerRequestID,
                     onComposerStateChange: onComposerStateChange
                 )
+            }
+        }
+        .onAppear {
+            DispatchQueue.main.async {
+                isCloseFocused = true
             }
         }
     }

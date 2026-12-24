@@ -62,7 +62,9 @@ struct CommentsView: View {
             }
             .onChange(of: focusComposerRequestID) { _, _ in
                 guard viewModel.canSendComment else { return }
-                isComposerFocused = true
+                DispatchQueue.main.async {
+                    isComposerFocused = true
+                }
             }
             .onChange(of: isComposerFocused) { _, focused in
                 onComposerStateChange?(viewModel.canSendComment, focused)
