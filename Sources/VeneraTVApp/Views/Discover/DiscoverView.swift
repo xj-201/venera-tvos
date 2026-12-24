@@ -140,11 +140,6 @@ struct DiscoverView: View {
                         .frame(height: 1)
                         .id("discover-scroll-top")
 
-                    Text("推荐页")
-                        .font(.title.weight(.bold))
-                        .padding(.horizontal, TVLayout.horizontalPadding)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
                     sourcesChipsRow
                     headerActionsRow
 
@@ -252,15 +247,6 @@ struct DiscoverView: View {
                         .id("sources-leading")
 
                     HStack(spacing: 18) {
-                        // 「推荐」页名胶囊：位于源胶囊行首，仅作页面标识（不可聚焦切换）。
-                        Text("推荐")
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 22)
-                            .frame(minHeight: 62)
-                            .background(Capsule().fill(Color.veneraAccent.opacity(0.85)))
-                            .accessibilityAddTraits(.isHeader)
-
                         let subsetKeys = viewModel.availableSources.map(\.key)
                         ForEach(Array(viewModel.availableSources.enumerated()), id: \.element.key) { index, source in
                             let item = DiscoverFocusID(row: .sources, index: index, id: source.key)

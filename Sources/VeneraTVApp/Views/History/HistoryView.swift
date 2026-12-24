@@ -118,15 +118,6 @@ struct HistoryView: View {
                         .id("history-scroll-top")
 
                     HStack(spacing: 18) {
-                        // 「历史」页名胶囊：位于头部行首，仅作页面标识（不可聚焦）。
-                        Text("历史")
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 22)
-                            .frame(minHeight: 62)
-                            .background(Capsule().fill(Color.veneraAccent.opacity(0.85)))
-                            .accessibilityAddTraits(.isHeader)
-
                         Text("最近阅读（\(viewModel.items.count) 部）")
                             .font(.headline)
                             .foregroundStyle(.secondary)

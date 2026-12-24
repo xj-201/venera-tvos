@@ -1,12 +1,6 @@
 import SwiftUI
 import VeneraCore
 
-extension Color {
-    /// 页名胶囊与强调元素的统一强调色（设计稿 #6EA8FF）。
-    /// 项目未定义 AccentColor 资产，`Color.accentColor` 会回退成系统蓝，故显式定义。
-    static let veneraAccent = Color(red: 110.0 / 255.0, green: 168.0 / 255.0, blue: 255.0 / 255.0)
-}
-
 /// Shared tvOS Focus Engine grid constants and reusable focus button styles.
 enum TVLayout {
     static let tvOverscanHorizontalInset: CGFloat = 90

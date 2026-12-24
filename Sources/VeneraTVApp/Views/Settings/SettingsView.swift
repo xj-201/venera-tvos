@@ -192,16 +192,6 @@ struct SettingsView: View {
 
     private var sidebarNavigation: some View {
         VStack(alignment: .leading, spacing: 22) {
-            // 「设置」页名胶囊：位于侧栏分类顶部，仅作页面标识（不可聚焦）。
-            Text("设置")
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 22)
-                .frame(minHeight: 62)
-                .background(Capsule().fill(Color.veneraAccent.opacity(0.85)))
-                .padding(.horizontal, 12)
-                .accessibilityAddTraits(.isHeader)
-
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(SettingsSidebarCategory.allCases) { category in
                     let isSelected = selectedCategory == category
