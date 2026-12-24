@@ -1001,84 +1001,68 @@ struct SettingsView: View {
             }
             .tvFullWidthFocusSection()
 
-            cacheNodeSliderRow(
-                title: "自动清理上限：",
-                presets: sizePresets,
-                selectedValue: viewModel.maxCacheSizeMB,
-                valueText: { "\($0) MB" },
-                focusID: SettingsFocusID(row: .cachePresets, index: 0, id: "cache-size-slider"),
-                onSelect: { mb in
-                    Task { await viewModel.setMaxCacheSizeMB(mb) }
+            HStack(spacing: 12) {
+                Text("自动清理上限：")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 228, alignment: .leading)
+
+                ForEach(Array(sizePresets.enumerated()), id: \.element) { idx, mb in
+                    Button {
+                        Task { await viewModel.setMaxCacheSizeMB(mb) }
+                    } label: {
+                        Text("\(mb) MB")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(TVPillButtonStyle(
+                        isSelected: viewModel.maxCacheSizeMB == mb,
+                        tint: .blue,
+                        horizontalPadding: 18,
+                        minWidth: 140
+                    ))
+                    .focused($focusedItem, equals: SettingsFocusID(row: .cachePresets, index: idx, id: "\(mb)"))
                 }
-            )
+
+                Spacer()
+            }
+            .tvFullWidthFocusSection()
 
             if viewModel.autoClearCacheEnabled {
-                cacheNodeSliderRow(
-                    title: "自动清理间隔：",
-                    presets: agePresets,
-                    selectedValue: viewModel.cacheMaxAgeDays,
-                    valueText: { "\($0) 天" },
-                    focusID: SettingsFocusID(row: .cacheRetentionPresets, index: 0, id: "cache-age-slider"),
-                    onSelect: { days in
-                        Task { await viewModel.setCacheMaxAgeDays(days) }
+                HStack(spacing: 12) {
+                    Text("自动清理间隔：")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 228, alignment: .leading)
+
+                    ForEach(Array(agePresets.enumerated()), id: \.element) { idx, days in
+                        Button {
+                            Task { await viewModel.setMaxCacheAgeDays(days) }
+                        } label: {
+                            Text("\(days) 天")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(TVPillButtonStyle(
+                            isSelected: viewModel.cacheMaxAgeDays == days,
+                            tint: .blue,
+                            horizontalPadding: 18,
+                            minWidth: 140
+                        ))
+                        .focused($focusedItem, equals: SettingsFocusID(row: .cacheRetentionPresets, index: idx, id: "\(days)"))
                     }
-                )
+
+                    Spacer()
+                }
+                .tvFullWidthFocusSection()
             }
         }
         .padding(28)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
-    }
-
-    private func cacheNodeSliderRow(
-        title: String,
-        presets: [Int],
-        selectedValue: Int,
-        valueText: @escaping (Int) -> String,
-        focusID: SettingsFocusID,
-        onSelect: @escaping (Int) -> Void
-    ) -> some View {
-        let selectedIndex = presets.firstIndex(of: selectedValue) ?? 0
-
-        return HStack(spacing: 16) {
-            Text(title)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(minWidth: 228, alignment: .leading)
-
-            VStack(spacing: 4) {
-                TVNodeSliderTrack(
-                    nodeCount: presets.count,
-                    selectedIndex: selectedIndex,
-                    tint: .blue,
-                    focusBinding: $focusedItem,
-                    focusID: focusID
-                ) { idx in
-                    guard presets.indices.contains(idx) else { return }
-                    onSelect(presets[idx])
-                }
-                .frame(height: 44)
-
-                GeometryReader { geo in
-                    let inset: CGFloat = 44
-                    let usable = max(1, geo.size.width - inset * 2)
-                    ForEach(Array(presets.enumerated()), id: \.offset) { idx, value in
-                        Text(valueText(value))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(idx == selectedIndex ? Color.blue : Color.secondary)
-                            .position(
-                                x: inset + usable * CGFloat(idx) / CGFloat(max(1, presets.count - 1)),
-                                y: geo.size.height / 2
-                            )
-                    }
-                }
-                .frame(height: 18)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .tvFullWidthFocusSection()
     }
 
     // MARK: - Category 5: 说明显示
@@ -1254,9 +1238,17 @@ struct SettingsView: View {
         case .cacheAutoToggle:
             return SettingsFocusID(row: .cacheAutoToggle, index: 0, id: "auto-clear-toggle")
         case .cachePresets:
-            return SettingsFocusID(row: .cachePresets, index: 0, id: "cache-size-slider")
+            let sizePresets = SettingsViewModel.allowedCacheMaxSizeMBPresets
+            if let idx = sizePresets.firstIndex(of: viewModel.maxCacheSizeMB) {
+                return SettingsFocusID(row: .cachePresets, index: idx, id: "\(sizePresets[idx])")
+            }
+            return SettingsFocusID(row: .cachePresets, index: 0, id: "\(sizePresets[0])")
         case .cacheRetentionPresets:
-            return SettingsFocusID(row: .cacheRetentionPresets, index: 0, id: "cache-age-slider")
+            let agePresets = SettingsViewModel.allowedCacheMaxAgeDaysPresets
+            if let idx = agePresets.firstIndex(of: viewModel.cacheMaxAgeDays) {
+                return SettingsFocusID(row: .cacheRetentionPresets, index: idx, id: "\(agePresets[idx])")
+            }
+            return SettingsFocusID(row: .cacheRetentionPresets, index: 0, id: "\(agePresets[0])")
         case .helperCaptionsToggle:
             return SettingsFocusID(row: .helperCaptionsToggle, index: 0, id: "helper-captions-toggle")
         }
