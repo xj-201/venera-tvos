@@ -20,7 +20,7 @@ struct RootTabView: View {
                     )
                 }
 
-                Tab("聚合搜索", systemImage: "magnifyingglass", value: AppTab.search) {
+                Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search) {
                     AggregatedSearchView(
                         appViewModel: appViewModel,
                         viewModel: appViewModel.searchViewModel
