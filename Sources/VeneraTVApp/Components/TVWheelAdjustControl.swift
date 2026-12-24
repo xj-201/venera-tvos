@@ -588,7 +588,7 @@ struct TVNodeSliderTrack<FocusID: Hashable>: View {
     }
 }
 
-private struct TVNodeSliderTrackRepresentable<FocusID: Hashable>: UIViewRepresentable {
+private struct TVNodeSliderTrackRepresentable: UIViewRepresentable {
     let nodeCount: Int
     let selectedIndex: Int
     let tint: UIColor
