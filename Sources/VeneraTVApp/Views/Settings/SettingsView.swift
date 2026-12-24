@@ -1038,7 +1038,6 @@ struct SettingsView: View {
         onSelect: @escaping (Int) -> Void
     ) -> some View {
         let selectedIndex = presets.firstIndex(of: selectedValue) ?? 0
-        let maxIndex = max(1, presets.count - 1)
 
         return HStack(spacing: 16) {
             Text(title)
@@ -1048,38 +1047,33 @@ struct SettingsView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(minWidth: 228, alignment: .leading)
 
-            VStack(spacing: 8) {
-                Slider(
-                    value: Binding(
-                        get: { Double(selectedIndex) },
-                        set: { newValue in
-                            let idx = min(max(Int(newValue.rounded()), 0), presets.count - 1)
-                            guard presets.indices.contains(idx), presets[idx] != selectedValue else { return }
-                            onSelect(presets[idx])
-                        }
-                    ),
-                    in: 0...Double(maxIndex),
-                    step: 1
-                )
-                .tint(.blue)
-                .focused($focusedItem, equals: focusID)
+            VStack(spacing: 4) {
+                TVNodeSliderTrack(
+                    nodeCount: presets.count,
+                    selectedIndex: selectedIndex,
+                    tint: .blue,
+                    focusBinding: $focusedItem,
+                    focusID: focusID
+                ) { idx in
+                    guard presets.indices.contains(idx) else { return }
+                    onSelect(presets[idx])
+                }
+                .frame(height: 44)
 
-                HStack(spacing: 0) {
+                GeometryReader { geo in
+                    let inset: CGFloat = 44
+                    let usable = max(1, geo.size.width - inset * 2)
                     ForEach(Array(presets.enumerated()), id: \.offset) { idx, value in
-                        VStack(spacing: 4) {
-                            Circle()
-                                .fill(idx == selectedIndex ? Color.blue : Color.white.opacity(0.4))
-                                .frame(width: 6, height: 6)
-                            Text(valueText(value))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(idx == selectedIndex ? Color.blue : Color.secondary)
-                        }
-                        if idx != presets.count - 1 {
-                            Spacer(minLength: 0)
-                        }
+                        Text(valueText(value))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(idx == selectedIndex ? Color.blue : Color.secondary)
+                            .position(
+                                x: inset + usable * CGFloat(idx) / CGFloat(max(1, presets.count - 1)),
+                                y: geo.size.height / 2
+                            )
                     }
                 }
-                .padding(.horizontal, 8)
+                .frame(height: 18)
             }
 
             Spacer(minLength: 0)

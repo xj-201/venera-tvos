@@ -557,3 +557,279 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
     }
 }
 #endif
+
+#if canImport(UIKit)
+/// Focusable tvOS discrete node slider track: a horizontal line with selectable nodes.
+/// Focus it and swipe left/right or press Left/Right arrows to move between nodes.
+struct TVNodeSliderTrack<FocusID: Hashable>: View {
+    let nodeCount: Int
+    let selectedIndex: Int
+    var tint: Color = .blue
+    let focusBinding: FocusState<FocusID?>.Binding
+    let focusID: FocusID
+    let onSelectIndex: (Int) -> Void
+
+    var body: some View {
+        TVNodeSliderTrackRepresentable(
+            nodeCount: nodeCount,
+            selectedIndex: selectedIndex,
+            tint: UIColor(tint),
+            isTargetFocus: focusBinding.wrappedValue == focusID,
+            onSelectIndex: { idx in
+                onSelectIndex(idx)
+                TVWheelSoundPlayer.shared.playStepTick()
+            },
+            onFocusChanged: { focused in
+                if focused, focusBinding.wrappedValue != focusID {
+                    focusBinding.wrappedValue = focusID
+                }
+            }
+        )
+    }
+}
+
+private struct TVNodeSliderTrackRepresentable<FocusID: Hashable>: UIViewRepresentable {
+    let nodeCount: Int
+    let selectedIndex: Int
+    let tint: UIColor
+    let isTargetFocus: Bool
+    let onSelectIndex: (Int) -> Void
+    let onFocusChanged: (Bool) -> Void
+
+    final class Coordinator {
+        var wasTargetFocus = false
+        var lastSelectedIndex: Int?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> TVNodeSliderUIView {
+        let view = TVNodeSliderUIView()
+        context.coordinator.lastSelectedIndex = selectedIndex
+        apply(to: view, forceSelectedIndex: true)
+        return view
+    }
+
+    func updateUIView(_ uiView: TVNodeSliderUIView, context: Context) {
+        let selectedIndexChanged = context.coordinator.lastSelectedIndex != selectedIndex
+        context.coordinator.lastSelectedIndex = selectedIndex
+        apply(to: uiView, forceSelectedIndex: selectedIndexChanged)
+        if isTargetFocus && !context.coordinator.wasTargetFocus && !uiView.isFocused {
+            uiView.requestFocus()
+        }
+        context.coordinator.wasTargetFocus = isTargetFocus
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TVNodeSliderUIView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 600, height: 44)
+    }
+
+    private func apply(to uiView: TVNodeSliderUIView, forceSelectedIndex: Bool) {
+        uiView.onSelectIndex = onSelectIndex
+        uiView.onFocusChanged = onFocusChanged
+        uiView.configure(
+            nodeCount: nodeCount,
+            selectedIndex: selectedIndex,
+            tint: tint,
+            forceSelectedIndex: forceSelectedIndex
+        )
+    }
+}
+
+@MainActor
+private final class TVNodeSliderUIView: UIView, UIGestureRecognizerDelegate {
+    var onSelectIndex: ((Int) -> Void)?
+    var onFocusChanged: ((Bool) -> Void)?
+
+    private var nodeCount = 2
+    private var selectedIndex = 0
+    private var tintColorValue: UIColor = .systemBlue
+
+    private var lastPanX: CGFloat = 0
+    private var accumulatedDeltaX: CGFloat = 0
+    private let stepThreshold: CGFloat = 36
+    private let horizontalInset: CGFloat = 44
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        backgroundColor = .clear
+        layer.cornerCurve = .continuous
+        contentMode = .redraw
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+        pan.delegate = self
+        addGestureRecognizer(pan)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var canBecomeFocused: Bool { true }
+
+    func configure(nodeCount: Int, selectedIndex: Int, tint: UIColor, forceSelectedIndex: Bool) {
+        self.nodeCount = max(2, nodeCount)
+        if forceSelectedIndex {
+            self.selectedIndex = min(max(selectedIndex, 0), self.nodeCount - 1)
+        } else {
+            self.selectedIndex = min(max(self.selectedIndex, 0), self.nodeCount - 1)
+        }
+        self.tintColorValue = tint
+        updateChrome()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = min(bounds.height / 2, 22)
+        setNeedsDisplay()
+    }
+
+    private func nodeX(at index: Int) -> CGFloat {
+        let usable = max(1, bounds.width - horizontalInset * 2)
+        let ratio = CGFloat(index) / CGFloat(max(1, nodeCount - 1))
+        return horizontalInset + usable * ratio
+    }
+
+    override func draw(_ rect: CGRect) {
+        let midY = bounds.midY
+        let lineHeight: CGFloat = 6
+        let startX = nodeX(at: 0)
+        let endX = nodeX(at: nodeCount - 1)
+        let selectedX = nodeX(at: selectedIndex)
+
+        let baseRect = CGRect(x: startX, y: midY - lineHeight / 2, width: max(0, endX - startX), height: lineHeight)
+        let basePath = UIBezierPath(roundedRect: baseRect, cornerRadius: lineHeight / 2)
+        UIColor.white.withAlphaComponent(0.22).setFill()
+        basePath.fill()
+
+        if selectedX > startX {
+            let activeRect = CGRect(x: startX, y: midY - lineHeight / 2, width: selectedX - startX, height: lineHeight)
+            let activePath = UIBezierPath(roundedRect: activeRect, cornerRadius: lineHeight / 2)
+            tintColorValue.setFill()
+            activePath.fill()
+        }
+
+        for idx in 0..<nodeCount {
+            let isSelected = idx == selectedIndex
+            let radius: CGFloat = isSelected ? 8 : 5
+            let x = nodeX(at: idx)
+            let circle = UIBezierPath(ovalIn: CGRect(x: x - radius, y: midY - radius, width: radius * 2, height: radius * 2))
+            if isSelected {
+                tintColorValue.setFill()
+            } else {
+                (isFocused ? UIColor.white : UIColor.white.withAlphaComponent(0.75)).setFill()
+            }
+            circle.fill()
+            if isSelected {
+                UIColor.white.setStroke()
+                circle.lineWidth = 2
+                circle.stroke()
+            }
+        }
+    }
+
+    private func updateChrome() {
+        layer.borderWidth = isFocused ? 3 : 1
+        layer.borderColor = (isFocused ? UIColor.white : UIColor.white.withAlphaComponent(0.16)).cgColor
+        backgroundColor = isFocused ? UIColor.white.withAlphaComponent(0.16) : UIColor.white.withAlphaComponent(0.08)
+        transform = isFocused ? CGAffineTransform(scaleX: 1.03, y: 1.03) : .identity
+        layer.shadowColor = UIColor.white.cgColor
+        layer.shadowOpacity = isFocused ? 0.2 : 0
+        layer.shadowRadius = 10
+        layer.shadowOffset = CGSize(width: 0, height: 4)
+        setNeedsDisplay()
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        let nowFocused = isFocused
+        coordinator.addCoordinatedAnimations({ self.updateChrome() }, completion: nil)
+        Task { @MainActor [weak self] in
+            self?.onFocusChanged?(nowFocused)
+        }
+    }
+
+    override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+        if context.previouslyFocusedItem === self,
+           context.focusHeading == .left || context.focusHeading == .right {
+            return false
+        }
+        return true
+    }
+
+    func requestFocus() {
+        guard window != nil else { return }
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, self.window != nil else { return }
+            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
+            self.setNeedsFocusUpdate()
+            self.updateFocusIfNeeded()
+        }
+    }
+
+    private func step(by delta: Int) {
+        let newIndex = min(max(selectedIndex + delta, 0), nodeCount - 1)
+        guard newIndex != selectedIndex else { return }
+        selectedIndex = newIndex
+        setNeedsDisplay()
+        onSelectIndex?(newIndex)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UIPanGestureRecognizer {
+            return isFocused
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        guard isFocused else { return }
+        let point = recognizer.translation(in: self)
+        switch recognizer.state {
+        case .began:
+            lastPanX = point.x
+            accumulatedDeltaX = 0
+        case .changed:
+            let dx = point.x - lastPanX
+            lastPanX = point.x
+            accumulatedDeltaX += dx
+            while accumulatedDeltaX >= stepThreshold {
+                accumulatedDeltaX -= stepThreshold
+                step(by: 1)
+            }
+            while accumulatedDeltaX <= -stepThreshold {
+                accumulatedDeltaX += stepThreshold
+                step(by: -1)
+            }
+        default:
+            lastPanX = 0
+            accumulatedDeltaX = 0
+        }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var handled = false
+        for press in presses {
+            switch press.type {
+            case .leftArrow:
+                step(by: -1)
+                handled = true
+            case .rightArrow:
+                step(by: 1)
+                handled = true
+            default:
+                break
+            }
+        }
+        if !handled {
+            super.pressesBegan(presses, with: event)
+        }
+    }
+}
+#endif
