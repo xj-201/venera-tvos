@@ -12,9 +12,6 @@ struct RootTabView: View {
 
     var body: some View {
         ZStack {
-            Color.black
-                .ignoresSafeArea()
-
             TabView(selection: $appViewModel.selectedTab) {
                 Tab("推荐", systemImage: "sparkles", value: AppTab.discover) {
                     DiscoverView(
