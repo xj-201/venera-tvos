@@ -50,7 +50,6 @@ private enum SettingsFocusRow: Hashable {
     case sourcesAndCompanion
     case proxyToggle
     case proxyType
-    case proxyEndpoint
     case proxyAuth
     case sourceProxyPolicy(Int)
     case listColumns
@@ -322,7 +321,6 @@ struct SettingsView: View {
             var rows: [SettingsFocusRow] = [
                 .proxyToggle,
                 .proxyType,
-                .proxyEndpoint,
                 .proxyAuth
             ]
             rows.append(contentsOf: enabledSources.indices.map { .sourceProxyPolicy($0) })
@@ -398,12 +396,8 @@ struct SettingsView: View {
     private var globalProxySection: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 16) {
-                Text("全局网络代理")
+                Text("全局代理")
                     .font(.headline)
-
-                Text(viewModel.proxyConfig.summaryText)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(viewModel.proxyConfig.isEffectivelyActive ? .blue : .secondary)
 
                 Spacer()
 
@@ -414,23 +408,10 @@ struct SettingsView: View {
                     }
                 ))
                 .focused($focusedItem, equals: SettingsFocusID(row: .proxyToggle, index: 0, id: "proxy-toggle"))
-
-                Button("重置") {
-                    viewModel.resetProxyConfig()
-                    syncProxyDraftFromViewModel()
-                }
-                .buttonStyle(TVPillButtonStyle())
-                .focused($focusedItem, equals: SettingsFocusID(row: .proxyToggle, index: 1, id: "proxy-reset"))
             }
             .tvFullWidthFocusSection()
 
             HStack(spacing: 16) {
-                Text("代理协议：")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-
                 ForEach(Array(ProxyType.allCases.enumerated()), id: \.element.id) { idx, proxyType in
                     Button(proxyType.displayName) {
                         viewModel.setProxyType(proxyType)
@@ -439,16 +420,11 @@ struct SettingsView: View {
                     .focused($focusedItem, equals: SettingsFocusID(row: .proxyType, index: idx, id: proxyType.rawValue))
                 }
 
-                Spacer()
-            }
-            .tvFullWidthFocusSection()
-
-            HStack(spacing: 16) {
                 TVAlignedTextField(
                     placeholder: "服务器地址（如 192.168.1.2）",
                     text: $proxyHostInput,
                     focusBinding: $focusedItem,
-                    focusID: SettingsFocusID(row: .proxyEndpoint, index: 0, id: "proxy-host")
+                    focusID: SettingsFocusID(row: .proxyType, index: ProxyType.allCases.count, id: "proxy-host")
                 )
 
                 TVAlignedTextField(
@@ -456,9 +432,11 @@ struct SettingsView: View {
                     text: $proxyPortInput,
                     centered: true,
                     focusBinding: $focusedItem,
-                    focusID: SettingsFocusID(row: .proxyEndpoint, index: 1, id: "proxy-port")
+                    focusID: SettingsFocusID(row: .proxyType, index: ProxyType.allCases.count + 1, id: "proxy-port")
                 )
-                .frame(width: 280)
+                .frame(width: 260)
+
+                Spacer(minLength: 0)
             }
             .tvFullWidthFocusSection()
 
@@ -469,6 +447,7 @@ struct SettingsView: View {
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyAuth, index: 0, id: "proxy-user")
                 )
+                .frame(width: 320)
 
                 TVAlignedTextField(
                     placeholder: "密码（可选）",
@@ -477,12 +456,16 @@ struct SettingsView: View {
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyAuth, index: 1, id: "proxy-pass")
                 )
+                .frame(width: 320)
 
-                Button("保存代理") {
-                    saveProxyConfiguration()
+                Spacer(minLength: 0)
+
+                Button("重置") {
+                    viewModel.resetProxyConfig()
+                    syncProxyDraftFromViewModel()
                 }
-                .buttonStyle(TVPillButtonStyle(isSelected: true, tint: .blue))
-                .focused($focusedItem, equals: SettingsFocusID(row: .proxyAuth, index: 2, id: "proxy-save"))
+                .buttonStyle(TVPillButtonStyle())
+                .focused($focusedItem, equals: SettingsFocusID(row: .proxyAuth, index: 2, id: "proxy-reset"))
             }
             .tvFullWidthFocusSection()
 
@@ -492,6 +475,10 @@ struct SettingsView: View {
         }
         .padding(28)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+        .onChange(of: proxyHostInput) { _, _ in autoSaveProxyConfiguration() }
+        .onChange(of: proxyPortInput) { _, _ in autoSaveProxyConfiguration() }
+        .onChange(of: proxyUsernameInput) { _, _ in autoSaveProxyConfiguration() }
+        .onChange(of: proxyPasswordInput) { _, _ in autoSaveProxyConfiguration() }
     }
 
     private var enabledSourcesProxySection: some View {
@@ -545,22 +532,18 @@ struct SettingsView: View {
         proxyPasswordInput = viewModel.proxyConfig.password ?? ""
     }
 
-    private func saveProxyConfiguration() {
+    private func autoSaveProxyConfiguration() {
         let trimmedHost = proxyHostInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedPort = Int(proxyPortInput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? viewModel.proxyConfig.port
-        guard (1...65535).contains(parsedPort) else {
-            appViewModel.showToast("代理端口需在 1–65535 之间")
-            return
-        }
+        guard (1...65535).contains(parsedPort) else { return }
         var updated = viewModel.proxyConfig
         updated.host = trimmedHost
         updated.port = parsedPort
         let trimmedUser = proxyUsernameInput.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.username = trimmedUser.isEmpty ? nil : trimmedUser
         updated.password = proxyPasswordInput.isEmpty ? nil : proxyPasswordInput
+        guard updated != viewModel.proxyConfig else { return }
         viewModel.updateProxyConfig(updated)
-        proxyPortInput = String(parsedPort)
-        appViewModel.showToast("代理配置已保存（\(viewModel.proxyConfig.summaryText)）")
     }
 
     // MARK: - Category 2: 列表外观
@@ -1201,8 +1184,6 @@ struct SettingsView: View {
                 return SettingsFocusID(row: .proxyType, index: idx, id: types[idx].rawValue)
             }
             return SettingsFocusID(row: .proxyType, index: 0, id: types[0].rawValue)
-        case .proxyEndpoint:
-            return SettingsFocusID(row: .proxyEndpoint, index: 0, id: "proxy-host")
         case .proxyAuth:
             return SettingsFocusID(row: .proxyAuth, index: 0, id: "proxy-user")
         case .sourceProxyPolicy(let idx):

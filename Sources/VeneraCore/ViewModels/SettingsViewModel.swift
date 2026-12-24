@@ -790,11 +790,14 @@ public final class SettingsViewModel {
 
     public func effectiveProxyStatusText(for sourceKey: String) -> String {
         let policy = proxyPolicy(for: sourceKey)
-        switch policy {
-        case .followGlobal:
+        if proxyConfig.isEnabled {
             return proxyConfig.isEffectivelyActive
                 ? "跟随全局（已开启 · \(proxyConfig.trimmedHost):\(proxyConfig.port)）"
-                : (proxyConfig.isEnabled ? "跟随全局（未配置服务器）" : "跟随全局（已关闭）")
+                : "跟随全局（未配置服务器）"
+        }
+        switch policy {
+        case .followGlobal:
+            return "跟随全局（已关闭）"
         case .direct:
             return "直连（不使用代理）"
         case .proxied:
