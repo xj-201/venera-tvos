@@ -337,6 +337,149 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
     }
 
     @MainActor
+    func testMainSearchFollowsNewestTagSessionUserSelection() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "venera.tagsession.adopt.test.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let wnacgJS = """
+        class MockWnacgSource extends ComicSource {
+            name = "Wnacg"
+            key = "wnacg"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            search = {
+                load: async (keyword, options, page) => ({
+                    comics: [
+                        new Comic({ id: "w1", title: "No Tags Comic A", cover: "https://example.com/w1.jpg", tags: [] })
+                    ],
+                    maxPage: 1
+                })
+            }
+        }
+        """
+
+        let picacgJS = """
+        class MockPicacgSource extends ComicSource {
+            name = "Picacg"
+            key = "picacg"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            search = {
+                load: async (keyword, options, page) => ({
+                    comics: [
+                        new Comic({ id: "p1", title: "純愛物語", cover: "https://example.com/p1.jpg", tags: ["純愛"] })
+                    ],
+                    maxPage: 1
+                })
+            }
+        }
+        """
+
+        let komiicJS = """
+        class MockKomiicSource extends ComicSource {
+            name = "Komiic"
+            key = "komiic"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            search = {
+                load: async (keyword, options, page) => ({
+                    comics: [
+                        new Comic({ id: "k1", title: "Komiic Comic", cover: "https://example.com/k1.jpg", tags: ["搞笑"] })
+                    ],
+                    maxPage: 1
+                })
+            }
+        }
+        """
+
+        let appVM = try await makeAppViewModel(
+            in: dir,
+            suiteName: suiteName,
+            scripts: [("wnacg.js", wnacgJS), ("picacg.js", picacgJS), ("komiic.js", komiicJS)]
+        )
+        let suiteDefaults = UserDefaults(suiteName: suiteName)
+        let persistedKey = "venera.tvos.selectedSearchSources"
+
+        // Main search starts with all sources selected and no user-made change yet.
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, ["komiic", "picacg", "wnacg"])
+        XCTAssertNil(appVM.searchViewModel.lastUserSourceSelectionAt)
+
+        // Tag session A: the user deselects picacg.
+        let idA = UUID()
+        let sessionA = appVM.tagSearchSession(for: idA, initialKeyword: "搞笑")
+        sessionA.toggleSourceSelection("picacg")
+        XCTAssertEqual(sessionA.selectedSourceKeys, ["komiic", "wnacg"])
+
+        // Tag sessions never write the shared key, and the main search is untouched until the
+        // user actually returns to the search tab (the sync trigger).
+        XCTAssertNil(suiteDefaults?.stringArray(forKey: persistedKey))
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, ["komiic", "picacg", "wnacg"])
+
+        // Entering the search tab adopts the newer tag-session user selection and persists it.
+        appVM.syncMainSearchSourceSelectionFromTagSessions()
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, ["komiic", "wnacg"])
+        XCTAssertEqual(suiteDefaults?.stringArray(forKey: persistedKey), ["komiic", "wnacg"])
+
+        // A fresh tag session without user toggles holds no user-action time: re-sync is a no-op.
+        let sessionB = appVM.tagSearchSession(for: UUID(), initialKeyword: "校园")
+        XCTAssertEqual(sessionB.selectedSourceKeys, ["komiic", "wnacg"])
+        appVM.syncMainSearchSourceSelectionFromTagSessions()
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, ["komiic", "wnacg"])
+
+        // A newer user change made in the main search itself beats the older tag-page choice.
+        appVM.searchViewModel.toggleSourceSelection("picacg")
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, ["komiic", "picacg", "wnacg"])
+        XCTAssertEqual(suiteDefaults?.stringArray(forKey: persistedKey), ["komiic", "picacg", "wnacg"])
+        appVM.syncMainSearchSourceSelectionFromTagSessions()
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, ["komiic", "picacg", "wnacg"])
+
+        // A newer user change in the tag session wins again on the next search-tab entry.
+        sessionA.toggleSourceSelection("komiic")
+        XCTAssertEqual(sessionA.selectedSourceKeys, ["wnacg"])
+        appVM.syncMainSearchSourceSelectionFromTagSessions()
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, ["wnacg"])
+        XCTAssertEqual(suiteDefaults?.stringArray(forKey: persistedKey), ["wnacg"])
+
+        // No-op toggles must not stamp a new user-action time, otherwise a tag session that
+        // did nothing would appear "newer" than the main tab's real user choice.
+        let sessionC = appVM.tagSearchSession(for: UUID(), initialKeyword: "校园")
+        XCTAssertEqual(sessionC.selectedSourceKeys, ["komiic", "wnacg"])
+        XCTAssertNil(sessionC.lastUserSourceSelectionAt)
+        sessionC.toggleSourceSelection("komiic")
+        XCTAssertEqual(sessionC.selectedSourceKeys, ["wnacg"])
+        let afterRealToggle = try XCTUnwrap(sessionC.lastUserSourceSelectionAt)
+        // Toggling the last remaining source is a no-op and keeps the watermark unchanged.
+        sessionC.toggleSourceSelection("wnacg")
+        XCTAssertEqual(sessionC.selectedSourceKeys, ["wnacg"])
+        XCTAssertEqual(sessionC.lastUserSourceSelectionAt, afterRealToggle)
+
+        // selectAllSources only advances the watermark when the selection actually changes.
+        sessionC.selectAllSources()
+        XCTAssertEqual(sessionC.selectedSourceKeys, ["komiic", "picacg", "wnacg"])
+        let afterSelectAll = try XCTUnwrap(sessionC.lastUserSourceSelectionAt)
+        XCTAssertGreaterThanOrEqual(afterSelectAll, afterRealToggle)
+        sessionC.selectAllSources()
+        XCTAssertEqual(sessionC.lastUserSourceSelectionAt, afterSelectAll)
+
+        // Adopting a newer tag-session choice whose keys already match the main selection must
+        // still absorb its timestamp: after that session is FIFO-evicted, an older differing
+        // session can no longer roll the main search back to an abandoned selection.
+        let currentMainKeys = appVM.searchViewModel.selectedSourceKeys
+        let absorbedAt = Date().addingTimeInterval(100)
+        appVM.searchViewModel.adoptUserSourceSelection(currentMainKeys, changedAt: absorbedAt)
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, currentMainKeys)
+        XCTAssertEqual(appVM.searchViewModel.lastUserSourceSelectionAt, absorbedAt)
+        appVM.syncMainSearchSourceSelectionFromTagSessions()
+        XCTAssertEqual(appVM.searchViewModel.selectedSourceKeys, currentMainKeys)
+    }
+
+    @MainActor
     func testTagSearchSessionLookupIsSideEffectFreeAndBounded() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -375,6 +518,97 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
         XCTAssertFalse(recreated === afterRelease)
     }
 
+    @MainActor
+    func testTagSearchSessionInheritsPreviousTagSelectionAndSkipsPersistence() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "venera.tagsession.inherit.test.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let wnacgJS = """
+        class MockWnacgSource extends ComicSource {
+            name = "Wnacg"
+            key = "wnacg"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            search = {
+                load: async (keyword, options, page) => ({
+                    comics: [
+                        new Comic({ id: "w1", title: "No Tags Comic A", cover: "https://example.com/w1.jpg", tags: [] }),
+                        new Comic({ id: "w2", title: "No Tags Comic B", cover: "https://example.com/w2.jpg", tags: [] })
+                    ],
+                    maxPage: 1
+                })
+            }
+        }
+        """
+
+        let picacgJS = """
+        class MockPicacgSource extends ComicSource {
+            name = "Picacg"
+            key = "picacg"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+
+            category = {
+                title: "Picacg",
+                parts: [
+                    {
+                        name: "分類",
+                        type: "fixed",
+                        categories: ["純愛"],
+                        itemType: "search"
+                    }
+                ]
+            }
+
+            search = {
+                load: async (keyword, options, page) => {
+                    if (keyword === "純愛") {
+                        return {
+                            comics: [
+                                new Comic({ id: "p1", title: "純愛物語", cover: "https://example.com/p1.jpg", tags: ["純愛"] })
+                            ],
+                            maxPage: 1
+                        }
+                    }
+                    return { comics: [], maxPage: 1 }
+                }
+            }
+        }
+        """
+
+        let appVM = try await makeAppViewModel(
+            in: dir,
+            suiteName: suiteName,
+            scripts: [("wnacg.js", wnacgJS), ("picacg.js", picacgJS)]
+        )
+
+        // Session A starts with all sources selected.
+        let idA = UUID()
+        let sessionA = appVM.tagSearchSession(for: idA, initialKeyword: "搞笑")
+        XCTAssertEqual(sessionA.selectedSourceKeys, ["wnacg", "picacg"])
+
+        // Deselect picacg (2 sources, count > 1 allows removal).
+        sessionA.toggleSourceSelection("picacg")
+        XCTAssertEqual(sessionA.selectedSourceKeys, ["wnacg"])
+
+        // Tag sessions must not persist source selection to UserDefaults.
+        let suiteDefaults = UserDefaults(suiteName: suiteName)
+        XCTAssertNil(suiteDefaults?.stringArray(forKey: "venera.tvos.selectedSearchSources"))
+
+        // Session B inherits session A's selection instead of the main search's.
+        let idB = UUID()
+        let sessionB = appVM.tagSearchSession(for: idB, initialKeyword: "校园")
+        XCTAssertEqual(sessionB.selectedSourceKeys, ["wnacg"])
+
+        // Main search view model is unaffected by tag session toggles.
+        XCTAssertTrue(appVM.searchViewModel.selectedSourceKeys.contains("wnacg"))
+        XCTAssertTrue(appVM.searchViewModel.selectedSourceKeys.contains("picacg"))
+    }
+
     func testChineseVariantsAndComicTagNormalization() {
         let variants = AggregatedSearchService.chineseVariants(of: "冒险")
         XCTAssertTrue(variants.contains("冒险"))
@@ -404,13 +638,16 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
         let settings = appVM.settingsViewModel
 
         // Defaults and column clamping.
+        XCTAssertEqual(ComicListDisplayPreferences.allowedColumnsRange, 4...7)
         XCTAssertEqual(settings.listColumnsPerRow, ComicListDisplayPreferences.defaultColumnsPerRow)
         XCTAssertEqual(settings.listDisplayFields, [.subtitle, .tags])
 
         settings.setListColumnsPerRow(99)
-        XCTAssertEqual(settings.listColumnsPerRow, ComicListDisplayPreferences.allowedColumnsRange.upperBound)
+        XCTAssertEqual(settings.listColumnsPerRow, 7)
         settings.setListColumnsPerRow(1)
-        XCTAssertEqual(settings.listColumnsPerRow, ComicListDisplayPreferences.allowedColumnsRange.lowerBound)
+        XCTAssertEqual(settings.listColumnsPerRow, 4)
+        settings.setListColumnsPerRow(3)
+        XCTAssertEqual(settings.listColumnsPerRow, 4)
         settings.setListColumnsPerRow(6)
 
         // Up to 3 selectable display fields.
@@ -478,6 +715,22 @@ final class CategorySearchAndTagSessionTests: XCTestCase {
         XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .engagementCount, comic: copyComic), "点赞 1200")
         XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .sourceName, comic: copyComic, sourceName: "拷贝漫画"), "拷贝漫画")
         XCTAssertEqual(appVM.metadataEnricher.displayLine(for: .attributes, comic: copyComic), "连载中 · 4.8★")
+    }
+
+    @MainActor
+    func testPreviouslyPersistedThreeColumnsClampsToFourOnSettingsInit() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "venera.listdisplay.persisted3.test.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.set(3, forKey: ComicListDisplayPreferences.columnsPerRowKey)
+
+        let appVM = try await makeAppViewModel(in: dir, suiteName: suiteName, scripts: [])
+        XCTAssertEqual(appVM.settingsViewModel.listColumnsPerRow, 4)
+        XCTAssertEqual(appVM.listColumnsPerRow, 4)
     }
 
     @MainActor

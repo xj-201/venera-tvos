@@ -283,6 +283,7 @@ public final class SettingsViewModel {
 
     public func deleteSource(key: String) async {
         errorMessage = nil
+        statusMessage = nil
         do {
             try await sourceManager.deleteSource(key: key, deletePersistedData: true)
             dynamicSettingsBySource.removeValue(forKey: key)
@@ -296,6 +297,7 @@ public final class SettingsViewModel {
     public func reloadSources() async {
         isReloadingSources = true
         errorMessage = nil
+        statusMessage = nil
         defer { isReloadingSources = false }
 
         do {
@@ -311,6 +313,7 @@ public final class SettingsViewModel {
     @discardableResult
     public func importSource(fromURL urlString: String, explicitFileName: String? = nil) async -> Bool {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        statusMessage = nil
         guard !trimmed.isEmpty, let url = URL(string: trimmed) else {
             errorMessage = "请输入有效的 .js 漫画源或 index.json URL。"
             return false
@@ -352,6 +355,7 @@ public final class SettingsViewModel {
 
     public func fetchSourceIndex(from urlString: String? = nil) async {
         let target = (urlString ?? indexURLInput).trimmingCharacters(in: .whitespacesAndNewlines)
+        statusMessage = nil
         guard !target.isEmpty, URL(string: target) != nil else {
             errorMessage = "请输入有效的 index.json 仓库 URL。"
             return
@@ -544,7 +548,12 @@ public final class SettingsViewModel {
         )
         let report = await imageCache.performAutomaticCleanupIfNeeded(force: force)
         cacheUsageBytes = report.remainingBytes
-        if force || autoClearCacheEnabled {
+        // Only stamp the persisted "last cleanup" time when the pass actually removed
+        // files (or was an explicit forced cleanup). `AppViewModel.initialize()` and
+        // `handleSceneDidBecomeActive()` run a non-forced check on every launch /
+        // foreground return; stamping those no-op passes would make the settings page
+        // always show the current time instead of the real last cleanup time.
+        if force || report.removedFilesCount > 0 {
             let now = Date()
             lastCacheCleanupAt = now
             defaults.set(now.timeIntervalSince1970, forKey: ImageCachePreferences.lastCleanupAtKey)

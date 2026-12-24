@@ -16,8 +16,6 @@ enum TVLayout {
     static func gridSpacing(forColumns columns: Int) -> CGFloat {
         let clamped = ComicListDisplayPreferences.clampedColumnsPerRow(columns)
         switch clamped {
-        case ...3:
-            return 40
         case 4:
             return 36
         case 5:

@@ -113,6 +113,11 @@ struct SettingsView: View {
             .padding(.horizontal, TVLayout.horizontalPadding)
             .padding(.bottom, TVLayout.verticalPadding)
             .toolbar(.hidden, for: .navigationBar)
+            .onChange(of: navPath) { _, newPath in
+                if !newPath.contains(.sourceManagement) {
+                    viewModel.indexEntries = []
+                }
+            }
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
                 case .sourceManagement:
@@ -1372,13 +1377,11 @@ private struct CacheUsagePieChartView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
 
-                if let lastCleanupText, !lastCleanupText.isEmpty {
-                    Text("上次清理 \(lastCleanupText)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
+                Text("上次清理 \(lastCleanupText ?? "暂无记录")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
     }

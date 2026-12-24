@@ -341,15 +341,22 @@ private final class DoubleSelectDetector {
     private static let flipLockInterval: TimeInterval = 0.25
 
     private var pendingSingleTask: Task<Void, Never>?
+    /// 已登记但尚未提交的那次单击是否属于「翻页」语义（用于决定提交后是否更新续翻窗）。
+    private var pendingSingleCommitsTurn: Bool = true
     private var lastPressTimestamp: TimeInterval = 0
     /// 最近一次翻页**真正提交**（onSingle 已生效）的时间戳；0 表示尚未翻过页。
     private var lastCommittedTurnTimestamp: TimeInterval = 0
 
+    /// - Parameter commitsTurn: 本次按压提交后是否视为「翻了一页」并开启续翻窗。
+    ///   正常翻页为 true；失败页重试等非翻页动作为 false —— 重试提交后清空
+    ///   （不更新）`lastCommittedTurnTimestamp`，避免重试后 0.25s 内的下一次 select
+    ///   落入 Branch④ 直接执行 onNextPage，表现为「刚按重试马上又翻走」。
     /// - Parameter onPending: 单击已登记、正在等待双击确认时**立即**回调，参数是本次
     ///   等待的时间窗。供上层做非阻塞提示（不新增可聚焦元素、不拦截按键、不改变
     ///   单击/双击语义）。放大态（isDoubleOnly）没有单击动作，不会回调。
     func handleSelectPress(
         isDoubleOnly: Bool,
+        commitsTurn: Bool = true,
         onPending: (@MainActor (TimeInterval) -> Void)? = nil,
         onSingle: @escaping @MainActor () -> Void,
         onDouble: @escaping @MainActor () -> Void
@@ -384,9 +391,11 @@ private final class DoubleSelectDetector {
             }
             // 窗口已过、只是任务还没被主线程调度到：它本来就该生效，先补发这一页。
             // 不补发的话，连打时按 0.21–0.24s 节奏会出现「按了没反应」。
+            // 补发的那次若是重试（非翻页语义），不开启续翻窗。
+            let previousCommitsTurn = pendingSingleCommitsTurn
             cancel()
             onSingle()
-            lastCommittedTurnTimestamp = now
+            lastCommittedTurnTimestamp = previousCommitsTurn ? now : 0
         }
 
         // ④ 续翻：刚刚翻完一页（无论是上一次按压正常提交，还是③里补发的那一页），
@@ -408,7 +417,7 @@ private final class DoubleSelectDetector {
         if lastCommittedTurnTimestamp > 0,
            now - lastCommittedTurnTimestamp < Self.flipLockInterval {
             lastPressTimestamp = now
-            lastCommittedTurnTimestamp = now
+            lastCommittedTurnTimestamp = commitsTurn ? now : 0
             onSingle()
             return
         }
@@ -424,14 +433,17 @@ private final class DoubleSelectDetector {
 
         // ⑥ 孤立单击：登记并等待，窗口走完没有第二按就翻页。
         lastPressTimestamp = now
+        pendingSingleCommitsTurn = commitsTurn
         let delay = Self.singleCommitDelay
         onPending?(delay)
         pendingSingleTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
             self.pendingSingleTask = nil
+            self.pendingSingleCommitsTurn = true
             self.lastPressTimestamp = 0
-            self.lastCommittedTurnTimestamp = ProcessInfo.processInfo.systemUptime
+            // 重试（commitsTurn == false）提交后不开启续翻窗：清空时间戳。
+            self.lastCommittedTurnTimestamp = commitsTurn ? ProcessInfo.processInfo.systemUptime : 0
             onSingle()
         }
     }
@@ -443,6 +455,7 @@ private final class DoubleSelectDetector {
     func cancel() {
         pendingSingleTask?.cancel()
         pendingSingleTask = nil
+        pendingSingleCommitsTurn = true
         lastPressTimestamp = 0
         lastCommittedTurnTimestamp = 0
     }
@@ -462,6 +475,12 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
     let isTimelinePreviewActive: Bool
     let onPreviousPage: () -> Void
     let onNextPage: () -> Void
+    /// ORCH-02（分页模式）：当前显示页中处于失败态的页索引。非空时单击 select
+    /// 的语义由「翻到下一页」切换为「重试该页」，与条漫模式 pressesEnded 中的
+    /// 同名分支及失败占位图里的「重试该页」按钮对齐；双击仍为缩放。
+    let failedPageIndices: [Int]
+    /// ORCH-02（分页模式）：复用 ReaderViewModel.retryPage(at:)，不新增加载路径。
+    let onRetryPage: (Int) -> Void
     let onToggleOverlay: () -> Void
     let onToggleZoom: () -> Void
     let onZoomPanDelta: (CGSize) -> Void
@@ -498,6 +517,8 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
         view.isTimelinePreviewActive = isTimelinePreviewActive
         view.onPreviousPage = onPreviousPage
         view.onNextPage = onNextPage
+        view.failedPageIndices = failedPageIndices
+        view.onRetryPage = onRetryPage
         view.onToggleOverlay = onToggleOverlay
         view.onToggleZoom = onToggleZoom
         view.onZoomPanDelta = onZoomPanDelta
@@ -553,6 +574,11 @@ final class PagedReaderControlUIView: UIView {
 
     var onPreviousPage: (() -> Void)?
     var onNextPage: (() -> Void)?
+    /// ORCH-02：当前显示页中处于失败态的索引，由 SwiftUI 侧随 pageStates 同步。
+    /// 仅影响 select 的单击语义，不改方向键 / 翻滚 / 缩放 / playPause 行为。
+    var failedPageIndices: [Int] = []
+    /// ORCH-02：失败页重试入口。复用 ReaderViewModel.retryPage(at:)，不新增加载路径。
+    var onRetryPage: ((Int) -> Void)?
     var onToggleOverlay: (() -> Void)?
     var onToggleZoom: (() -> Void)?
     var onZoomPanDelta: ((CGSize) -> Void)?
@@ -744,6 +770,27 @@ final class PagedReaderControlUIView: UIView {
                 onNextPage?()
             case .select:
                 didHandle = true
+                // ORCH-02：当前显示页处于失败态时，单击 = 重试该页（与条漫模式的
+                // 同名分支及「重试该页」按钮语义对齐），双击仍为缩放。焦点始终在
+                // 控制层上，失败占位图里的按钮无需成为可聚焦元素，方向键翻页、
+                // playPause、放大与时间轴预览行为完全不变。
+                if !failedPageIndices.isEmpty {
+                    let failedIndices = failedPageIndices
+                    selectDetector.handleSelectPress(
+                        isDoubleOnly: false,
+                        commitsTurn: false,
+                        onPending: { [weak self] window in
+                            self?.onSelectPending?(window)
+                        },
+                        onSingle: { [weak self] in
+                            failedIndices.forEach { self?.onRetryPage?($0) }
+                        },
+                        onDouble: { [weak self] in
+                            self?.onToggleZoom?()
+                        }
+                    )
+                    break
+                }
                 selectDetector.handleSelectPress(
                     isDoubleOnly: false,
                     onPending: { [weak self] window in
@@ -2055,6 +2102,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                 if let failedIndex = visibleFailedPageIndex {
                     selectDetector.handleSelectPress(
                         isDoubleOnly: false,
+                        commitsTurn: false,
                         onPending: { [weak self] window in
                             self?.onSelectPending?(window)
                         },

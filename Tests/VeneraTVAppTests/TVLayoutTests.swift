@@ -36,9 +36,9 @@ final class TVLayoutTests: XCTestCase {
 
     // MARK: - 列间距
 
-    /// 列数越少、卡片越宽，间距必须随之收紧；列数经 `clampedColumnsPerRow` 钳制到 3...7。
+    /// 列数越少、卡片越宽，间距必须随之收紧；列数经 `clampedColumnsPerRow` 钳制到 4...7。
     func testGridSpacingIsMonotonicallyNonIncreasingWithColumns() {
-        let spacings = (3...7).map { TVLayout.gridSpacing(forColumns: $0) }
+        let spacings = (4...7).map { TVLayout.gridSpacing(forColumns: $0) }
         for (previous, next) in zip(spacings, spacings.dropFirst()) {
             XCTAssertGreaterThanOrEqual(previous, next)
         }

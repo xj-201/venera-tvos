@@ -97,6 +97,17 @@ struct AggregatedSearchView: View {
                 if !stillInDrilldown && viewModel.drilldownSource != nil {
                     viewModel.closeDrilldown()
                 }
+                if updatedPath.isEmpty {
+                    // Popped back to the main aggregated search root (e.g. leaving a pushed
+                    // tag search): follow the user's latest tag-page source choice.
+                    appViewModel.syncMainSearchSourceSelectionFromTagSessions()
+                }
+            }
+            .onChange(of: appViewModel.selectedTab) { _, newTab in
+                // Entering the search tab from another tab after a tag search elsewhere:
+                // follow the user's latest tag-page source choice.
+                guard newTab == .search else { return }
+                appViewModel.syncMainSearchSourceSelectionFromTagSessions()
             }
         }
     }

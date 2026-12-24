@@ -451,15 +451,12 @@ public final class AppViewModel {
         let session = SearchViewModel(
             searchService: searchService,
             sourceManager: sourceManager,
-            userDefaultsSuiteName: userDefaultsSuiteName
+            userDefaultsSuiteName: userDefaultsSuiteName,
+            persistsSourceSelection: false
         )
         session.updateSources(activeSources)
-        if !searchViewModel.selectedSourceKeys.isEmpty {
-            let validKeys = Set(session.searchableSources.map(\.key))
-            let inherited = searchViewModel.selectedSourceKeys.intersection(validKeys)
-            if !inherited.isEmpty {
-                session.selectedSourceKeys = inherited
-            }
+        if let previousKeys = lastTagSearchSelection() {
+            session.adoptSourceSelection(previousKeys)
         }
         session.keyword = initialKeyword
 
@@ -475,6 +472,40 @@ public final class AppViewModel {
     public func releaseTagSearchSession(_ sessionId: UUID) {
         tagSearchSessions.removeValue(forKey: sessionId)
         tagSearchSessionOrder.removeAll { $0 == sessionId }
+    }
+
+    /// Most recent tag-search session's source selection, for inheriting into new tag sessions.
+    private func lastTagSearchSelection() -> Set<String>? {
+        for sessionId in tagSearchSessionOrder.reversed() {
+            guard let session = tagSearchSessions[sessionId] else { continue }
+            if !session.selectedSourceKeys.isEmpty {
+                return session.selectedSourceKeys
+            }
+        }
+        return nil
+    }
+
+    /// Adopts the newest user-made tag-search source selection into the main search tab, so
+    /// exiting a tag search and entering 搜索 shows the user's most recent source choice
+    /// instead of the pre-tag selection. Only sessions the user actually toggled in are
+    /// considered (inherited `adoptSourceSelection` selections carry no user-action time), and
+    /// only when strictly newer than the main search's own latest user choice — so the main
+    /// tab's explicit toggles always win over older tag-page choices. Idempotent: re-running
+    /// without newer user actions changes nothing.
+    public func syncMainSearchSourceSelectionFromTagSessions() {
+        var newestKeys: Set<String>?
+        var newestAt: Date?
+        for session in tagSearchSessions.values {
+            guard let at = session.lastUserSourceSelectionAt,
+                  !session.selectedSourceKeys.isEmpty,
+                  at > (newestAt ?? .distantPast) else { continue }
+            newestKeys = session.selectedSourceKeys
+            newestAt = at
+        }
+        guard let keys = newestKeys,
+              let at = newestAt,
+              at > (searchViewModel.lastUserSourceSelectionAt ?? .distantPast) else { return }
+        searchViewModel.adoptUserSourceSelection(keys, changedAt: at)
     }
 
     /// Returns the active (non-disabled) 禁漫天堂 / JM source if installed and enabled.
