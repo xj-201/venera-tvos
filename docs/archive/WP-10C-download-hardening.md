@@ -1,6 +1,6 @@
 # WP-10C：LAN 源与索引下载安全
 
-> 这是一张可直接交给独立 agent 的任务卡。先阅读本目录的 [COORDINATION.md](COORDINATION.md)，不要依赖聊天上下文。
+> 这是一张可直接交给独立 agent 的任务卡。先阅读 [COORDINATION.md](../agent-handoff/COORDINATION.md)，不要依赖聊天上下文。
 
 ## 1. 任务目标
 把 WP-08A 的资源预算接入 LAN URL 安装和索引获取，并补齐授权下载路径的安全测试。

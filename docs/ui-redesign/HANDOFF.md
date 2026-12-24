@@ -28,9 +28,9 @@
 - 设置页显示层新增 `SettingsViewModel.proxyStatusCaption(for:)`（定义在 `SettingsView.swift` 扩展）：全局代理开启时，所有源行统一显示「跟随全局（已开启 · host:port）」或「跟随全局（未配置服务器）」，与分源开关无关；实际路由仍按 `NetworkClient.shouldUseProxy` 执行。
 - 因此 `VeneraCore` 在本分支**没有**行为改动（仅 tvOS 18 部署目标相关配置在工程层调整）。
 
-## 与 `PLAN.md` 的关系
+## 与早期 `PLAN.md` 的关系
 
-`docs/ui-redesign/PLAN.md` 是早期"自建抽屉 + ☰ 图标 + tvOS 17 + 不做 sidebarAdaptable"的计划，已被本最终方案取代；文首与 §七已加注说明。PLAN 中 Gate A/Gate B 交付物（prototype/mockups、`TVTheme`/`TVButtons`、`TVDrawer*`、相关测试）**未实现**，不作为本 PR 验收项。
+早期 `PLAN.md`（自建抽屉 + ☰ 图标 + tvOS 17 + 不做 sidebarAdaptable）已被本最终方案取代并删除；其 Gate A/Gate B 交付物（prototype/mockups、`TVTheme`/`TVButtons`、`TVDrawer*`、相关测试）未实现，也不作为验收项。本文件是 UI 重做的唯一最终说明。
 
 ## 验证证据（按 `docs/TESTING.md`）
 

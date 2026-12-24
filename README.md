@@ -229,7 +229,6 @@ The Linux/`FoundationNetworking` fallback reads the full body first — see the 
 - [Comic Source Compatibility Guide](docs/SOURCE_COMPATIBILITY.md)
 - [Testing & Verification Guide](docs/TESTING.md) — test layers, how to run, CI coverage, full NOT_RUN list
 - [WP-14 Release Checklist](docs/agent-handoff/WP-14-RELEASE-CHECKLIST.md)
-- [CI Runner Protocol](docs/agent-handoff/CI_RUNNER.md)
 
 ---
 

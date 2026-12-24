@@ -1,6 +1,6 @@
 # WP-09B：Webtoon Slot 窗口化/复用
 
-> 这是一张可直接交给独立 agent 的任务卡。先阅读本目录的 [COORDINATION.md](COORDINATION.md)，不要依赖聊天上下文。
+> 这是一张可直接交给独立 agent 的任务卡。先阅读 [COORDINATION.md](../agent-handoff/COORDINATION.md)，不要依赖聊天上下文。
 
 ## 1. 任务目标
 把真实图片 View 数量从章节页数 O(n) 降为窗口大小 O(1)，同时保持滚动位置与页面状态正确。

@@ -1,6 +1,6 @@
 # WP-08A：NetworkClient 响应资源上限
 
-> 这是一张可直接交给独立 agent 的任务卡。先阅读本目录的 [COORDINATION.md](COORDINATION.md)，不要依赖聊天上下文。
+> 这是一张可直接交给独立 agent 的任务卡。先阅读 [COORDINATION.md](../agent-handoff/COORDINATION.md)，不要依赖聊天上下文。
 
 ## 1. 任务目标
 为网络和后续 LAN 下载提供可组合的字节预算接口，防止完整读入超限响应。

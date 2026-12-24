@@ -11,7 +11,7 @@
 
 ## 3. 必读输入
 - `获批 docs/adr/0001-plugin-runtime-isolation.md`
-- `docs/PLUGIN_ISOLATION_MIGRATION.md`
+- `docs/agent-handoff/DECISIONS.md`（D-002：不迁移旧数据，原迁移设计稿已删除）
 - `JSEngine.swift`
 - `ComicSourceManager.swift 仅用于设计，不得修改`
 - 总体计划：`docs/MODIFICATION_PLAN.md`

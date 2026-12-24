@@ -467,7 +467,7 @@ WP-04 + WP-05 + WP-09 ─────────────────> WP-12
 
 ### Write scope
 - `docs/adr/0001-plugin-runtime-isolation.md`（新建）
-- `docs/PLUGIN_ISOLATION_MIGRATION.md`（新建）
+- `docs/PLUGIN_ISOLATION_MIGRATION.md`（新建；因 D-002 选择“不迁移、用户重登”，该迁移设计稿已废止删除）
 
 不得修改任何 `Sources/`、`Tests/`。
 

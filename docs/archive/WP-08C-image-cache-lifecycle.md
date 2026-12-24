@@ -1,6 +1,6 @@
 # WP-08C：ImageCache 下载登记与缓存生命周期
 
-> 这是一张可直接交给独立 agent 的任务卡。先阅读本目录的 [COORDINATION.md](COORDINATION.md)，不要依赖聊天上下文。
+> 这是一张可直接交给独立 agent 的任务卡。先阅读 [COORDINATION.md](../agent-handoff/COORDINATION.md)，不要依赖聊天上下文。
 
 ## 1. 任务目标
 修复同 key 下载去重、等待者取消与缓存写入的所有权，不预设此前静态推断一定正确。

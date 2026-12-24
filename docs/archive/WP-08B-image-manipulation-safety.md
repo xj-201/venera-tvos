@@ -1,6 +1,6 @@
 # WP-08B：PixelImageBuffer 与 ModifyImage 安全
 
-> 这是一张可直接交给独立 agent 的任务卡。先阅读本目录的 [COORDINATION.md](COORDINATION.md)，不要依赖聊天上下文。
+> 这是一张可直接交给独立 agent 的任务卡。先阅读 [COORDINATION.md](../agent-handoff/COORDINATION.md)，不要依赖聊天上下文。
 
 ## 1. 任务目标
 消除图片尺寸溢出、无界像素分配、非法 modifyImage 静默成功及并发内存峰值。

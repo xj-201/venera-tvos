@@ -1,6 +1,6 @@
 # WP-10B：LAN 连接与会话生命周期
 
-> 这是一张可直接交给独立 agent 的任务卡。先阅读本目录的 [COORDINATION.md](COORDINATION.md)，不要依赖聊天上下文。
+> 这是一张可直接交给独立 agent 的任务卡。先阅读 [COORDINATION.md](../agent-handoff/COORDINATION.md)，不要依赖聊天上下文。
 
 ## 1. 任务目标
 限制慢连接和空闲会话占用，保证 stop 取消现有连接与请求处理，而不改变下载安装策略。

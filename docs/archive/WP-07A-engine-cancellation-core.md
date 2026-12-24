@@ -1,6 +1,6 @@
 # WP-07A：JS Engine 取消核心与操作注册表
 
-> 这是一张可直接交给独立 agent 的任务卡。先阅读本目录的 [COORDINATION.md](COORDINATION.md)，不要依赖聊天上下文。
+> 这是一张可直接交给独立 agent 的任务卡。先阅读 [COORDINATION.md](../agent-handoff/COORDINATION.md)，不要依赖聊天上下文。
 
 ## 1. 任务目标
 先建立统一、可验证的 JS 操作生命周期，供后续 Bridge、搜索和 loading 修复复用。

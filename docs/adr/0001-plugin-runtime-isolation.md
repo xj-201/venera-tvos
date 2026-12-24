@@ -9,11 +9,11 @@
   - `docs/agent-handoff/DECISIONS.md` D-001（已拍板：半可信 + 可信来源白名单）
   - `docs/agent-handoff/DECISIONS.md` D-002（**已确认 2026-12-13**：不迁移，让用户重登）
   - `docs/MODIFICATION_PLAN.md` 第 0 节、WP-11A、WP-11B
-  - `docs/agent-handoff/WP-11B1`～`WP-11B4` 任务卡
+  - `docs/agent-handoff/WP-11B1`～`WP-11B3` 任务卡（WP-11B4 已随 D-002 废止删除）
   - WP-02 / WP-07A / WP-08A / WP-08B / WP-08C 已交付报告（复用既有接口与取消模型）
 - 本文只做设计，不包含任何生产代码。所有接口签名是待实现的冻结草案，标识为“冻结草案”的接口一经 WP-11B1 的 `WP-11B1-INTERFACE.md` 采纳，后续卡片不得单方面改名。
 - 引用口径：以符号名（`类型.方法` 或文件内符号）为主引用；`文件:行号` 一律是**基线提交 `62bc3573ab7cfec8ddaeb82867c5c5adc9b7a8d3` 的位置附注**，仅供定位，跨提交会漂移，不得当作接口约定。
-- 关联交付：`docs/PLUGIN_ISOLATION_MIGRATION.md`（D-002 方案对比、迁移与回滚细则）
+- 关联交付：原 `docs/PLUGIN_ISOLATION_MIGRATION.md`（D-002 方案对比、迁移与回滚细则）因 D-002 选择“不迁移、用户重登”已废止删除；决策记录见 `docs/agent-handoff/DECISIONS.md`
 
 ---
 
@@ -324,12 +324,12 @@ public enum PluginIsolationMarker {
 
 ```text
 <VeneraStoragePaths.appStorageDirectory()>/          # tvOS 上为 Library/Caches/VeneraTV（既有事实，不改）
-  cookies.json                                       # 旧全局 jar：迁移前唯一来源；迁移后只读保留（见迁移文档）
+  cookies.json                                       # 旧全局 jar：D-002 后只读保留、不再读取
   plugin_cookies/
     komiic.json                                      # 每源一个 jar，裸 [StoredCookie] 数组，ISO8601 日期
     manhuagui.json
   plugin_cookie_realms.json                          # 用户/内置目录授权的 realm 清单（插件不可写）
-  plugin_isolation_state.json                        # 迁移/降级状态（单点定义见 docs/PLUGIN_ISOLATION_MIGRATION.md §4.1）
+  plugin_isolation_state.json                        # 降级/重登提示状态（D-002 不迁移；原迁移文档已删除）
   comic_source/
     komiic.js
     komiic.data                                      # 既有格式，不变
@@ -430,13 +430,13 @@ public enum PluginIsolationMarker {
 | 禁用/排序 | `comic_source/{disabled_sources,source_order}.json` | 全局元数据 | 否 | 无 |
 | 图片/历史缓存 | 各自文件 | 与源无关/带 sourceKey | 否 | 无 |
 
-两个方案（详细代价、步骤、错误矩阵、回滚见 `docs/PLUGIN_ISOLATION_MIGRATION.md`）：
+两个方案（原详细代价、步骤、错误矩阵、回滚文档已随 D-002 废止删除）：
 
 - **方案 M（迁移）**：按每个源的声明域（descriptor `url` 主机 + `linkHandler.domains`）把旧 `cookies.json` 中可唯一归属的 Cookie 复制进该源 jar；域冲突或多源共享域时不自动归属，转人工/放弃。旧文件**永不删除**，只读保留。
 - **方案 R（让用户重登）**：不复制 Cookie；旧 `cookies.json` 保留只读；对 `_authKind ∈ {cookies, webview}` 的源把登录态显式降级为 `.loggedOut` 并在 UI 显示“隔离升级，请重新登录”，保留 `_localStorage`、设置与账号记录；密码源依靠既有 `reLogin` 自动恢复。
 - **R 方案清除“需重新登录”标记的挂点（P2-3 修正）**：登录成功回调属于 `ComicSourceParser`：`login(sourceKey:account:password:)`（基线 `ComicSourceParser.swift:258`）与 `reLogin(sourceKey:)`（基线 `:340`）成功后、`importWebviewSession`（基线 `:298-338`）的 WebView/LAN 导入成功路径、**`validateCookies(sourceKey:values:)`（基线 `:279`）的 Cookie 校验成功分支（成功时调用 `persistence.markSessionLoggedIn(.loggedInWithCookies)`，基线 `:287`；这是 Cookie 登录 / LAN Cookie 导入的唯一登录成功入口，漏挂则 Cookie 登录成功后 `requiresReLogin` 不会被清除，源会一直显示“需重新登录”）**、以及 `withLoginExpiredRetry` 的自动 reLogin（基线 `:1130`）。`validateCookies` 的调用方中，直接调用 Parser 的是 `BookshelfViewModel.validateAndLoginWithCookies()`（基线 `BookshelfViewModel.swift:163`，调用 Parser 的位置 `:181`）、`SettingsViewModel.validateCookies`（基线 `SettingsViewModel.swift:455`，转发 `sourceManager.parser.validateCookies` 在 `:458`）与 `LANCompanionServer`（基线 `LANCompanionServer.swift:261`）；`SourceManagementView`（基线 `SourceManagementView.swift:518`）调用的是 `SettingsViewModel.validateCookies`，经其间接调用 Parser；密码登录/重登挂点的调用方 `BookshelfViewModel.loginWithPassword`（基线 `:137`）/`reLoginSelectedSource`（基线 `:197`）与 `SettingsViewModel.loginWithPassword`（基线 `:441`）也都只调用 Parser。Parser 内变更属 WP-11B2/WP-11B4 可批准范围，全部 ViewModel 与 UI 无需修改。详见迁移文档 M-ICR-2。
 
-**结论：D-002 已确认选择方案 R（不迁移，用户重登）**（2026-12-13，产品负责人，见 `DECISIONS.md`）。理由、代价表与 M/混合方案的对比保留在迁移文档第 4 节（已标注废止），仅供历史与回退参考。**B3/B4 已不再受「D-002 选定前不得开始」的阻塞**（`DECISIONS.md` 明文解除）。
+**结论：D-002 已确认选择方案 R（不迁移，用户重登）**（2026-12-13，产品负责人，见 `DECISIONS.md`）。理由、代价表与 M/混合方案的对比原保留在迁移文档第 4 节（该文档已删除），仅供历史与回退参考。**B3/B4 已不再受「D-002 选定前不得开始」的阻塞**（`DECISIONS.md` 明文解除）。
 
 **回滚原则（两方案共用）**
 

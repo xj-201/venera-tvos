@@ -1,6 +1,6 @@
 # WP-07B：Bridge、聚合搜索与 Loading 生命周期
 
-> 这是一张可直接交给独立 agent 的任务卡。先阅读本目录的 [COORDINATION.md](COORDINATION.md)，不要依赖聊天上下文。
+> 这是一张可直接交给独立 agent 的任务卡。先阅读 [COORDINATION.md](../agent-handoff/COORDINATION.md)，不要依赖聊天上下文。
 
 ## 1. 任务目标
 在 WP-07A 的操作模型上补齐 HTTP Promise、搜索任务组和 JS loading 的取消与释放。

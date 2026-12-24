@@ -1,6 +1,6 @@
 # WP-09A：条漫窗口策略与布局短期优化
 
-> 这是一张可直接交给独立 agent 的任务卡。先阅读本目录的 [COORDINATION.md](COORDINATION.md)，不要依赖聊天上下文。
+> 这是一张可直接交给独立 agent 的任务卡。先阅读 [COORDINATION.md](../agent-handoff/COORDINATION.md)，不要依赖聊天上下文。
 
 ## 1. 任务目标
 先把条漫窗口计算提取为可测纯逻辑，并消除不产生实际变化的整章布局工作。

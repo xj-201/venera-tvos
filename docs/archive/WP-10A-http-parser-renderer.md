@@ -1,6 +1,6 @@
 # WP-10A：LAN HTTP 解析器与页面渲染器提取
 
-> 这是一张可直接交给独立 agent 的任务卡。先阅读本目录的 [COORDINATION.md](COORDINATION.md)，不要依赖聊天上下文。
+> 这是一张可直接交给独立 agent 的任务卡。先阅读 [COORDINATION.md](../agent-handoff/COORDINATION.md)，不要依赖聊天上下文。
 
 ## 1. 任务目标
 把自实现 LAN HTTP 中可独立验证的解析与 HTML 部分拆成 internal 深模块，公共 Server 接口保持稳定。

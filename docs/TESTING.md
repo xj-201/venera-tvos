@@ -228,5 +228,4 @@ WP-11B（插件运行时隔离/迁移）**未完成**。按 `docs/MODIFICATION_P
 - 发布验收清单：[WP-14-RELEASE-CHECKLIST.md](agent-handoff/WP-14-RELEASE-CHECKLIST.md)
 - 架构说明：[ARCHITECTURE.md](ARCHITECTURE.md)
 - 插件兼容性：[SOURCE_COMPATIBILITY.md](SOURCE_COMPATIBILITY.md)
-- CI Runner 协议：[CI_RUNNER.md](agent-handoff/CI_RUNNER.md)
 - 改造计划（WP-13 条目）：[MODIFICATION_PLAN.md](MODIFICATION_PLAN.md)

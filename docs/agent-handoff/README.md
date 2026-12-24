@@ -7,6 +7,7 @@
 3. 集成负责人：按第 3～4 节顺序创建 worktree、分发、只读复审并合入。
 4. 每个任务的交付报告写到工作区根目录 `agent-reports/<任务号>.md`。
 5. 所有文档都是计划/交接材料，不代表生产修改已完成。
+6. WP-07A～WP-10C 任务卡已完成并归档至 `docs/archive/`；CI Runner 协议文档已随自托管 Runner 方案停用而删除。
 
 ## 2. 轻任务实际路由分配
 
@@ -29,20 +30,19 @@
 
 | ID | 内容 | 前置依赖 | 文档 |
 |---|---|---|---|
-| WP-07A | JS Engine 取消核心与操作注册表 | WP-01 已合入集成分支；现有 JSBridgeContractTests 的正常契约为兼容基线 | [任务卡](WP-07A-engine-cancellation-core.md) |
-| WP-07B | Bridge、聚合搜索与 Loading 生命周期 | WP-07A 已合入，取消接口和 reset 限制已冻结 | [任务卡](WP-07B-bridge-search-loading.md) |
-| WP-08A | NetworkClient 响应资源上限 | WP-01 已合入，正常网络兼容行为有基线 | [任务卡](WP-08A-network-response-limits.md) |
-| WP-08B | PixelImageBuffer 与 ModifyImage 安全 | WP-01 已合入；不依赖 WP-08A 的网络实现 | [任务卡](WP-08B-image-manipulation-safety.md) |
-| WP-08C | ImageCache 下载登记与缓存生命周期 | WP-01 已合入；WP-08A 可并行，本任务不得依赖其新接口 | [任务卡](WP-08C-image-cache-lifecycle.md) |
-| WP-09A | 条漫窗口策略与布局短期优化 | 无代码依赖；与 WP-04 的文件范围保持分离 | [任务卡](WP-09A-window-policy-layout.md) |
-| WP-09B | Webtoon Slot 窗口化/复用 | WP-09A 已合入，窗口策略及生命周期约定稳定 | [任务卡](WP-09B-slot-virtualization.md) |
-| WP-10A | LAN HTTP 解析器与页面渲染器提取 | 无强制代码依赖，但WP-10B 必须基于本任务结果 | [任务卡](WP-10A-http-parser-renderer.md) |
-| WP-10B | LAN 连接与会话生命周期 | WP-10A 已合入，HTTP parser/renderer 接口稳定 | [任务卡](WP-10B-connection-session-lifecycle.md) |
-| WP-10C | LAN 源与索引下载安全 | WP-08A 已合入并冻结接口；WP-10A、WP-10B 已合入 | [任务卡](WP-10C-download-hardening.md) |
+| WP-07A | JS Engine 取消核心与操作注册表 | WP-01 已合入集成分支；现有 JSBridgeContractTests 的正常契约为兼容基线 | [任务卡（已归档）](../archive/WP-07A-engine-cancellation-core.md) |
+| WP-07B | Bridge、聚合搜索与 Loading 生命周期 | WP-07A 已合入，取消接口和 reset 限制已冻结 | [任务卡（已归档）](../archive/WP-07B-bridge-search-loading.md) |
+| WP-08A | NetworkClient 响应资源上限 | WP-01 已合入，正常网络兼容行为有基线 | [任务卡（已归档）](../archive/WP-08A-network-response-limits.md) |
+| WP-08B | PixelImageBuffer 与 ModifyImage 安全 | WP-01 已合入；不依赖 WP-08A 的网络实现 | [任务卡（已归档）](../archive/WP-08B-image-manipulation-safety.md) |
+| WP-08C | ImageCache 下载登记与缓存生命周期 | WP-01 已合入；WP-08A 可并行，本任务不得依赖其新接口 | [任务卡（已归档）](../archive/WP-08C-image-cache-lifecycle.md) |
+| WP-09A | 条漫窗口策略与布局短期优化 | 无代码依赖；与 WP-04 的文件范围保持分离 | [任务卡（已归档）](../archive/WP-09A-window-policy-layout.md) |
+| WP-09B | Webtoon Slot 窗口化/复用 | WP-09A 已合入，窗口策略及生命周期约定稳定 | [任务卡（已归档）](../archive/WP-09B-slot-virtualization.md) |
+| WP-10A | LAN HTTP 解析器与页面渲染器提取 | 无强制代码依赖，但WP-10B 必须基于本任务结果 | [任务卡（已归档）](../archive/WP-10A-http-parser-renderer.md) |
+| WP-10B | LAN 连接与会话生命周期 | WP-10A 已合入，HTTP parser/renderer 接口稳定 | [任务卡（已归档）](../archive/WP-10B-connection-session-lifecycle.md) |
+| WP-10C | LAN 源与索引下载安全 | WP-08A 已合入并冻结接口；WP-10A、WP-10B 已合入 | [任务卡（已归档）](../archive/WP-10C-download-hardening.md) |
 | WP-11B1 | 每源 Plugin Runtime Registry | WP-11A ADR 已获用户书面批准；WP-07 与 WP-08 已集成，runtime 内存和取消预算明确 | [任务卡](WP-11B1-runtime-registry.md) |
 | WP-11B2 | Manager 与 Parser 按源路由 | WP-11B1 已合入，WP-11B1-INTERFACE.md 已冻结 | [任务卡](WP-11B2-manager-parser-routing.md) |
 | WP-11B3 | 插件数据与 Cookie 隔离执行 | WP-11B2 已合入且生命周期路由测试通过；WP-02 Cookie 基础规则已合入 | [任务卡](WP-11B3-data-cookie-isolation.md) |
-| WP-11B4 | 隔离迁移、回滚与最终对抗验证 | WP-11B1/B2/B3 均已合入；WP-11A 的迁移与回滚方案已获批准 | [任务卡](WP-11B4-migration-attack-verification.md) |
 
 ## 4. 执行顺序
 
@@ -55,7 +55,7 @@ Wave 2A：WP-07A、WP-08A、WP-08B、WP-08C（write scope 分开，可并行）
 Wave 2B：WP-09A → WP-09B            │
 Wave 3： WP-10A → WP-10B → WP-10C ──┘
            │
-Wave 4： WP-11A（ADR、人审）→ WP-11B1 → B2 → B3 → B4
+Wave 4： WP-11A（ADR、人审）→ WP-11B1 → B2 → B3（B4 已随 D-002 废止）
            │
 Wave 5： WP-13（集成负责人）→ WP-14（发布验收）
 ```
@@ -63,7 +63,7 @@ Wave 5： WP-13（集成负责人）→ WP-14（发布验收）
 - WP-08A/B/C 的情况下游只能在对应接口合入后启动；不得把“正在审查”当成已合入。
 - WP-09A 可提前做纯窗口策略，但 B 必须等待 A 的集成结果。
 - WP-10C 同时依赖 WP-08A 和 WP-10A/B，三者缺一不可。
-- WP-11B 四个子任务**严格串行**，WP-11A 未获用户批准时整个 B 系列保持 blocked。
+- WP-11B1～B3 **严格串行**（B4 迁移验证已随 D-002 废止），WP-11A 未获用户批准时整个 B 系列保持 blocked。
 - WP-12 为可选 UX 工作，沿用总体计划，不阻塞 WP-13/14。
 
 ## 5. 文件与报告约定
