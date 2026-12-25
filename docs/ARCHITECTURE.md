@@ -102,10 +102,10 @@ XcodeGen **hosted** unit-test bundle (`TEST_HOST = VeneraTV.app`) declared in `p
 
 Status: **NOT_RUN** — never compiled or executed. See [TESTING.md](TESTING.md).
 
-### 2.3 `VeneraTVApp` (`Sources/VeneraTVApp/`, 23 Swift files — Xcode tvOS App Target)
+### 2.3 `VeneraTVApp` (`Sources/VeneraTVApp/`, 24 Swift files — Xcode tvOS App Target)
 
 - `Info.plist`: Includes `NSLocalNetworkUsageDescription` and `NSAppTransportSecurity` (`NSAllowsLocalNetworking`, `NSAllowsArbitraryLoads`).
-- `App/`: `VeneraTVApp.swift` (`@main`, `ComicRoute`, `ReaderLaunchTarget`, `ReaderPresenter`), `RootTabView.swift`
+- `App/`: `VeneraTVApp.swift` (`@main`, `ComicRoute`, `ReaderLaunchTarget`, `ReaderPresenter`), `RootTabView.swift`, `SplashView.swift` (启动页：放大 App 图标，光点沿 V 笔画跑动 3 秒后淡出)
 - `Components/`: `TVFocusStyles.swift` (`TVLayout`, `TVComicGrid`, `TVIndexedComic`, `TVGridRowChunk`, `TVPosterCardButtonStyle`, `TVPillButtonStyle`, `TVSurfaceCardButtonStyle`, `TVEmptyStateView`, `TVErrorRetryView`, `TVNoSourcesOnboardingView`), `AsyncCachedImage.swift`, `ComicCardView.swift`, `JSDialogOverlayView.swift` (`JSDialogPromptView`), `TVPillSearchField.swift`, `TVWheelAdjustControl.swift` (`TVWheelSoundPlayer`)
 - `Views/Discover/`: `DiscoverView.swift`, `CategoryBrowseView.swift`, `CategoryComicsView.swift` (`CategoryComicsView`, `RankingComicsView`)
 - `Views/Search/`: `AggregatedSearchView.swift`, `SourceSearchResultView.swift`

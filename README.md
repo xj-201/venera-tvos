@@ -91,10 +91,11 @@ venera-tvos/
 │   │       ├── ReaderWindowPolicy.swift
 │   │       ├── SearchViewModel.swift
 │   │       └── SettingsViewModel.swift
-│   └── VeneraTVApp/                               # 23 Swift files — tvOS 18+ SwiftUI App Target (Xcode only)
+│   └── VeneraTVApp/                               # 24 Swift files — tvOS 18+ SwiftUI App Target (Xcode only)
 │       ├── Info.plist
 │       ├── App/
 │       │   ├── RootTabView.swift
+│       │   ├── SplashView.swift
 │       │   └── VeneraTVApp.swift
 │       ├── Components/
 │       │   ├── AsyncCachedImage.swift
