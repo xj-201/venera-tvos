@@ -82,7 +82,6 @@ struct SettingsView: View {
     @State private var proxyPortInput = "7890"
     @State private var proxyUsernameInput = ""
     @State private var proxyPasswordInput = ""
-    @State private var proxyDraftResyncTick = 0
     @AppStorage(ReaderPreferenceKeys.arcTimelinePreviewEnabled) private var isArcTimelinePreviewEnabled = false
     @AppStorage(ReaderPreferenceKeys.pagedDirection) private var storedPagedDirectionRaw = ""
 
@@ -270,13 +269,8 @@ struct SettingsView: View {
                 .padding(.bottom, 48)
             }
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .onChange(of: selectedCategory) { _, newCategory in
+            .onChange(of: selectedCategory) { _, _ in
                 focusedItem = nil
-                // 重新进入代理设置时以 ViewModel 为准刷新草稿，
-                // 避免上次会话残留的地址/端口草稿覆盖已保存的配置。
-                if newCategory == .proxy {
-                    syncProxyDraftFromViewModel()
-                }
                 scrollProxy.scrollTo("settings-detail-top", anchor: .top)
             }
             .onChange(of: focusedSidebarCategory) { _, newCategory in
@@ -436,8 +430,7 @@ struct SettingsView: View {
                     text: $proxyHostInput,
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyType, index: ProxyType.allCases.count, id: "proxy-host"),
-                    onEditingEnded: { autoSaveProxyConfiguration() },
-                    resyncToken: proxyDraftResyncTick
+                    onEditingEnded: { autoSaveProxyConfiguration() }
                 )
 
                 TVAlignedTextField(
@@ -446,8 +439,7 @@ struct SettingsView: View {
                     centered: true,
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyType, index: ProxyType.allCases.count + 1, id: "proxy-port"),
-                    onEditingEnded: { autoSaveProxyConfiguration() },
-                    resyncToken: proxyDraftResyncTick
+                    onEditingEnded: { autoSaveProxyConfiguration() }
                 )
                 .frame(width: 260)
 
@@ -461,8 +453,7 @@ struct SettingsView: View {
                     text: $proxyUsernameInput,
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyAuth, index: 0, id: "proxy-user"),
-                    onEditingEnded: { autoSaveProxyConfiguration() },
-                    resyncToken: proxyDraftResyncTick
+                    onEditingEnded: { autoSaveProxyConfiguration() }
                 )
                 .frame(width: 320)
 
@@ -472,8 +463,7 @@ struct SettingsView: View {
                     isSecure: true,
                     focusBinding: $focusedItem,
                     focusID: SettingsFocusID(row: .proxyAuth, index: 1, id: "proxy-pass"),
-                    onEditingEnded: { autoSaveProxyConfiguration() },
-                    resyncToken: proxyDraftResyncTick
+                    onEditingEnded: { autoSaveProxyConfiguration() }
                 )
                 .frame(width: 320)
 
@@ -484,20 +474,6 @@ struct SettingsView: View {
                     // 重置后端口草稿置空：端口框与地址框一样显示灰色占位符
                     // 「端口（7890）」，默认端口只作为提示，不显示为真实文本。
                     syncProxyDraftFromViewModel(clearPortDraft: true)
-                    proxyDraftResyncTick &+= 1
-                    // 兜底：tvOS 上迟到的键盘/焦点回调可能在重置后把旧端口写回草稿，
-                    // 下一轮 runloop 再重置并同步一次，保证两个输入框都回到占位符状态。
-                    Task { @MainActor in
-                        await Task.yield()
-                        viewModel.resetProxyConfig()
-                        syncProxyDraftFromViewModel(clearPortDraft: true)
-                        proxyDraftResyncTick &+= 1
-                        // 键盘会话拆除的回调可能更晚才到并回写残留文本，
-                        // 延迟 300ms 再以「清空」状态恢复一次草稿并强刷字段。
-                        try? await Task.sleep(nanoseconds: 300_000_000)
-                        syncProxyDraftFromViewModel(clearPortDraft: true)
-                        proxyDraftResyncTick &+= 1
-                    }
                 }
                 .buttonStyle(TVPillButtonStyle())
                 .focused($focusedItem, equals: SettingsFocusID(row: .proxyAuth, index: 2, id: "proxy-reset"))
