@@ -471,7 +471,9 @@ struct SettingsView: View {
 
                 Button("重置") {
                     viewModel.resetProxyConfig()
-                    syncProxyDraftFromViewModel()
+                    // 重置后端口草稿置空：端口框与地址框一样显示灰色占位符
+                    // 「端口（7890）」，默认端口只作为提示，不显示为真实文本。
+                    syncProxyDraftFromViewModel(clearPortDraft: true)
                 }
                 .buttonStyle(TVPillButtonStyle())
                 .focused($focusedItem, equals: SettingsFocusID(row: .proxyAuth, index: 2, id: "proxy-reset"))
@@ -539,16 +541,20 @@ struct SettingsView: View {
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
     }
 
-    private func syncProxyDraftFromViewModel() {
+    /// 以 ViewModel 为准刷新代理草稿。`clearPortDraft` 为 true 时端口草稿置空，
+    /// 让端口框像地址框一样显示灰色占位符「端口（7890）」而非真实文本。
+    private func syncProxyDraftFromViewModel(clearPortDraft: Bool = false) {
         proxyHostInput = viewModel.proxyConfig.host
-        proxyPortInput = String(viewModel.proxyConfig.port)
+        proxyPortInput = clearPortDraft ? "" : String(viewModel.proxyConfig.port)
         proxyUsernameInput = viewModel.proxyConfig.username ?? ""
         proxyPasswordInput = viewModel.proxyConfig.password ?? ""
     }
 
     private var proxyPortValidationMessage: String? {
         let trimmed = proxyPortInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "端口不能为空（1–65535）" }
+        // 空端口是合法状态：自动保存会回退到已保存/默认端口，因此不提示错误，
+        // 与地址框留空显示占位符的行为保持一致。
+        guard !trimmed.isEmpty else { return nil }
         guard let port = Int(trimmed), (1...65535).contains(port) else {
             return "端口需为 1–65535 之间的整数"
         }

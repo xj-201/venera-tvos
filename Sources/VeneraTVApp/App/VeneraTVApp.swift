@@ -85,20 +85,34 @@ final class ReaderPresenter {
 struct VeneraTVApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var appViewModel = AppViewModel()
+    @State private var isSplashActive = true
 
     var body: some Scene {
         WindowGroup {
-            RootTabView(appViewModel: appViewModel)
-                .preferredColorScheme(.dark)
-                .task {
-                    await appViewModel.initialize()
-                }
-                .onChange(of: scenePhase) { _, newPhase in
-                    guard newPhase == .active else { return }
-                    Task {
-                        await appViewModel.handleSceneDidBecomeActive()
+            ZStack {
+                RootTabView(appViewModel: appViewModel)
+
+                // 启动页：光点沿图标 V 字母跑完 3 秒后淡出，进入推荐页
+                if isSplashActive {
+                    SplashView {
+                        withAnimation(.easeOut(duration: 0.3)) {
+                            isSplashActive = false
+                        }
                     }
+                    .transition(.opacity)
+                    .zIndex(10)
                 }
+            }
+            .preferredColorScheme(.dark)
+            .task {
+                await appViewModel.initialize()
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                guard newPhase == .active else { return }
+                Task {
+                    await appViewModel.handleSceneDidBecomeActive()
+                }
+            }
         }
     }
 }

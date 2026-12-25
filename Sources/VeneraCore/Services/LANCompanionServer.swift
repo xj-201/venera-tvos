@@ -12,12 +12,14 @@ import CoreGraphics
 import Darwin
 #endif
 
-/// Events emitted by `LANCompanionServer` when a mobile client imports credentials or uploads a `.js` source.
+/// Events emitted by `LANCompanionServer` when a mobile client imports credentials, uploads a `.js` source,
+/// or imports a local bookshelf backup.
 public enum LANCompanionEvent: Sendable, Hashable {
     case started(LANCompanionSessionInfo)
     case stopped
     case sessionImported(sourceKey: String, message: String)
     case sourceImported(ComicSourceDescriptor)
+    case localBookshelfImported(message: String)
     case error(String)
 }
 
@@ -25,10 +27,12 @@ public enum LANCompanionEvent: Sendable, Hashable {
 /// allowing mobile browsers on the same Wi-Fi/LAN to:
 /// 1. Submit cookies / JSON cookies / `localStorage` for tvOS WebView-login comic sources.
 /// 2. Upload Venera `.js` comic source files directly to Apple TV.
+/// 3. Export / import a JSON backup of the local bookshelf.
 public actor LANCompanionServer {
     private let sourceManager: ComicSourceManager
     private let cookieStore: CookieStore
     private let networkClient: NetworkClient
+    private let localBookshelfStore: LocalBookshelfStore?
 
     private var currentSession: LANCompanionSessionInfo?
     private var currentQRCodePNG: Data?
@@ -50,11 +54,13 @@ public actor LANCompanionServer {
     public init(
         sourceManager: ComicSourceManager,
         cookieStore: CookieStore,
-        networkClient: NetworkClient? = nil
+        networkClient: NetworkClient? = nil,
+        localBookshelfStore: LocalBookshelfStore? = nil
     ) {
         self.sourceManager = sourceManager
         self.cookieStore = cookieStore
         self.networkClient = networkClient ?? NetworkClient(cookieStore: cookieStore)
+        self.localBookshelfStore = localBookshelfStore
     }
 
     deinit {
@@ -306,6 +312,12 @@ public actor LANCompanionServer {
 
         case ("POST", "/api/index/fetch"):
             return await handleIndexFetch(body: body)
+
+        case ("GET", "/api/local-bookshelf/export"):
+            return await handleLocalBookshelfExport()
+
+        case ("POST", "/api/local-bookshelf/import"):
+            return await handleLocalBookshelfImport(body: body)
 
         default:
             return Self.jsonError(status: 404, message: "Not found")
@@ -578,6 +590,57 @@ public actor LANCompanionServer {
         }
     }
 
+    private func handleLocalBookshelfExport() async -> (Int, String, Data) {
+        guard let localBookshelfStore else {
+            return Self.jsonError(status: 503, message: "本地书架不可用。")
+        }
+        do {
+            let backup = try await localBookshelfStore.exportBackup()
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .secondsSince1970
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(backup)
+            return (200, "application/json; charset=utf-8", data)
+        } catch {
+            return Self.jsonError(status: 500, message: error.localizedDescription)
+        }
+    }
+
+    private func handleLocalBookshelfImport(body: Data) async -> (Int, String, Data) {
+        guard let localBookshelfStore else {
+            return Self.jsonError(status: 503, message: "本地书架不可用。")
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        guard let request = try? decoder.decode(LocalBookshelfImportRequestDTO.self, from: body),
+              let backup = request.backup else {
+            return Self.jsonError(status: 400, message: "无效的本地书架备份 JSON。")
+        }
+        if Task.isCancelled { return Self.clientGoneResponse() }
+
+        do {
+            let summary = try await localBookshelfStore.importBackup(
+                backup,
+                replaceExisting: request.replace ?? false
+            )
+            let msg = "已导入本地书架备份：\(summary.folderCount) 个文件夹、\(summary.comicCount) 本漫画"
+            updateLastEventMessage(msg)
+            broadcast(.localBookshelfImported(message: msg))
+            return Self.jsonResponse(
+                status: 200,
+                payload: LocalBookshelfImportResponseDTO(
+                    ok: true,
+                    message: msg,
+                    folderCount: summary.folderCount,
+                    comicCount: summary.comicCount
+                )
+            )
+        } catch {
+            broadcast(.error(error.localizedDescription))
+            return Self.jsonError(status: 400, message: error.localizedDescription)
+        }
+    }
+
     private func importSourceScript(script: String, fileName: String) async -> (Int, String, Data) {
         if Task.isCancelled { return Self.clientGoneResponse() }
         do {
@@ -843,6 +906,19 @@ private struct IndexFetchRequestDTO: Decodable {
     let token: String?
     let indexURL: String?
     let indexJSON: String?
+}
+
+private struct LocalBookshelfImportRequestDTO: Decodable {
+    let token: String?
+    let replace: Bool?
+    let backup: LocalBookshelfBackup?
+}
+
+private struct LocalBookshelfImportResponseDTO: Encodable {
+    let ok: Bool
+    let message: String
+    let folderCount: Int
+    let comicCount: Int
 }
 
 private struct IndexEntryDTO: Encodable {

@@ -38,7 +38,7 @@ struct ComicDetailView: View {
     @State private var userDidChangeFocus = false
     /// 已尝试补设焦点的次数。
     ///
-    /// 为什么是计数而不是布尔：`details` 与 `supportsFavorites` 先后到位，
+    /// 为什么是计数而不是布尔：`details` 与 `canToggleFavorite` 先后到位，
     /// 第一次 settle 时收藏按钮可能还没插入，那一次不算数；需要允许后续
     /// 布局稳定信号再补一次。用上限防止无限重试。
     @State private var settleAttempts = 0
@@ -97,7 +97,7 @@ struct ComicDetailView: View {
                 appViewModel.metadataEnricher.recordLoadedDetails(details)
             }
             scheduleInitialFocusIfNeeded()
-            // 兜底：即使 supportsFavorites 从未变化（一直是 true 或一直是 false），
+            // 兜底：即使 canToggleFavorite 从未变化（一直是 true 或一直是 false），
             // 也要在 load() 完整结束后补设一次——此时布局必然已稳定。
             settleInitialFocusIfNeeded()
         }
@@ -109,9 +109,9 @@ struct ComicDetailView: View {
                 settleInitialFocusIfNeeded()
             }
         }
-        // source 到位会改变 supportsFavorites，进而插入/移除收藏按钮——
+        // source 到位会改变 canToggleFavorite，进而插入/移除收藏按钮——
         // 这正是首次进入焦点被冲掉的原因（C6）。以它作为「布局稳定」信号补设焦点。
-        .onChange(of: viewModel.supportsFavorites) { _, _ in
+        .onChange(of: viewModel.canToggleFavorite) { _, _ in
             settleInitialFocusIfNeeded()
         }
         .fullScreenCover(isPresented: $isCommentsPresented) {
@@ -352,7 +352,7 @@ struct ComicDetailView: View {
             .buttonStyle(TVPillButtonStyle(isSelected: true, minWidth: Self.actionButtonMinWidth))
             .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 0, id: "read"))
 
-            if viewModel.supportsFavorites {
+            if viewModel.canToggleFavorite {
                 Button {
                     if viewModel.isMultiFolderFavorites {
                         isFolderPickerPresented = true
@@ -415,7 +415,7 @@ struct ComicDetailView: View {
 
     /// 布局真正稳定后补设一次初始焦点（C6 修复）。
     ///
-    /// 首次进入详情页时，`source` 尚未异步加载完成，`supportsFavorites` 为 false，
+    /// 首次进入详情页时，`source` 尚未异步加载完成，`canToggleFavorite` 为 false，
     /// 收藏按钮不渲染。等 source 到位后该按钮被插入 HStack，视图树结构变化会让
     /// Focus Engine 重新解析焦点，把原本落在「阅读」上的焦点挪走。
     /// 退出再进入时 source 已缓存、无此窗口，所以表现为「只有首次进入会错」。
@@ -429,8 +429,8 @@ struct ComicDetailView: View {
     /// - 但 D4 复验仍报「首次进入 FAIL、再次进入 PASS」。
     ///
     /// 第三轮定位到剩余的真正缺口：`details` 变非 nil 时 settle 先触发一次并把
-    /// `didSettleInitialFocus` 置 true，**但那一刻 supportsFavorites 往往还是 false**，
-    /// 收藏按钮尚未插入；等 supportsFavorites 变 true、按钮插入、焦点被冲掉时，
+    /// `didSettleInitialFocus` 置 true，**但那一刻 canToggleFavorite 往往还是 false**，
+    /// 收藏按钮尚未插入；等 canToggleFavorite 变 true、按钮插入、焦点被冲掉时，
     /// settle 已被 guard 掉，无法再纠正。这就是「首次进入必错、第二次进入对」的原因
     /// ——第二次进入时 ViewModel 状态被 SwiftUI 复用，布局一步到位，首次那次 settle 就够用。
     ///
@@ -795,7 +795,7 @@ struct ComicDetailView: View {
         switch row {
         case .actions:
             guard viewModel.details != nil else {
-                return viewModel.supportsFavorites
+                return viewModel.canToggleFavorite
                     ? ComicDetailFocusID(row: .actions, index: 1, id: "favorite")
                     : nil
             }

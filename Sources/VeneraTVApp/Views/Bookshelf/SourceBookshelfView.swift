@@ -16,9 +16,53 @@ private enum BookshelfFocusRow: Hashable {
 
 private typealias BookshelfFocusID = TVRowFocusItem<BookshelfFocusRow>
 
-/// Tab 3: Per-source account bookshelf.
-/// Strictly displays each comic source's own account-bound remote favorites (single-folder or multi-folder),
-/// with NO cross-source local bookshelf. Press Play/Pause on the remote to open/close the source drawer.
+/// Identifies a row in the Play/Pause source drawer: the local bookshelf or a remote source.
+private enum BookshelfDrawerTarget: Hashable {
+    case localBookshelf
+    case source(String)
+}
+
+/// Presentation flags for one bookshelf pane: a remote source's account bookshelf or the local bookshelf.
+private struct BookshelfPaneConfig {
+    let title: String
+    let isMultiFolder: Bool
+    let supportsAddFolder: Bool
+    let supportsRemoveFavorite: Bool
+    let showsLogout: Bool
+    let supportsReLogin: Bool
+    let emptyMessage: String
+
+    /// Local bookshelf: one folder per enabled source without account favorites, no login,
+    /// no remote folder management, and no pagination.
+    static var local: BookshelfPaneConfig {
+        BookshelfPaneConfig(
+            title: "本地书架",
+            isMultiFolder: true,
+            supportsAddFolder: false,
+            supportsRemoveFavorite: true,
+            showsLogout: false,
+            supportsReLogin: false,
+            emptyMessage: "该文件夹暂无漫画，可在漫画详情页点击「收藏」加入本地书架。"
+        )
+    }
+
+    static func remote(_ source: ComicSourceDescriptor) -> BookshelfPaneConfig {
+        BookshelfPaneConfig(
+            title: source.name,
+            isMultiFolder: source.favorites?.multiFolder == true,
+            supportsAddFolder: source.favorites?.supportsAddFolder == true,
+            supportsRemoveFavorite: source.favorites?.supportsAddOrRemove == true,
+            showsLogout: source.account != nil && source.account?.supportsLogout == true,
+            supportsReLogin: source.account?.supportsPasswordLogin == true,
+            emptyMessage: "当前收藏夹暂无漫画，可在漫画详情页添加到当前源的收藏夹。"
+        )
+    }
+}
+
+/// Tab 3: Per-source account bookshelf plus the local bookshelf.
+/// Displays each comic source's own account-bound remote favorites (single-folder or multi-folder);
+/// enabled sources without account favorites each occupy one folder inside the local bookshelf.
+/// Press Play/Pause on the remote to open/close the source drawer.
 struct SourceBookshelfView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: BookshelfViewModel
@@ -31,17 +75,17 @@ struct SourceBookshelfView: View {
     @State private var lastPlayPauseUptime: TimeInterval = 0
     @State private var savedFocusBeforeDrawer: BookshelfFocusID?
     @Namespace private var drawerFocusScope
-    @FocusState private var focusedSidebarSourceKey: String?
+    @FocusState private var focusedSidebarTarget: BookshelfDrawerTarget?
     @FocusState private var focusedItem: BookshelfFocusID?
 
     var body: some View {
         Group {
-            if viewModel.favoriteSources.isEmpty {
+            if viewModel.favoriteSources.isEmpty && !viewModel.hasLocalBookshelf {
                 NavigationStack {
                     TVEmptyStateView(
                         systemImage: "books.vertical",
-                        title: "暂无支持账号书架的漫画源",
-                        message: "请安装并启用支持网络收藏夹（favorites）的 Venera .js 漫画源，例如 Komiic、拷贝漫画或 Picacg。",
+                        title: "暂无可用的漫画源",
+                        message: "请安装并启用 Venera .js 漫画源。支持网络收藏夹（favorites）的源会显示账号书架，其余启用的源会自动在「本地书架」中占用一个文件夹。",
                         actionTitle: "打开局域网扫码传源"
                     ) {
                         Task { await appViewModel.presentLANCompanion() }
@@ -106,7 +150,7 @@ struct SourceBookshelfView: View {
                 }
                 .onPlayPauseCommand {
                     guard detailNavPath.isEmpty,
-                          !viewModel.favoriteSources.isEmpty,
+                          (!viewModel.favoriteSources.isEmpty || viewModel.hasLocalBookshelf),
                           !isSourceOrderPresented,
                           !isAddFolderSheetPresented else {
                         return
@@ -142,19 +186,32 @@ struct SourceBookshelfView: View {
 
     // MARK: - Play/Pause Slide-Over Source Drawer
 
-    private var preferredDrawerSourceKey: String? {
-        viewModel.selectedSourceKey ?? viewModel.favoriteSources.first?.key
+    private var preferredDrawerTarget: BookshelfDrawerTarget? {
+        if viewModel.isLocalBookshelfSelected { return .localBookshelf }
+        if let selectedSourceKey = viewModel.selectedSourceKey {
+            return .source(selectedSourceKey)
+        }
+        if let firstSourceKey = viewModel.favoriteSources.first?.key {
+            return .source(firstSourceKey)
+        }
+        return viewModel.hasLocalBookshelf ? .localBookshelf : nil
+    }
+
+    private var currentPaneConfig: BookshelfPaneConfig? {
+        if viewModel.isLocalBookshelfSelected { return .local }
+        guard let source = viewModel.selectedSource else { return nil }
+        return .remote(source)
     }
 
     private func openSourceDrawer() {
         savedFocusBeforeDrawer = focusedItem
-        let target = preferredDrawerSourceKey
+        let target = preferredDrawerTarget
         isSourceSidebarPresented = true
-        focusedSidebarSourceKey = target
+        focusedSidebarTarget = target
         Task { @MainActor in
             await Task.yield()
-            if isSourceSidebarPresented, focusedSidebarSourceKey == nil {
-                focusedSidebarSourceKey = target
+            if isSourceSidebarPresented, focusedSidebarTarget == nil {
+                focusedSidebarTarget = target
             }
         }
     }
@@ -162,7 +219,7 @@ struct SourceBookshelfView: View {
     private func closeSourceDrawer(restoreFocus: Bool) {
         let targetRestore = restoreFocus ? savedFocusBeforeDrawer : nil
         savedFocusBeforeDrawer = nil
-        focusedSidebarSourceKey = nil
+        focusedSidebarTarget = nil
         isSourceSidebarPresented = false
         guard restoreFocus else { return }
         Task { @MainActor in
@@ -170,14 +227,14 @@ struct SourceBookshelfView: View {
             guard !isSourceSidebarPresented else { return }
             if let targetRestore {
                 focusedItem = targetRestore
-            } else if let source = viewModel.selectedSource {
-                focusedItem = preferredFocusItem(for: .headerActions, source: source)
+            } else if let config = currentPaneConfig {
+                focusedItem = preferredFocusItem(for: .headerActions, config: config)
             }
         }
     }
 
     private var sourceDrawerOverlay: some View {
-        let defaultSourceKey = preferredDrawerSourceKey
+        let defaultTarget = preferredDrawerTarget
         return VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
                 Text("书架漫画源")
@@ -189,6 +246,37 @@ struct SourceBookshelfView: View {
 
             ScrollView {
                 LazyVStack(spacing: 10) {
+                    if viewModel.hasLocalBookshelf {
+                        Button {
+                            detailNavPath.removeAll()
+                            closeSourceDrawer(restoreFocus: false)
+                            Task {
+                                await viewModel.selectLocalBookshelf()
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Label("本地书架", systemImage: "internaldrive")
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+
+                                Spacer(minLength: 8)
+
+                                Label("\(viewModel.localBookshelfSources.count) 个文件夹", systemImage: "folder")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.teal)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(.horizontal, 18)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 68)
+                        }
+                        .buttonStyle(BookshelfDrawerRowButtonStyle(isSelected: viewModel.isLocalBookshelfSelected))
+                        .focused($focusedSidebarTarget, equals: .localBookshelf)
+                        .prefersDefaultFocus(defaultTarget == .localBookshelf, in: drawerFocusScope)
+                    }
+
                     ForEach(viewModel.favoriteSources) { source in
                         let isSelected = viewModel.selectedSourceKey == source.key
                         let isLogged = viewModel.isSourceLoggedIn(source.key)
@@ -215,8 +303,8 @@ struct SourceBookshelfView: View {
                             .frame(height: 68)
                         }
                         .buttonStyle(BookshelfDrawerRowButtonStyle(isSelected: isSelected))
-                        .focused($focusedSidebarSourceKey, equals: source.key)
-                        .prefersDefaultFocus(source.key == defaultSourceKey, in: drawerFocusScope)
+                        .focused($focusedSidebarTarget, equals: .source(source.key))
+                        .prefersDefaultFocus(defaultTarget == .source(source.key), in: drawerFocusScope)
                         .contextMenu {
                             Button("置顶漫画源") {
                                 Task { await appViewModel.moveSourceToFirst(key: source.key) }
@@ -275,7 +363,7 @@ struct SourceBookshelfView: View {
         .padding(.vertical, 56)
         .focusSection()
         .focusScope(drawerFocusScope)
-        .defaultFocus($focusedSidebarSourceKey, defaultSourceKey)
+        .defaultFocus($focusedSidebarTarget, defaultTarget)
     }
 
     @ViewBuilder
@@ -301,86 +389,102 @@ struct SourceBookshelfView: View {
 
     @ViewBuilder
     private var detailPane: some View {
-        if let source = viewModel.selectedSource {
+        if viewModel.isLocalBookshelfSelected {
+            bookshelfPane(config: .local)
+        } else if let source = viewModel.selectedSource {
             if !viewModel.isSelectedSourceLoggedIn {
                 loginPromptView(for: source)
             } else {
-                ScrollViewReader { verticalProxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 28) {
-                            Color.clear
-                                .frame(height: 1)
-                                .id("bookshelf-scroll-top")
-
-                            bookshelfHeader(for: source)
-
-                            if source.favorites?.multiFolder == true {
-                                folderSelectorSection(for: source)
-                            }
-
-                            comicsContentSection(for: source)
-                        }
-                        .padding(.vertical, TVLayout.verticalPadding)
-                    }
-                    .onChange(of: focusedItem) { oldValue, newValue in
-                        guard detailNavPath.isEmpty,
-                              !isSourceSidebarPresented,
-                              !isSourceOrderPresented,
-                              !isAddFolderSheetPresented else {
-                            return
-                        }
-                        let cols = appViewModel.listColumnsPerRow
-                        let shouldReset = TVScrollResetPolicy.shouldScrollToTop(
-                            oldValue: oldValue,
-                            newValue: newValue,
-                            orderedRows: orderedFocusRows(for: source),
-                            gridColumns: cols,
-                            isTopResetRow: { row in
-                                switch row {
-                                case .headerActions, .folders, .comicsGrid:
-                                    return true
-                                case .loadMore:
-                                    return false
-                                }
-                            },
-                            isMultiRowGrid: { $0 == .comicsGrid }
-                        )
-                        if shouldReset {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                verticalProxy.scrollTo("bookshelf-scroll-top", anchor: .top)
-                            }
-                        }
-                    }
-                }
-                .toolbar(.hidden, for: .navigationBar)
-                .tvRowFocusNavigation(
-                    focus: $focusedItem,
-                    orderedRows: orderedFocusRows(for: source),
-                    isMultiRowGrid: { $0 == .comicsGrid },
-                    gridColumns: appViewModel.listColumnsPerRow,
-                    preferredItem: { row in preferredFocusItem(for: row, source: source) }
-                )
+                bookshelfPane(config: .remote(source))
             }
         } else {
             TVEmptyStateView(
                 systemImage: "books.vertical",
                 title: "请选择漫画源",
-                message: "在左侧列表中选择一个支持远程收藏夹的漫画源。"
+                message: "在左侧列表中选择一个支持远程收藏夹的漫画源，或打开「本地书架」。"
             )
         }
     }
 
-    private func bookshelfHeader(for source: ComicSourceDescriptor) -> some View {
+    private func bookshelfPane(config: BookshelfPaneConfig) -> some View {
+        ScrollViewReader { verticalProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    Color.clear
+                        .frame(height: 1)
+                        .id("bookshelf-scroll-top")
+
+                    bookshelfHeader(config: config)
+
+                    if config.isMultiFolder {
+                        folderSelectorSection(config: config)
+                    }
+
+                    comicsContentSection(config: config)
+                }
+                .padding(.vertical, TVLayout.verticalPadding)
+            }
+            .onChange(of: focusedItem) { oldValue, newValue in
+                guard detailNavPath.isEmpty,
+                      !isSourceSidebarPresented,
+                      !isSourceOrderPresented,
+                      !isAddFolderSheetPresented else {
+                    return
+                }
+                let cols = appViewModel.listColumnsPerRow
+                let shouldReset = TVScrollResetPolicy.shouldScrollToTop(
+                    oldValue: oldValue,
+                    newValue: newValue,
+                    orderedRows: orderedFocusRows(config: config),
+                    gridColumns: cols,
+                    isTopResetRow: { row in
+                        switch row {
+                        case .headerActions, .folders, .comicsGrid:
+                            return true
+                        case .loadMore:
+                            return false
+                        }
+                    },
+                    isMultiRowGrid: { $0 == .comicsGrid }
+                )
+                if shouldReset {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        verticalProxy.scrollTo("bookshelf-scroll-top", anchor: .top)
+                    }
+                }
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .tvRowFocusNavigation(
+            focus: $focusedItem,
+            orderedRows: orderedFocusRows(config: config),
+            isMultiRowGrid: { $0 == .comicsGrid },
+            gridColumns: appViewModel.listColumnsPerRow,
+            preferredItem: { row in preferredFocusItem(for: row, config: config) }
+        )
+    }
+
+    private var headerCaption: String? {
+        if viewModel.isLocalBookshelfSelected {
+            return appViewModel.showHelperCaptions
+                ? "没有账号收藏夹的漫画源在此各占一个文件夹 · 按 Play/Pause 切换漫画源"
+                : nil
+        }
+        guard let source = viewModel.selectedSource else { return nil }
+        let summary = authSummaryText(for: source)
+        if appViewModel.showHelperCaptions {
+            return "\(summary) · 按 Play/Pause 切换漫画源"
+        }
+        return source.account != nil ? summary : nil
+    }
+
+    private func bookshelfHeader(config: BookshelfPaneConfig) -> some View {
         HStack(spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(source.name)
+                Text(config.title)
                     .font(.title2.weight(.bold))
-                if appViewModel.showHelperCaptions {
-                    Text("\(authSummaryText(for: source)) · 按 Play/Pause 切换漫画源")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if source.account != nil {
-                    Text(authSummaryText(for: source))
+                if let caption = headerCaption {
+                    Text(caption)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -398,7 +502,7 @@ struct SourceBookshelfView: View {
             .buttonStyle(TVPillButtonStyle())
             .focused($focusedItem, equals: BookshelfFocusID(row: .headerActions, index: 0, id: "refresh"))
 
-            if source.account != nil && source.account?.supportsLogout == true {
+            if config.showsLogout {
                 Button(role: .destructive) {
                     Task {
                         await viewModel.logoutSelectedSource()
@@ -433,8 +537,8 @@ struct SourceBookshelfView: View {
     // MARK: - Multi-Folder Selector
 
     @ViewBuilder
-    private func folderSelectorSection(for source: ComicSourceDescriptor) -> some View {
-        let supportsAddFolder = source.favorites?.supportsAddFolder == true
+    private func folderSelectorSection(config: BookshelfPaneConfig) -> some View {
+        let supportsAddFolder = config.supportsAddFolder
         if viewModel.isLoadingFolders && viewModel.folders.isEmpty {
             ProgressView("正在加载收藏夹…")
                 .padding(.horizontal, TVLayout.horizontalPadding)
@@ -529,7 +633,7 @@ struct SourceBookshelfView: View {
     // MARK: - Comics Grid
 
     @ViewBuilder
-    private func comicsContentSection(for source: ComicSourceDescriptor) -> some View {
+    private func comicsContentSection(config: BookshelfPaneConfig) -> some View {
         if (viewModel.isLoadingComics || viewModel.isLoadingFolders) && viewModel.comics.isEmpty {
             ProgressView("正在加载收藏漫画…")
                 .frame(maxWidth: .infinity)
@@ -541,8 +645,8 @@ struct SourceBookshelfView: View {
                 onRetry: {
                     Task { await viewModel.loadBookshelfContent(refresh: true) }
                 },
-                secondaryTitle: source.account?.supportsPasswordLogin == true ? "自动续登" : nil,
-                onSecondary: source.account?.supportsPasswordLogin == true ? {
+                secondaryTitle: config.supportsReLogin ? "自动续登" : nil,
+                onSecondary: config.supportsReLogin ? {
                     Task { await viewModel.reLoginSelectedSource() }
                 } : nil
             )
@@ -550,7 +654,7 @@ struct SourceBookshelfView: View {
             TVEmptyStateView(
                 systemImage: "tray",
                 title: "书架为空",
-                message: "当前收藏夹暂无漫画，可在漫画详情页添加到当前源的收藏夹。"
+                message: config.emptyMessage
             )
             .padding(.vertical, 40)
         } else {
@@ -574,7 +678,7 @@ struct SourceBookshelfView: View {
                     Button("查看详情") {
                         detailNavPath.append(.comic(ComicRoute(comic: comic)))
                     }
-                    if source.favorites?.supportsAddOrRemove == true {
+                    if config.supportsRemoveFavorite {
                         Button("移出收藏夹", role: .destructive) {
                             Task { await viewModel.removeFavorite(comic: comic) }
                         }
@@ -609,10 +713,10 @@ struct SourceBookshelfView: View {
         }
     }
 
-    private func orderedFocusRows(for source: ComicSourceDescriptor) -> [BookshelfFocusRow] {
+    private func orderedFocusRows(config: BookshelfPaneConfig) -> [BookshelfFocusRow] {
         var rows: [BookshelfFocusRow] = [.headerActions]
-        if source.favorites?.multiFolder == true,
-           (!viewModel.folders.isEmpty || source.favorites?.supportsAddFolder == true) {
+        if config.isMultiFolder,
+           (!viewModel.folders.isEmpty || config.supportsAddFolder) {
             rows.append(.folders)
         }
         if !viewModel.comics.isEmpty {
@@ -626,7 +730,7 @@ struct SourceBookshelfView: View {
 
     private func preferredFocusItem(
         for row: BookshelfFocusRow,
-        source: ComicSourceDescriptor
+        config: BookshelfPaneConfig
     ) -> BookshelfFocusID? {
         switch row {
         case .headerActions:
@@ -639,7 +743,7 @@ struct SourceBookshelfView: View {
                 }
                 return BookshelfFocusID(row: .folders, index: 0, id: viewModel.folders[0].id)
             }
-            if source.favorites?.supportsAddFolder == true {
+            if config.supportsAddFolder {
                 return BookshelfFocusID(row: .folders, index: 0, id: "new-folder")
             }
             return nil

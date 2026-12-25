@@ -183,4 +183,26 @@ final class LANRendererWP10ATests: XCTestCase {
         let page = render()
         XCTAssertTrue(page.contains("value=\"\(LANCompanionPageRenderer.htmlEscape(ComicSourceIndexParser.defaultIndexURL))\""))
     }
+
+    // MARK: - Local Bookshelf Backup Section
+
+    func testLocalBookshelfBackupSectionKeepsSingleScriptAndContract() {
+        let hostileToken = "tok\"</script><script>alert(9)</script>"
+        let page = render(token: hostileToken)
+
+        // The backup card must stay inside the page's single script block.
+        XCTAssertEqual(page.components(separatedBy: "<script>").count - 1, 1)
+        XCTAssertEqual(page.components(separatedBy: "</script>").count - 1, 1)
+        XCTAssertTrue(page.contains("tok&quot;&lt;/script&gt;&lt;script&gt;alert(9)&lt;/script&gt;"))
+
+        for id in ["bookshelfBackupFile", "bookshelfReplaceExisting", "bookshelfExportStatus", "bookshelfImportStatus"] {
+            XCTAssertTrue(page.contains("id=\"\(id)\""), "missing DOM id \(id)")
+        }
+        for url in ["/api/local-bookshelf/export?token=", "/api/local-bookshelf/import?token="] {
+            XCTAssertTrue(page.contains(url), "missing fetch URL \(url)")
+        }
+        XCTAssertTrue(page.contains("onclick=\"exportLocalBookshelf()\""))
+        XCTAssertTrue(page.contains("onclick=\"importLocalBookshelf()\""))
+        XCTAssertTrue(page.contains("accept=\".json,application/json\""))
+    }
 }

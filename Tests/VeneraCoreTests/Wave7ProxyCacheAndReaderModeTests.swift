@@ -213,7 +213,14 @@ final class Wave7ProxyCacheAndReaderModeTests: XCTestCase {
         await settings.setMaxCacheSizeMB(256)
         settings.cacheUsageBytes = 256 * 1024 * 1024
         XCTAssertEqual(settings.maxCacheSizeBytes, 256 * 1024 * 1024)
-        XCTAssertEqual(settings.formattedCacheUsage, "256 MB")
+        // ByteCountFormatter separates value and unit with a locale-dependent space
+        // (U+0020, U+00A0, U+2006, U+2009 or U+202F); normalize before comparing.
+        let normalizedUsage = settings.formattedCacheUsage
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "\u{2006}", with: " ")
+            .replacingOccurrences(of: "\u{2009}", with: " ")
+            .replacingOccurrences(of: "\u{202F}", with: " ")
+        XCTAssertEqual(normalizedUsage, "256 MB")
 
         let cacheDir = dir.appendingPathComponent("isolated-cache", isDirectory: true)
         let cache = ImageCacheService(

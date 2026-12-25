@@ -2,7 +2,7 @@
 
 Native **Swift 6 / SwiftUI** comic reader for **Apple TV (tvOS 18.0+)** that directly reuses existing Venera `.js` comic source plugins via `JavaScriptCore` and Venera's `assets/init.js` contract.
 
-> **Pure Online Edition**: Designed specifically for Apple TV living-room reading — no offline comic downloads, no cross-source local bookshelf, no WebDAV sync, and no in-app DNS override.
+> **Online Edition**: Designed specifically for Apple TV living-room reading — no offline comic downloads, no WebDAV sync, and no in-app DNS override. Sources without account favorites get a local bookshelf (ID-only `UserDefaults` durable mirror, 300 KB budget, LAN JSON backup/restore).
 >
 > **App-level proxy is supported** (HTTP/HTTPS and SOCKS5, global default plus per-source `跟随全局` / `直连` / `使用代理` policy) — see [Proxy & Networking](#proxy--networking).
 
@@ -14,6 +14,7 @@ Native **Swift 6 / SwiftUI** comic reader for **Apple TV (tvOS 18.0+)** that dir
 - **Discover, Categories & Rankings**: Browse each comic source's explore shelves, category tags (`fixed` / `random` / `dynamic`), dynamic option filters, and rankings (`DiscoverView`, `CategoryBrowseView`, `CategoryComicsView`).
 - **Concurrent Aggregated Search**: Search across multiple enabled comic sources in parallel (`AggregatedSearchService` with `TaskGroup`) with per-source horizontal result shelves and single-source drilldown (`AggregatedSearchView`, `SourceSearchResultView`).
 - **Per-Source Account Bookshelf**: Displays each comic source's own account-bound remote favorites (`SourceBookshelfView` + `BookshelfViewModel`), supporting password login (+ `retryZone` auto `reLogin` on `"Login expired"`), cookie validation, and single/multi-folder remote management.
+- **Local Bookshelf for Sources Without Favorites**: Enabled sources that declare no `favorites` each occupy one folder in a local bookshelf (`LocalBookshelfStore`). Snapshots live in `Caches/VeneraTV/local_bookshelf.json`, backed by an ID-only `UserDefaults` durable mirror (300 KB budget) that survives cache purges, with progressive hydration and LAN JSON backup export/import.
 - **Comic Details & Source Comments**: Full metadata, tag jumps, ordered flat/grouped chapters, account favorite picker, like/star rating, and paginated comments with replies/likes/votes (`ComicDetailView`, `CommentsView`).
 - **Online Reader (tvOS 4K)**: Left-to-Right, Right-to-Left, and Vertical Webtoon modes (`OnlineReaderView` + `ReaderViewModel`) with Siri Remote navigation, Play/Pause HUD, sliding-window preloading (`index + 1 ... index + 3`), and `CGImageSource` downsampling (`ImageCacheService`).
 - **LAN QR Code Companion (`LANCompanionServer`)**: Built-in `NWListener` HTTP server + `CIQRCodeGenerator` QR code (`LANCompanionView`) so you can upload `.js` source files or import Cookies/`localStorage` for WebView-login sources straight from your phone.
@@ -35,7 +36,7 @@ venera-tvos/
 │   └── TESTING.md                                 # Test layers, how to run, CI coverage, NOT_RUN list
 ├── Sources/
 │   ├── VeneraCore/                                # Swift 6 package library (macOS + tvOS)
-│   │   ├── Models/                                # 16 files — public Sendable data & error models
+│   │   ├── Models/                                # 17 files — public Sendable data & error models
 │   │   │   ├── AccountModels.swift
 │   │   │   ├── AppError.swift
 │   │   │   ├── CategoryModels.swift
@@ -48,6 +49,7 @@ venera-tvos/
 │   │   │   ├── ExploreModels.swift
 │   │   │   ├── FavoriteModels.swift
 │   │   │   ├── HistoryItem.swift
+│   │   │   ├── LocalBookshelfBackup.swift
 │   │   │   ├── ProxyModels.swift
 │   │   │   ├── ReaderModels.swift
 │   │   │   ├── SearchModels.swift
@@ -66,7 +68,7 @@ venera-tvos/
 │   │   │   ├── ComicSourceManager.swift
 │   │   │   ├── ComicSourceParser.swift
 │   │   │   └── FileSourceDataPersistence.swift
-│   │   ├── Services/                              # 12 files — network, proxy, cookies, cache, history, LAN HTTP
+│   │   ├── Services/                              # 14 files — network, proxy, cookies, cache, history, LAN HTTP, local bookshelf
 │   │   │   ├── AggregatedSearchService.swift
 │   │   │   ├── ComicMetadataEnricher.swift
 │   │   │   ├── CookieStore.swift
@@ -77,6 +79,8 @@ venera-tvos/
 │   │   │   ├── LANCompanionPageRenderer.swift
 │   │   │   ├── LANCompanionServer.swift
 │   │   │   ├── LANConnectionRegistry.swift
+│   │   │   ├── LocalBookshelfDurableStore.swift
+│   │   │   ├── LocalBookshelfStore.swift
 │   │   │   ├── NetworkClient.swift
 │   │   │   └── NetworkResourceLimit.swift
 │   │   └── ViewModels/                            # 11 files — @MainActor @Observable ViewModels
@@ -91,10 +95,11 @@ venera-tvos/
 │   │       ├── ReaderWindowPolicy.swift
 │   │       ├── SearchViewModel.swift
 │   │       └── SettingsViewModel.swift
-│   └── VeneraTVApp/                               # 23 Swift files — tvOS 18+ SwiftUI App Target (Xcode only)
+│   └── VeneraTVApp/                               # 24 Swift files — tvOS 18+ SwiftUI App Target (Xcode only)
 │       ├── Info.plist
 │       ├── App/
 │       │   ├── RootTabView.swift
+│       │   ├── SplashView.swift
 │       │   └── VeneraTVApp.swift
 │       ├── Components/
 │       │   ├── AsyncCachedImage.swift
@@ -171,7 +176,7 @@ xcodebuild test \
 | `tvOS Simulator Tests (App layer)` | `build-tvos.yml` (`workflow_dispatch` only) | L2, `VeneraTVAppTests` — **NOT_RUN, never executed** |
 | `blocked-target` | `ci-agent.yml` | Only checks that the test target *exists*; runs **no** tvOS tests |
 
-> **NOT_RUN items are listed in full in [docs/TESTING.md §4](docs/TESTING.md).** No compile, test, or device result in this repository may be reported as PASS without a run id and log line.
+> **NOT_RUN items are listed in full in [docs/TESTING.md §4](docs/TESTING.md).** No compile, test, or device result in this repository may be reported as PASS without an actual execution record (local run or CI run: command + output/log).
 
 ### Step 2: Create / Configure the tvOS App Target in Xcode
 
@@ -253,7 +258,7 @@ This notice is **mandatory** while WP-11B is incomplete — see `docs/MODIFICATI
 
 The full, itemised list lives in [docs/TESTING.md §4](docs/TESTING.md). Highlights:
 
-- No offline downloads, no cross-source local bookshelf, no WebDAV sync, no in-app DNS override.
+- No offline downloads, no WebDAV sync, no in-app DNS override. (The local bookshelf stores only comic IDs/title/cover metadata, not offline comic files.)
 - `comic.archive` plugins are intentionally unsupported.
 - Cancellation is transport-scoped: cancelling an aggregated search also cancels other in-flight JS HTTP tasks on the same transport (WP-07B).
 - JS-side response-limit detection relies on the `VENERA_RESPONSE_LIMIT_EXCEEDED` substring, not a typed field (WP-08A).

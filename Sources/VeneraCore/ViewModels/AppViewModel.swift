@@ -80,6 +80,7 @@ public final class AppViewModel {
     public let lanServer: LANCompanionServer
     public let metadataEnricher: ComicMetadataEnricher
     public let favoriteStatusStore: FavoriteStatusStore
+    public let localBookshelfStore: LocalBookshelfStore
 
     // MARK: - Tab ViewModels
 
@@ -123,7 +124,8 @@ public final class AppViewModel {
         imageCacheDirectory: URL? = nil,
         httpCookieStorage: HTTPCookieStorage? = .shared,
         userDefaultsSuiteName: String? = nil,
-        favoriteStatusStorageURL: URL? = nil
+        favoriteStatusStorageURL: URL? = nil,
+        localBookshelfStorageURL: URL? = nil
     ) {
         let cookieStore = CookieStore(
             storageURL: cookieStorageURL,
@@ -162,15 +164,20 @@ public final class AppViewModel {
         )
         let historyStore = HistoryStore(storageURL: historyStorageURL)
         let searchService = AggregatedSearchService(sourceManager: sourceManager)
-        let lanServer = LANCompanionServer(
-            sourceManager: sourceManager,
-            cookieStore: cookieStore,
-            networkClient: networkClient
-        )
 
         let resolvedFavoriteStatusURL = favoriteStatusStorageURL
             ?? historyStorageURL?.deletingLastPathComponent().appendingPathComponent("favorite_status.json", isDirectory: false)
         let favoriteStatusStore = FavoriteStatusStore(storageURL: resolvedFavoriteStatusURL)
+        let localBookshelfStore = LocalBookshelfStore(
+            storageURL: localBookshelfStorageURL,
+            durableStore: UserDefaultsDurableStore(suiteName: userDefaultsSuiteName)
+        )
+        let lanServer = LANCompanionServer(
+            sourceManager: sourceManager,
+            cookieStore: cookieStore,
+            networkClient: networkClient,
+            localBookshelfStore: localBookshelfStore
+        )
 
         self.cookieStore = cookieStore
         self.networkClient = networkClient
@@ -181,6 +188,7 @@ public final class AppViewModel {
         self.lanServer = lanServer
         self.metadataEnricher = ComicMetadataEnricher(sourceManager: sourceManager)
         self.favoriteStatusStore = favoriteStatusStore
+        self.localBookshelfStore = localBookshelfStore
         self.userDefaultsSuiteName = userDefaultsSuiteName
         self.jsUIDelegateBridge = uiBridge
 
@@ -192,7 +200,8 @@ public final class AppViewModel {
         )
         self.bookshelfViewModel = BookshelfViewModel(
             sourceManager: sourceManager,
-            favoriteStatusStore: favoriteStatusStore
+            favoriteStatusStore: favoriteStatusStore,
+            localBookshelfStore: localBookshelfStore
         )
         self.historyViewModel = HistoryViewModel(
             historyStore: historyStore,
@@ -203,7 +212,9 @@ public final class AppViewModel {
             networkClient: networkClient,
             imageCache: imageCache,
             lanServer: lanServer,
-            userDefaultsSuiteName: userDefaultsSuiteName
+            userDefaultsSuiteName: userDefaultsSuiteName,
+            localBookshelfStore: localBookshelfStore,
+            favoriteStatusStore: favoriteStatusStore
         )
 
         wireCallbacks()
@@ -217,7 +228,8 @@ public final class AppViewModel {
         imageCache: ImageCacheService,
         historyStore: HistoryStore,
         userDefaultsSuiteName: String? = nil,
-        favoriteStatusStore: FavoriteStatusStore? = nil
+        favoriteStatusStore: FavoriteStatusStore? = nil,
+        localBookshelfStore: LocalBookshelfStore? = nil
     ) {
         self.cookieStore = cookieStore
         self.networkClient = networkClient
@@ -225,14 +237,17 @@ public final class AppViewModel {
         self.imageCache = imageCache
         self.historyStore = historyStore
         self.searchService = AggregatedSearchService(sourceManager: sourceManager)
+        let resolvedFavoriteStatusStore = favoriteStatusStore ?? FavoriteStatusStore(persistToDisk: false)
+        let resolvedLocalBookshelfStore = localBookshelfStore ?? LocalBookshelfStore(persistToDisk: false)
         self.lanServer = LANCompanionServer(
             sourceManager: sourceManager,
             cookieStore: cookieStore,
-            networkClient: networkClient
+            networkClient: networkClient,
+            localBookshelfStore: resolvedLocalBookshelfStore
         )
-        let resolvedFavoriteStatusStore = favoriteStatusStore ?? FavoriteStatusStore(persistToDisk: false)
         self.metadataEnricher = ComicMetadataEnricher(sourceManager: sourceManager)
         self.favoriteStatusStore = resolvedFavoriteStatusStore
+        self.localBookshelfStore = resolvedLocalBookshelfStore
         self.userDefaultsSuiteName = userDefaultsSuiteName
         self.jsUIDelegateBridge = AppJSUIDelegateBridge()
 
@@ -244,7 +259,8 @@ public final class AppViewModel {
         )
         self.bookshelfViewModel = BookshelfViewModel(
             sourceManager: sourceManager,
-            favoriteStatusStore: resolvedFavoriteStatusStore
+            favoriteStatusStore: resolvedFavoriteStatusStore,
+            localBookshelfStore: resolvedLocalBookshelfStore
         )
         self.historyViewModel = HistoryViewModel(
             historyStore: historyStore,
@@ -255,7 +271,9 @@ public final class AppViewModel {
             networkClient: networkClient,
             imageCache: imageCache,
             lanServer: self.lanServer,
-            userDefaultsSuiteName: userDefaultsSuiteName
+            userDefaultsSuiteName: userDefaultsSuiteName,
+            localBookshelfStore: resolvedLocalBookshelfStore,
+            favoriteStatusStore: resolvedFavoriteStatusStore
         )
 
         wireCallbacks()
@@ -573,7 +591,8 @@ public final class AppViewModel {
             initialComic: initialComic,
             sourceManager: sourceManager,
             historyStore: historyStore,
-            favoriteStatusStore: favoriteStatusStore
+            favoriteStatusStore: favoriteStatusStore,
+            localBookshelfStore: localBookshelfStore
         )
     }
 
@@ -648,6 +667,9 @@ public final class AppViewModel {
                 case .sourceImported(let descriptor):
                     await self.refreshSources()
                     self.showToast("已导入漫画源「\(descriptor.name)」")
+                case .localBookshelfImported(let message):
+                    await self.bookshelfViewModel.handleLocalBookshelfImported()
+                    self.showToast(message)
                 case .error(let message):
                     self.showToast(message)
                 case .started, .stopped:

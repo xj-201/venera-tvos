@@ -7,12 +7,14 @@
 
 ## 0. 先读这一段
 
-这套仓库的测试证据有一条硬规则：
+这套仓库的测试证据规则：
 
-> **本机（Linux）没有 Swift 工具链，任何编译/测试/构建结论只能来自 GitHub macOS CI 或真机。
-> 静态推演不能代替 CI 结果。**
+> **任何编译/测试/构建结论都必须来自实际执行（本地 macOS 或 GitHub macOS CI 均可，也可来自真机）。
+> 静态推演不能代替实际执行结果。**
 
-WP-13 执行时的环境事实（可复现核对）：
+写 PASS 的项必须附可复核的执行记录：执行的命令 + 关键输出（例如 `Executed N tests, with M failures`）或日志文件/路径；没有执行记录、或当前环境无法执行的，一律标 `NOT_RUN` 并写明原因。
+
+WP-13 执行时的环境事实（Linux，无 Swift 工具链，可复现核对；仅作为历史记录）：
 
 ```text
 $ for t in xcodegen swift swiftc xcodebuild; do printf "%s: " "$t"; command -v "$t" || echo "(none)"; done
@@ -21,8 +23,6 @@ swift: (none)
 swiftc: (none)
 xcodebuild: (none)
 ```
-
-所以：**本文件里写 PASS 的项，必须有 run id + 日志原文行；写不出来的就是 NOT_RUN。**
 
 ---
 
@@ -36,8 +36,8 @@ xcodebuild: (none)
 | **L4 真机验收** | `docs/agent-handoff/WP-14-RELEASE-CHECKLIST.md`、`docs/review/` 的 WP-14-D1/D2 指令 | Apple TV 4K + Siri Remote + 真机 Instruments | 焦点、手势、内存、解码、LAN 联调、性能 | 自动化回归（人工逐项） |
 
 **计数口径（CI-01-D 规则）**：报告必须同时写「focused N + 全量 M」，不得只写一个数。
-L1 的 279 是**静态计数**（`grep -cE '^\s*func test'` 的结果），**不是** CI 实跑数字；
-L1 的实跑数字以 CI 日志 `Executed N tests, with M failures` 为准。L2 的 15 同样是静态计数，
+L1 的 279 是**静态计数**（`grep -cE '^\s*func test'` 的结果），**不是**实际执行数字；
+L1 的实跑数字以实际执行日志（本地或 CI 的 `Executed N tests, with M failures` 行）为准。L2 的 15 同样是静态计数，
 **从未执行过**。35 个 `XCTestCase` 同样是静态声明行计数，其中 2 个是 `#else` 条件编译分支里的
 同名占位类（`JSEngineCancellationCoreTests.swift`、`ViewModelGenerationTests.swift`），
 Apple 平台实际编译 33 个测试类。
@@ -96,7 +96,7 @@ python3 -c "import yaml; d=yaml.safe_load(open('.github/workflows/build-tvos.yml
 
 | Profile | 内容 | Workflow / Job | 当前状态 |
 |---|---|---|---|
-| `core` | macOS `swift test`（可选 focused + 全量） | `build-tvos.yml` → `Swift Test (VeneraCore)`；`ci-agent.yml` → `core` | 已存在，**本次未削弱**。WP-13 未跑过 CI，最新实跑结论以 CI-01 线程记录为准 |
+| `core` | macOS `swift test`（可选 focused + 全量） | `build-tvos.yml` → `Swift Test (VeneraCore)`；`ci-agent.yml` → `core` | 已存在，**本次未削弱**。WP-13 未跑过该 job，最新实跑结论以实际执行记录（本地或 CI）为准 |
 | `build` | XcodeGen + tvOS 未签名 Release + 校验 `init.js` + 上传 IPA | `build-tvos.yml` → `Build Unsigned tvOS IPA`；`ci-agent.yml` → `build` | 已存在，**本次未削弱** |
 | `simulator` | tvOS Simulator `xcodebuild test`（`VeneraTVAppTests`） | `build-tvos.yml` → `tvOS Simulator Tests (App layer)`（**新增**，仅 `workflow_dispatch`） | **NOT_RUN** —— job 从未执行过 |
 | `ui_smoke` | Simulator 焦点/阅读器 UI smoke | 无 | **NOT_RUN** —— 仓库里**不存在**任何 UI 测试（无 XCUITest target、无 `*UITests` 目录） |
@@ -172,7 +172,7 @@ job 内已显式往 `$GITHUB_STEP_SUMMARY` 写入这段说明，防止下游误�
 
 | 项 | 状态 | 原因 |
 |---|---|---|
-| `VeneraTVAppTests` 能否编译 | **NOT_RUN** | 本机无 Swift/Xcode；需 CI 的 `tvOS Simulator Tests` job 首次运行 |
+| `VeneraTVAppTests` 能否编译 | **NOT_RUN** | 本机无 Swift/Xcode；需在 macOS（本地 Xcode 或 `tvOS Simulator Tests` job）首次运行 |
 | `TVLayout` 的 15 个 `func test` 是否全绿 | **NOT_RUN** | 同上 |
 | `blocked-target` 新逻辑在 GitHub Actions 上的真实行为 | **NOT_RUN**（仅本地 shell 模拟） | 本机无 Actions runner；本地用同一份 `run` 脚本验证了 5 个失败分支 + 正向路径 |
 | `xcodegen generate` 能否接受新的 `project.yml` | **NOT_RUN** | 本机无 xcodegen；只做了 YAML 语法与结构校验 |
