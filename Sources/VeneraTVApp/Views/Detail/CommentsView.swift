@@ -13,6 +13,9 @@ struct CommentsView: View {
     @State private var viewModel: CommentsViewModel
     @State private var selectedReplyTarget: Comment?
     @FocusState private var isComposerFocused: Bool
+    /// 记录本次打开评论界面后是否已经由第一次返回键把焦点移到评论框：
+    /// 移过之后的下一次返回一律退出评论界面，避免键盘收起导致的焦点回调抖动。
+    @State private var didRequestComposerFocusByBack = false
 
     init(
         appViewModel: AppViewModel,
@@ -52,7 +55,7 @@ struct CommentsView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .onExitCommand(if: handleExitCommand) {
-                dismiss()
+                handleBackCommand()
             }
             .task {
                 await viewModel.loadInitial()
@@ -94,6 +97,18 @@ struct CommentsView: View {
             } message: {
                 Text(viewModel.actionErrorMessage ?? "")
             }
+        }
+    }
+
+    /// 评论界面的返回键：第一次把焦点移到评论框（输入框可用时），再按一次返回直接退出。
+    private func handleBackCommand() {
+        if viewModel.canSendComment, !isComposerFocused, !didRequestComposerFocusByBack {
+            didRequestComposerFocusByBack = true
+            DispatchQueue.main.async {
+                isComposerFocused = true
+            }
+        } else {
+            dismiss()
         }
     }
 

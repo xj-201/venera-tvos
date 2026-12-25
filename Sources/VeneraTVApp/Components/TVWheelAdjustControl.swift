@@ -100,8 +100,10 @@ final class TVWheelSoundPlayer {
 /// Interactive tvOS click-to-enter, swipe-up/down-to-adjust numeric wheel pill button.
 /// Implemented as a single unified focusable `UIViewRepresentable` pill (`canBecomeFocused = true`)
 /// so there is no nested SwiftUI `Button` competing with Siri Remote pan/press focus.
-/// Press Select to enter editing mode; swipe up/down or press Up/Down arrows to step with
-/// mechanical tick sound; press Menu (Back) or Select again to exit and stay focused on the pill.
+///
+/// 调节态（控件设置）由一个透明全屏捕获层接管遥控器输入：
+/// 该层覆盖在根 `TabView` 之上，系统的侧栏胶囊此时不可达，因此连续上滑不会把焦点
+/// 交给胶囊或唤出侧栏；上下滑 / 上下键调值，select 或返回退出调节态并回到胶囊按钮。
 struct TVWheelAdjustButton<FocusID: Hashable>: View {
     let title: String?
     let valueText: String
@@ -113,6 +115,9 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
     let onStep: (Int) -> Void
 
     @State private var isEditing = false
+    @State private var isCaptureCoverPresented = false
+    /// 退出调节态后强制让胶囊重新请求一次焦点（覆盖层关闭时焦点恢复可能晚于状态更新）。
+    @State private var focusRequestID = 0
 
     var body: some View {
         #if canImport(UIKit)
@@ -124,25 +129,22 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
             tint: UIColor(tint),
             isEditing: isEditing,
             isTargetFocus: focusBinding.wrappedValue == focusID,
+            focusRequestID: focusRequestID,
             onEnterEditing: {
                 guard !isEditing else { return }
                 isEditing = true
+                isCaptureCoverPresented = true
                 TVWheelSoundPlayer.shared.playStepTick()
             },
             onExitEditing: {
-                guard isEditing else { return }
-                isEditing = false
-                TVWheelSoundPlayer.shared.playStepTick()
-                focusBinding.wrappedValue = focusID
+                exitEditing()
             },
             onStep: { delta in
-                guard (delta > 0 && canIncrement) || (delta < 0 && canDecrement) else { return }
-                onStep(delta)
-                TVWheelSoundPlayer.shared.playStepTick()
+                step(delta)
             },
             onFocusChanged: { focused in
-                // 只同步“聚焦到本控件”的情况；离开控件不再自动退出编辑态，
-                // 编辑态只由 select / 返回键显式退出，避免连续滑动时中途散焦。
+                // 只同步“聚焦到本控件”的情况；调节态由覆盖层退出，
+                // 覆盖层出现时胶囊失焦不再自动退出编辑态。
                 if focused {
                     if focusBinding.wrappedValue != focusID {
                         focusBinding.wrappedValue = focusID
@@ -151,8 +153,29 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
             }
         )
         .frame(height: 62)
+        .fullScreenCover(isPresented: $isCaptureCoverPresented, onDismiss: {
+            if isEditing {
+                finishEditing()
+            }
+        }) {
+            TVWheelCaptureCover(
+                onStep: { delta in
+                    step(delta)
+                },
+                onExit: {
+                    exitEditing()
+                }
+            )
+            .presentationBackground(.clear)
+        }
+        .onChange(of: isCaptureCoverPresented) { _, presented in
+            if !presented && isEditing {
+                finishEditing()
+            }
+        }
         .onDisappear {
             isEditing = false
+            isCaptureCoverPresented = false
         }
         #else
         Button {
@@ -178,6 +201,25 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
         .focused(focusBinding, equals: focusID)
         #endif
     }
+
+    private func step(_ delta: Int) {
+        guard (delta > 0 && canIncrement) || (delta < 0 && canDecrement) else { return }
+        onStep(delta)
+        TVWheelSoundPlayer.shared.playStepTick()
+    }
+
+    private func exitEditing() {
+        guard isEditing else { return }
+        TVWheelSoundPlayer.shared.playStepTick()
+        isCaptureCoverPresented = false
+        finishEditing()
+    }
+
+    private func finishEditing() {
+        isEditing = false
+        focusBinding.wrappedValue = focusID
+        focusRequestID += 1
+    }
 }
 
 #if canImport(UIKit)
@@ -189,6 +231,7 @@ private struct TVWheelPillRepresentable: UIViewRepresentable {
     let tint: UIColor
     let isEditing: Bool
     let isTargetFocus: Bool
+    let focusRequestID: Int
     let onEnterEditing: () -> Void
     let onExitEditing: () -> Void
     let onStep: (Int) -> Void
@@ -196,6 +239,7 @@ private struct TVWheelPillRepresentable: UIViewRepresentable {
 
     final class Coordinator {
         var wasTargetFocus = false
+        var lastFocusRequestID = 0
     }
 
     func makeCoordinator() -> Coordinator {
@@ -210,10 +254,12 @@ private struct TVWheelPillRepresentable: UIViewRepresentable {
 
     func updateUIView(_ uiView: TVWheelPillUIView, context: Context) {
         applyState(to: uiView)
-        if isTargetFocus && !context.coordinator.wasTargetFocus && !uiView.isFocused {
+        let focusRequested = context.coordinator.lastFocusRequestID != focusRequestID
+        if isTargetFocus && (!context.coordinator.wasTargetFocus || focusRequested) && !uiView.isFocused {
             uiView.requestFocus()
         }
         context.coordinator.wasTargetFocus = isTargetFocus
+        context.coordinator.lastFocusRequestID = focusRequestID
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: TVWheelPillUIView, context: Context) -> CGSize? {
@@ -380,12 +426,6 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         let nowFocused = isFocused
-        // 编辑态下焦点必须锁定在本控件：连续上滑若被系统抢走焦点（例如滑到悬浮胶囊），
-        // 立即把焦点拉回并继续保持编辑态，只有 select / 返回键才能退出。
-        if isEditing && !nowFocused {
-            requestFocus()
-            return
-        }
         coordinator.addCoordinatedAnimations({
             self.updateAppearance(animated: false)
         }, completion: nil)
@@ -394,18 +434,17 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
-        if isEditing, context.previouslyFocusedItem === self, context.nextFocusedItem !== self {
-            return false
-        }
-        return true
-    }
-
     func requestFocus() {
         guard window != nil else { return }
         Task { @MainActor [weak self] in
             await Task.yield()
             guard let self, self.window != nil else { return }
+            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
+            self.setNeedsFocusUpdate()
+            self.updateFocusIfNeeded()
+            // 覆盖层关闭后焦点恢复可能晚一帧：再补一次请求，确保焦点回到胶囊。
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled, self.window != nil, !self.isFocused else { return }
             UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
             self.setNeedsFocusUpdate()
             self.updateFocusIfNeeded()
@@ -556,6 +595,185 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
                 }
             } else if press.type == .select {
                 consumed = true
+            }
+        }
+        return consumed
+    }
+}
+
+// MARK: - Full-screen Capture Cover for Wheel Editing
+
+/// 透明全屏捕获层：只在滚轮处于调节态时通过 `fullScreenCover` 呈现。
+/// 它盖住根 `TabView`（因此系统悬浮胶囊 / 侧栏不可达），内部唯一可聚焦的
+/// `TVWheelCaptureUIView` 接收所有遥控器输入并转交给滚轮。
+private struct TVWheelCaptureCover: View {
+    let onStep: (Int) -> Void
+    let onExit: () -> Void
+
+    var body: some View {
+        TVWheelCaptureRepresentable(onStep: onStep, onExit: onExit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+            .onExitCommand(perform: onExit)
+    }
+}
+
+private struct TVWheelCaptureRepresentable: UIViewRepresentable {
+    let onStep: (Int) -> Void
+    let onExit: () -> Void
+
+    func makeUIView(context: Context) -> TVWheelCaptureUIView {
+        let view = TVWheelCaptureUIView()
+        view.onStep = onStep
+        view.onExit = onExit
+        return view
+    }
+
+    func updateUIView(_ uiView: TVWheelCaptureUIView, context: Context) {
+        uiView.onStep = onStep
+        uiView.onExit = onExit
+    }
+}
+
+@MainActor
+private final class TVWheelCaptureUIView: UIView, UIGestureRecognizerDelegate {
+    var onStep: ((Int) -> Void)?
+    var onExit: (() -> Void)?
+
+    private var lastPanY: CGFloat = 0
+    private var accumulatedDeltaY: CGFloat = 0
+    private var didStepInCurrentPan = false
+    private let stepThreshold: CGFloat = 28
+    private var pendingSuppressedEndPressTypes: Set<UIPress.PressType> = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+        pan.delegate = self
+        addGestureRecognizer(pan)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var canBecomeFocused: Bool { true }
+
+    override var preferredFocusEnvironments: [any UIFocusEnvironment] { [self] }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        requestFocus()
+    }
+
+    func requestFocus() {
+        guard window != nil else { return }
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, self.window != nil else { return }
+            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
+            self.setNeedsFocusUpdate()
+            self.updateFocusIfNeeded()
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            guard !Task.isCancelled, self.window != nil, !self.isFocused else { return }
+            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
+            self.setNeedsFocusUpdate()
+            self.updateFocusIfNeeded()
+        }
+    }
+
+    override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+        // 捕获层是覆盖层中唯一可聚焦的项：拒绝焦点离开，直到 select / 返回退出。
+        if context.previouslyFocusedItem === self, context.nextFocusedItem !== self {
+            return false
+        }
+        return true
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UIPanGestureRecognizer { return true }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        let point = recognizer.translation(in: self)
+        switch recognizer.state {
+        case .began:
+            lastPanY = point.y
+            accumulatedDeltaY = 0
+            didStepInCurrentPan = false
+        case .changed:
+            let dy = point.y - lastPanY
+            lastPanY = point.y
+            accumulatedDeltaY += dy
+            // 一次完整滑动手势最多只调整 1 档。
+            guard !didStepInCurrentPan else { return }
+            if accumulatedDeltaY <= -stepThreshold {
+                didStepInCurrentPan = true
+                onStep?(1)
+            } else if accumulatedDeltaY >= stepThreshold {
+                didStepInCurrentPan = true
+                onStep?(-1)
+            }
+        default:
+            lastPanY = 0
+            accumulatedDeltaY = 0
+            didStepInCurrentPan = false
+        }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var handled = false
+        for press in presses {
+            switch press.type {
+            case .upArrow:
+                onStep?(1)
+                handled = true
+            case .downArrow:
+                onStep?(-1)
+                handled = true
+            case .leftArrow, .rightArrow:
+                handled = true
+            case .select, .menu:
+                pendingSuppressedEndPressTypes.insert(press.type)
+                onExit?()
+                handled = true
+            default:
+                break
+            }
+        }
+        if !handled {
+            super.pressesBegan(presses, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if consumeSuppressedOrEditingPresses(presses) { return }
+        super.pressesEnded(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if consumeSuppressedOrEditingPresses(presses) { return }
+        super.pressesCancelled(presses, with: event)
+    }
+
+    private func consumeSuppressedOrEditingPresses(_ presses: Set<UIPress>) -> Bool {
+        var consumed = false
+        for press in presses {
+            if pendingSuppressedEndPressTypes.remove(press.type) != nil {
+                consumed = true
+            } else {
+                switch press.type {
+                case .upArrow, .downArrow, .leftArrow, .rightArrow, .select, .menu:
+                    consumed = true
+                default:
+                    break
+                }
             }
         }
         return consumed
