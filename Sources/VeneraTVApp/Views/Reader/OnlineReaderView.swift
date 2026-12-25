@@ -438,15 +438,28 @@ struct OnlineReaderView: View {
 
     private func pageIndicatorLabel(for indices: [Int]) -> String {
         if indices.count == 2 {
-            return "\(indices[0] + 1)-\(indices[1] + 1) / \(viewModel.totalPages)"
+            // 页码按屏幕从左到右的视觉顺序显示：右左双页时大页码在左侧。
+            let orderedIndices = viewModel.readingMode.isSpreadRightToLeft
+                ? [indices[1], indices[0]]
+                : indices
+            return "\(orderedIndices[0] + 1)-\(orderedIndices[1] + 1) / \(viewModel.totalPages)"
         }
         return "\(viewModel.currentDisplayPageNumber) / \(viewModel.totalPages)"
+    }
+
+    /// 与遥控器手势判定保持一致，指示滑向下一页时手指应移动的方向。
+    private var nextPageSwipeArrowSystemName: String {
+        if viewModel.readingMode == .webtoon {
+            return viewModel.scrollDirection == .natural ? "arrow.up" : "arrow.down"
+        }
+        // 左右箭头只跟随阅读界面的翻页方向设置，不受触控板自然/传统滚动设置影响。
+        return viewModel.pagedDirection == .leftToRight ? "arrow.left" : "arrow.right"
     }
 
     private func bottomPageStatusPill(label: String) -> some View {
         VStack {
             Spacer()
-            HStack(spacing: 10) {
+            HStack(alignment: .bottom, spacing: 10) {
                 Spacer()
                 if isZoomed {
                     Text(
@@ -460,12 +473,19 @@ struct OnlineReaderView: View {
                         .padding(.vertical, 6)
                         .background(Color.blue.opacity(0.75), in: Capsule())
                 }
-                Text(label)
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(.black.opacity(0.65), in: Capsule())
+                VStack(spacing: 6) {
+                    Image(systemName: nextPageSwipeArrowSystemName)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .frame(width: 32, height: 22)
+                        .background(.black.opacity(0.65), in: Capsule())
+                    Text(label)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.65), in: Capsule())
+                }
             }
             .padding(28)
         }
