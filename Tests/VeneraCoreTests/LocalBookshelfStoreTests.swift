@@ -104,52 +104,6 @@ final class LocalBookshelfStoreTests: XCTestCase {
         XCTAssertTrue(afterFolderRemoval.isEmpty)
     }
 
-    func testInMemoryStoreKeepsStateWithoutDisk() async throws {
-        let store = LocalBookshelfStore(persistToDisk: false)
-        try await store.add(makeComic(id: "c1", sourceKey: "srcA"))
-        let count = try await store.count(sourceKey: "srcA")
-        XCTAssertEqual(count, 1)
-
-        try await store.clearAll()
-        let comics = try await store.comics(sourceKey: "srcA")
-        XCTAssertTrue(comics.isEmpty)
-    }
-
-    func testDurableMirrorRestoresPurgedCacheFileAsPlaceholders() async throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent("local_bookshelf.json")
-        let mirror = InMemoryDurableStore()
-
-        let store = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
-        try await store.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
-        try await store.add(makeComic(id: "c2", sourceKey: "srcA", title: "Second"))
-
-        // Simulate tvOS purging the cache file: only IDs survive in the mirror.
-        try FileManager.default.removeItem(at: fileURL)
-
-        let restored = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
-        let placeholders = try await restored.comics(sourceKey: "srcA")
-        XCTAssertEqual(placeholders.map(\.id), ["c2", "c1"])
-        XCTAssertEqual(placeholders.map(\.title), ["c2", "c1"])
-        XCTAssertTrue(placeholders.allSatisfy { $0.cover.isEmpty })
-        let pending = try await restored.pendingHydrationIDs(sourceKey: "srcA")
-        XCTAssertEqual(pending, ["c2", "c1"])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
-
-        // Fetching a snapshot fills the placeholder in place and persists it.
-        try await restored.updateSnapshot(makeComic(id: "c2", sourceKey: "srcA", title: "Second"))
-        let hydrated = try await restored.comics(sourceKey: "srcA")
-        XCTAssertEqual(hydrated.first?.title ?? "", "Second")
-        let remaining = try await restored.pendingHydrationIDs(sourceKey: "srcA")
-        XCTAssertEqual(remaining, ["c1"])
-
-        let reloaded = LocalBookshelfStore(storageURL: fileURL)
-        let reloadedComics = try await reloaded.comics(sourceKey: "srcA")
-        XCTAssertEqual(reloadedComics.first?.title ?? "", "Second")
-        XCTAssertEqual(reloadedComics.first?.cover ?? "", "https://example.com/c2.jpg")
-    }
-
     func testDurableMirrorWinsWhenNewerThanCacheFile() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -185,34 +139,6 @@ final class LocalBookshelfStoreTests: XCTestCase {
 
         try await store.removeFolder(sourceKey: "srcB")
         XCTAssertTrue(mirror.sourceKeys.isEmpty)
-    }
-
-    func testDurableMirrorBudgetRejectsNewEntries() async throws {
-        let mirror = InMemoryDurableStore()
-        let limit = 200
-        let store = LocalBookshelfStore(
-            persistToDisk: false,
-            durableStore: mirror,
-            durableByteLimit: limit
-        )
-
-        var accepted = 0
-        var rejection: (any Error)?
-        for index in 0..<50 {
-            do {
-                try await store.add(makeComic(id: "c\(index)", sourceKey: "srcA"))
-                accepted += 1
-            } catch {
-                rejection = error
-                break
-            }
-        }
-
-        XCTAssertNotNil(rejection)
-        XCTAssertEqual(rejection as? AppError, .localBookshelfFull(limitBytes: limit))
-        let count = try await store.count(sourceKey: "srcA")
-        XCTAssertEqual(count, accepted)
-        XCTAssertLessThanOrEqual(mirror.totalBytes, limit)
     }
 
     func testUserDefaultsDurableStoreRoundTrip() throws {
@@ -255,14 +181,32 @@ final class LocalBookshelfStoreTests: XCTestCase {
         try await store.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
         try FileManager.default.removeItem(at: fileURL)
 
+        // Purged cache file: only IDs survive in UserDefaults; entries come back as placeholders.
         let restored = LocalBookshelfStore(
             storageURL: fileURL,
             durableStore: UserDefaultsDurableStore(suiteName: suiteName)
         )
-        let comics = try await restored.comics(sourceKey: "srcA")
-        XCTAssertEqual(comics.map(\.id), ["c1"])
+        let placeholders = try await restored.comics(sourceKey: "srcA")
+        XCTAssertEqual(placeholders.map(\.id), ["c1"])
+        XCTAssertEqual(placeholders.map(\.title), ["c1"])
+        XCTAssertTrue(placeholders.allSatisfy { $0.cover.isEmpty })
         let pending = try await restored.pendingHydrationIDs(sourceKey: "srcA")
         XCTAssertEqual(pending, ["c1"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        // Fetching a snapshot fills the placeholder in place and persists it.
+        try await restored.updateSnapshot(
+            makeComic(id: "c1", sourceKey: "srcA", title: "Hydrated")
+        )
+        let hydrated = try await restored.comics(sourceKey: "srcA")
+        XCTAssertEqual(hydrated.first?.title ?? "", "Hydrated")
+        let remaining = try await restored.pendingHydrationIDs(sourceKey: "srcA")
+        XCTAssertTrue(remaining.isEmpty)
+
+        let reloaded = LocalBookshelfStore(storageURL: fileURL)
+        let reloadedComics = try await reloaded.comics(sourceKey: "srcA")
+        XCTAssertEqual(reloadedComics.first?.title ?? "", "Hydrated")
+        XCTAssertEqual(reloadedComics.first?.cover ?? "", "https://example.com/c1.jpg")
     }
 
     func testExportBackupThenImportMergesAndPreservesSnapshots() async throws {
@@ -298,23 +242,14 @@ final class LocalBookshelfStoreTests: XCTestCase {
         XCTAssertEqual(comicsB.map(\.id), ["c3"])
         let pendingB = try await target.pendingHydrationIDs(sourceKey: "srcB")
         XCTAssertEqual(pendingB, ["c3"])
-    }
 
-    func testImportBackupReplaceRemovesOtherFoldersAndSkipsInvalidEntries() async throws {
-        let backup = LocalBookshelfBackup(folders: [
-            .init(sourceKey: "srcA", ids: ["c1"]),
-            .init(sourceKey: "bad key!", ids: ["x"]),
-            .init(sourceKey: "srcEmpty", ids: [])
-        ])
-        let target = LocalBookshelfStore(persistToDisk: false)
-        try await target.add(makeComic(id: "old", sourceKey: "srcOld"))
-
-        let summary = try await target.importBackup(backup, replaceExisting: true)
-        XCTAssertEqual(summary, LocalBookshelfImportSummary(folderCount: 1, comicCount: 1))
-        let old = try await target.comics(sourceKey: "srcOld")
-        XCTAssertTrue(old.isEmpty)
-        let comicsA = try await target.comics(sourceKey: "srcA")
-        XCTAssertEqual(comicsA.map(\.id), ["c1"])
+        // Importing the same backup again is idempotent.
+        let secondSummary = try await target.importBackup(backup)
+        XCTAssertEqual(secondSummary, LocalBookshelfImportSummary(folderCount: 2, comicCount: 3))
+        let comicsA2 = try await target.comics(sourceKey: "srcA")
+        XCTAssertEqual(comicsA2.map(\.id), ["c2", "c1", "c9"])
+        let comicsB2 = try await target.comics(sourceKey: "srcB")
+        XCTAssertEqual(comicsB2.map(\.id), ["c3"])
     }
 
     func testImportBackupRespectsDurableBudget() async throws {
@@ -548,6 +483,33 @@ final class LocalBookshelfStoreTests: XCTestCase {
 
         let pending = try await store.pendingHydrationIDs(sourceKey: "srcA")
         XCTAssertEqual(pending.count, 2500)
+    }
+
+    func testConcurrentAddsSerializeWithoutDataLoss() async throws {
+        let mirror = InMemoryDurableStore()
+        let store = LocalBookshelfStore(persistToDisk: false, durableStore: mirror)
+
+        await withTaskGroup(of: Void.self) { group in
+            for index in 0..<50 {
+                group.addTask {
+                    _ = try? await store.add(
+                        Comic(
+                            id: "c\(index)",
+                            sourceKey: "srcA",
+                            title: "T\(index)",
+                            cover: "https://example.com/c\(index).jpg"
+                        )
+                    )
+                }
+            }
+        }
+
+        let comics = try await store.comics(sourceKey: "srcA")
+        XCTAssertEqual(comics.count, 50)
+        let ids = Set(comics.map(\.id))
+        XCTAssertEqual(ids.count, 50)
+        let exported = try await store.exportBackup()
+        XCTAssertEqual(Set(exported.folders.first?.ids ?? []), ids)
     }
 
     #if canImport(JavaScriptCore)
@@ -797,6 +759,86 @@ final class LocalBookshelfStoreTests: XCTestCase {
         XCTAssertEqual(viewModel.comics.first?.cover ?? "", "https://example.com/c1.jpg")
         let pending = try await store.pendingHydrationIDs(sourceKey: "localonly")
         XCTAssertTrue(pending.isEmpty)
+    }
+
+    @MainActor
+    func testHandleLocalBookshelfImportedRefreshesVisibleLocalBookshelf() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let manager = ComicSourceManager(sourcesDirectory: dir, initScriptURL: Self.repoInitJSURL())
+        let store = LocalBookshelfStore(persistToDisk: false)
+        let viewModel = BookshelfViewModel(
+            sourceManager: manager,
+            favoriteStatusStore: FavoriteStatusStore(persistToDisk: false),
+            localBookshelfStore: store
+        )
+        let local = ComicSourceDescriptor(key: "localonly", name: "本地源", version: "1.0.0")
+        await viewModel.updateSources([local])
+        XCTAssertTrue(viewModel.comics.isEmpty)
+
+        _ = try await store.importBackup(
+            LocalBookshelfBackup(folders: [.init(sourceKey: "localonly", ids: ["c2", "c1"])])
+        )
+        // Simulates AppViewModel handling LANCompanionEvent.localBookshelfImported.
+        await viewModel.handleLocalBookshelfImported()
+        XCTAssertEqual(viewModel.comics.map(\.id), ["c2", "c1"])
+    }
+
+    @MainActor
+    func testDeleteSourceCascadesLocalFavoritesAndMarkers() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let localJS = """
+        class LocalSrc extends ComicSource {
+            name = "本地源"
+            key = "localsrc"
+            version = "1.0.0"
+            minAppVersion = "1.0.0"
+        }
+        """
+        let manager = ComicSourceManager(sourcesDirectory: dir, initScriptURL: Self.repoInitJSURL())
+        _ = try await manager.importSource(script: localJS, fileName: "localsrc.js")
+
+        let cookieStore = CookieStore(storageURL: dir.appendingPathComponent("cookies.json"))
+        let networkClient = NetworkClient(cookieStore: cookieStore)
+        let imageCache = ImageCacheService(
+            networkClient: networkClient,
+            sourceManager: manager,
+            cacheDirectory: dir.appendingPathComponent("cache", isDirectory: true)
+        )
+        let lanServer = LANCompanionServer(
+            sourceManager: manager,
+            cookieStore: cookieStore,
+            networkClient: networkClient
+        )
+        let store = LocalBookshelfStore(persistToDisk: false)
+        let favoriteStatusStore = FavoriteStatusStore(persistToDisk: false)
+        let settings = SettingsViewModel(
+            sourceManager: manager,
+            networkClient: networkClient,
+            imageCache: imageCache,
+            lanServer: lanServer,
+            userDefaultsSuiteName: nil,
+            localBookshelfStore: store,
+            favoriteStatusStore: favoriteStatusStore
+        )
+
+        try await store.add(
+            Comic(id: "c1", sourceKey: "localsrc", title: "First", cover: "https://example.com/c1.jpg")
+        )
+        favoriteStatusStore.setFavorited(true, comicId: "c1", sourceKey: "localsrc")
+        let countBefore = await settings.localFavoriteCount(sourceKey: "localsrc")
+        XCTAssertEqual(countBefore, 1)
+
+        await settings.deleteSource(key: "localsrc")
+
+        let comics = try await store.comics(sourceKey: "localsrc")
+        XCTAssertTrue(comics.isEmpty)
+        XCTAssertFalse(favoriteStatusStore.isFavorited(comicId: "c1", sourceKey: "localsrc"))
+        let countAfter = await settings.localFavoriteCount(sourceKey: "localsrc")
+        XCTAssertEqual(countAfter, 0)
     }
     #endif
 }

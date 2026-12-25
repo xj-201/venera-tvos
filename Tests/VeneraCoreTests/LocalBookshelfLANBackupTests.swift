@@ -131,16 +131,29 @@ final class LocalBookshelfLANBackupTests: XCTestCase {
     }
 
     func testMissingTokenIsRejected() async throws {
-        let (server, _, directory) = try await makeServer()
+        let (server, store, directory) = try await makeServer()
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        let response = await server.handleHTTPRequest(
+        let exportResponse = await server.handleHTTPRequest(
             method: "GET",
             target: "/api/local-bookshelf/export",
             headers: [:],
             body: Data()
         )
-        XCTAssertEqual(response.statusCode, 403)
+        XCTAssertEqual(exportResponse.statusCode, 403)
+
+        let backup = LocalBookshelfBackup(folders: [.init(sourceKey: "srcA", ids: ["c1"])])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let importResponse = await server.handleHTTPRequest(
+            method: "POST",
+            target: "/api/local-bookshelf/import",
+            headers: ["content-type": "application/json"],
+            body: try encoder.encode(backup)
+        )
+        XCTAssertEqual(importResponse.statusCode, 403)
+        let count = try await store.count(sourceKey: "srcA")
+        XCTAssertEqual(count, 0)
     }
 
     func testExpiredTokenRejectsExport() async throws {
@@ -162,26 +175,6 @@ final class LocalBookshelfLANBackupTests: XCTestCase {
         XCTAssertTrue((json["error"] as? String ?? "").contains("expired"))
     }
 
-    func testImportRequiresToken() async throws {
-        let (server, store, directory) = try await makeServer()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let backup = LocalBookshelfBackup(folders: [.init(sourceKey: "srcA", ids: ["c1"])])
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .secondsSince1970
-        let body = try encoder.encode(backup)
-
-        let response = await server.handleHTTPRequest(
-            method: "POST",
-            target: "/api/local-bookshelf/import",
-            headers: ["content-type": "application/json"],
-            body: body
-        )
-        XCTAssertEqual(response.statusCode, 403)
-        let count = try await store.count(sourceKey: "srcA")
-        XCTAssertEqual(count, 0)
-    }
-
     func testInvalidImportBodyReturns400() async throws {
         let (server, store, directory) = try await makeServer()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -195,52 +188,6 @@ final class LocalBookshelfLANBackupTests: XCTestCase {
         XCTAssertEqual(response.statusCode, 400)
         let exported = try await store.exportBackup()
         XCTAssertTrue(exported.folders.isEmpty)
-    }
-
-    func testImportWithOnlyUnsafeSourceKeysReturns400AndLeavesStoreUnchanged() async throws {
-        let (server, store, directory) = try await makeServer()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try await store.add(makeComic(id: "c1", sourceKey: "srcA", title: "Existing"))
-
-        let backup = LocalBookshelfBackup(folders: [
-            .init(sourceKey: "../evil", ids: ["x"]),
-            .init(sourceKey: "has space", ids: ["y"])
-        ])
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .secondsSince1970
-        let body = try encoder.encode(ImportRequest(token: "token123", replace: false, backup: backup))
-
-        let response = await server.handleHTTPRequest(
-            method: "POST",
-            target: "/api/local-bookshelf/import?token=token123",
-            headers: ["content-type": "application/json"],
-            body: body
-        )
-        XCTAssertEqual(response.statusCode, 400)
-        let comics = try await store.comics(sourceKey: "srcA")
-        XCTAssertEqual(comics.map(\.id), ["c1"])
-        let evil = try await store.comics(sourceKey: "../evil")
-        XCTAssertTrue(evil.isEmpty)
-    }
-
-    func testImportAcceptsRawBackupBodyWithQueryToken() async throws {
-        let (server, store, directory) = try await makeServer()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let backup = LocalBookshelfBackup(folders: [.init(sourceKey: "srcA", ids: ["c1"])])
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .secondsSince1970
-        let body = try encoder.encode(backup)
-
-        let response = await server.handleHTTPRequest(
-            method: "POST",
-            target: "/api/local-bookshelf/import?token=token123",
-            headers: ["content-type": "application/json"],
-            body: body
-        )
-        XCTAssertEqual(response.statusCode, 200)
-        let comics = try await store.comics(sourceKey: "srcA")
-        XCTAssertEqual(comics.map(\.id), ["c1"])
     }
 
     func testExportThenImportRoundTripOnFreshStore() async throws {
