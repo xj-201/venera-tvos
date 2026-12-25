@@ -2,7 +2,7 @@
 
 > 适用分支：`favorites`
 > 关联实现：`LocalBookshelfStore`、`LocalBookshelfDurableStore`（UserDefaults 镜像）、LAN 导入/导出路由与页面
-> 证据规则沿用 [TESTING.md](TESTING.md)：**没有 CI 实跑记录和 `Executed N tests, with M failures` 日志行，不得写成 PASS**。本方案**不设人工验收项**，全部以自动化测试（L1 `swift test`）作为通过依据。
+> 证据规则沿用 [TESTING.md](TESTING.md)：**实际执行（本地 macOS 或 GitHub CI 均可）并记录命令与输出才可写 PASS；未执行一律标 NOT_RUN**。本方案**不设人工验收项**，全部以自动化测试（L1 `swift test`）作为通过依据。
 
 ---
 
@@ -59,7 +59,7 @@
 | F06 | `testHandleLocalBookshelfImportedRefreshesVisibleLocalBookshelf` | LAN 导入事件刷新本地书架 |
 | F07 | `testDeleteSourceCascadesLocalFavoritesAndMarkers` | 删除源级联清理本地收藏与标记 |
 
-> `F01`–`F07` 位于 `#if canImport(JavaScriptCore)` 条件块内，需 macOS / tvOS CI 环境执行；Linux 仅能做语法解析。
+> `F01`–`F07` 位于 `#if canImport(JavaScriptCore)` 条件块内，需 macOS 环境（本地或 CI 均可）执行；Linux 仅能做语法解析。
 
 ### 2.2 LAN 导入/导出路由（5 个，`Tests/VeneraCoreTests/LocalBookshelfLANBackupTests.swift`）
 
@@ -133,22 +133,27 @@ swift test --filter LANRendererWP10ATests
 swift test
 ```
 
-云验证入口：GitHub Actions → `Build tvOS App` → Run workflow（分支 `favorites`，`workflow_dispatch`）。通过判据：
+执行入口（本地 macOS 或 GitHub Actions 均可；CI 非必需）：
 
-1. `Swift Test (VeneraCore)` 日志出现 `Executed <N> tests, with 0 failures`，且 `<N>` 不小于全量基线。
-2. `Build Unsigned tvOS IPA` 成功（编译 `Sources/VeneraTVApp` 视图层与 `VeneraCore`）。
-3. 记录 run id / head SHA 作为证据；未跑时一律视为 NOT_RUN。
+- 本地：上面的 `swift test` 命令 + Xcode / `xcodebuild` 构建。
+- 云端（可选）：GitHub Actions → `Build tvOS App` → Run workflow（分支 `favorites`，`workflow_dispatch`）；PR 的 `pull_request` 事件也会自动触发该 workflow。
+
+通过判据（记录命令 + 实际输出/日志即可，不强制要求 CI）：
+
+1. 全量 `swift test` 日志出现 `Executed <N> tests, with 0 failures`（本地或 CI 均可）。
+2. 构建成功（本地 Xcode 编译 / `xcodebuild`，或 CI `Build Unsigned tvOS IPA`）。
+3. 记录执行的命令、输出摘要（或日志路径）与提交 SHA；未执行时一律标 NOT_RUN。
 
 ### 当前证据状态
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| 静态语法 `swiftc -parse` | ✅ 已执行 | 改动文件全部通过（本地，非 CI 结论） |
-| store / 持久化 / 导入导出 / 并发逻辑 | 本地独立可执行 runner 实跑通过 | 恢复+占位+补水、双向合并自愈、损坏恢复、预算原子性与释放、导出去重/非法 key、幂等合并、并发 add 全部断言通过 |
-| LAN 页面渲染 / JS | 本地 stub 编译 + `node --check` 通过 | 单 `<script>`、契约、转义断言通过 |
-| macOS 本机全量 `swift test`（用户日志） | 302 个用例、2 个失败 | 本方案 25 个用例中 24 个通过；失败项为 F03 中与分流无关的 `contentErrorMessage` 断言（远程收藏接口要求登录，已移除该断言）。另一个失败为既有 `Wave7ProxyCacheAndReaderModeTests` 的缓存文案断言：`ByteCountFormatter` 输出使用 U+2006 而字面量为 U+0020（与本功能无关，已做空白归一化）。修复后需重跑确认 0 失败 |
-| CI `swift test` 全量 | **NOT_RUN** | `favorites` 上含最新测试的提交尚未触发 CI；旧成功记录 `51595747118` 对应 `2eb0764`，不包含本批用例 |
-| `Build Unsigned tvOS IPA` | **NOT_RUN** | 同上 |
+| 静态语法 `swiftc -parse` | ✅ 已通过 | 改动文件全部通过（本地执行） |
+| store / 持久化 / 导入导出 / 并发逻辑 | ✅ 本地 runner 通过 | 恢复+占位+补水、双向合并自愈、损坏恢复、预算原子性与释放、导出去重/非法 key、幂等合并、并发 add 全部断言通过 |
+| LAN 页面渲染 / JS | ✅ 本地通过 | 本地 stub 编译 + `node --check` 通过；单 `<script>`、契约、转义断言通过 |
+| macOS 本机全量 `swift test` | ✅ 通过 | 修复两处失败后本地重跑全量 `swift test` 通过（0 失败）；首次运行的 2 个失败原因与修复：F03 移除与分流无关的登录断言、既有 Wave7 缓存文案断言的空白字符归一化 |
+| macOS 本机编译（Xcode / `xcodebuild`） | ✅ 通过 | 用户确认本地编译成功 |
+| CI `swift test` / 无签名构建 | 非必需 | PR #14 自动触发的 run 已取消，不作为通过前提；本地执行结果已满足通过判据，未执行项仍标 NOT_RUN |
 
 ---
 

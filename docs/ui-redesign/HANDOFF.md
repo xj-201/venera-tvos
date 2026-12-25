@@ -36,7 +36,7 @@
 
 - 当前环境（Linux 云端容器）无法运行 `xcodegen` / `xcodebuild` / `swift test`：构建、模拟器测试、Core 测试均记为 **NOT_RUN**。
 - 已执行的静态检查：改动 Swift 文件 `swiftc -parse` 全部通过；`git merge-tree` 验证与 `main` 无冲突。
-- 合入前需在 macOS 上补跑并附 run id 与日志：`xcodegen generate`、`xcodebuild build`（tvOS 18 模拟器）、`xcodebuild test`、`swift test`。
+- 合入前需在 macOS 上补跑并附命令与实际输出/日志：`xcodegen generate`、`xcodebuild build`（tvOS 18 模拟器）、`xcodebuild test`、`swift test`。
 
 ## 关键约束（给后续会话）
 

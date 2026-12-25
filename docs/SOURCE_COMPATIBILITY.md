@@ -11,9 +11,9 @@ This document details how Venera's JavaScript comic source plugins and `Resource
 
 Venera tvOS reuses existing Venera `.js` comic source plugins **without modifying the `.js` plugin contract**, while strictly focusing on **pure online reading and per-source account bookshelves**:
 
-- **Supported directly**: All online browsing, search, details, chapter loading, image loading/descrambling hooks, comments, per-source account login/favorites, and per-source settings.
+- **Supported directly**: All online browsing, search, details, chapter loading, image loading/descrambling hooks, comments, per-source account login/favorites, and per-source settings. Sources without account favorites also get an app-managed local bookshelf (ID-only `UserDefaults` durable mirror, 300 KB budget, LAN JSON backup export/import).
 - **Adapted for tvOS**: `loginWithWebview`, `.js` plugin upload, and external URLs use a LAN QR Companion webpage (`LANCompanionServer` using `NWListener` + `CIQRCodeGenerator`) because tvOS does not provide `WKWebView` or a local file browser.
-- **Intentionally omitted**: `comic.archive` offline downloads (`local.db`, `LocalManager`, `DownloadTask`), cross-source local bookshelves (`local_favorite.db`, `folder_sync`), WebDAV sync, and in-app DNS override.
+- **Intentionally omitted**: `comic.archive` offline downloads (`local.db`, `LocalManager`, `DownloadTask`), WebDAV sync, and in-app DNS override.
 
 > **Correction (WP-13)**: earlier revisions of this file listed "in-app proxy" as omitted. That is **wrong** — the app has a full app-level proxy: `ProxyType` (`http` / `socks5`), `GlobalProxyConfiguration`, and a per-source `SourceProxyPolicy` (`followGlobal` / `direct` / `proxied`) in `Sources/VeneraCore/Models/ProxyModels.swift`, wired through `NetworkClient.configureProxy(globalConfig:perSourcePolicies:)` and exposed in the Settings UI under 「代理设置」. Plugins do **not** see proxy settings directly; `Network.fetch`/`sendRequest` are transparently routed. See [ARCHITECTURE.md §6](ARCHITECTURE.md).
 
@@ -97,7 +97,7 @@ Matching Venera's `ComicSourceParser`, calls under `favorites.*` (and `sendComme
 1. **`APP.platform` compatibility**: `JSRuntimeEnvironment.defaultPlatform` reports `"ios"` on tvOS so plugins checking `APP.platform === "ios"` work unmodified.
 2. **`loginWithWebview` on tvOS**: Since Apple TV has no `WKWebView`, `account.loginWithWebview.checkStatus(url, title)` cannot run inside an embedded browser. Instead, users scan the tvOS LAN QR code on their phone/desktop browser, sign in on the target site, and submit Cookies / `localStorage` JSON on the LAN companion page; `ComicSourceParser.importWebviewSession` stores cookies + `_localStorage`, marks the session logged in, and invokes `account.loginWithWebview.onLoginSuccess()` if defined.
 3. **`Image` Tile Descrambling (`modifyImage`)**: Always use the `Image` API (`copyRange`, `copyAndRotate90`, `fillImageAt`, `fillImageRangeAt`, `Image.empty`) rather than DOM `<canvas>`, since JavaScriptCore has no HTML5 Canvas.
-4. **Pure Online Constraints**: Do not rely on `comic.archive`, `local_favorite.db`, WebDAV settings, or custom proxy injection inside JS plugins.
+4. **Online Constraints**: Do not rely on `comic.archive`, WebDAV settings, or custom proxy injection inside JS plugins. The local bookshelf is managed by the app for sources without `favorites`; plugins need no extra API.
 
 ---
 

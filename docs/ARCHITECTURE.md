@@ -7,7 +7,7 @@
 ### Enforced Architectural Constraints
 
 1. **Pure Online Reader**: No offline comic downloads (`local.db`, `LocalManager`, `DownloadTask`, and `comic.archive` are intentionally omitted). Images are streamed over HTTPS and cached ephemerally in memory (`NSCache`) plus a bounded `Caches/VeneraImageCache` disk cache.
-2. **Per-Source Account Bookshelf Only**: The bookshelf displays each comic source's own account-bound remote favorites (supporting both single-folder and multi-folder sources). There is no cross-source local bookshelf (`local_favorite.db`, `folder_sync` are omitted).
+2. **Per-Source Account Bookshelf + Local Bookshelf**: The bookshelf displays each comic source's own account-bound remote favorites (supporting both single-folder and multi-folder sources). Enabled sources that declare no `favorites` each occupy one folder in a local bookshelf (`LocalBookshelfStore`) — snapshots live in `Caches/VeneraTV/local_bookshelf.json`, backed by an ID-only `UserDefaults` durable mirror (300 KB budget) that survives cache purges, hydrated progressively from the source and exportable/importable as JSON through the LAN companion page.
 3. **tvOS Authentication + LAN QR Companion**: Supports password login (with `retryZone` automatic `reLogin` on `"Login expired"`), cookie-field validation, and a native `NWListener` + `CIQRCodeGenerator` LAN HTTP companion webpage for importing Cookies/`localStorage` (for WebView-login sources) and uploading `.js` comic source files. No WebDAV sync.
 4. **System Networking + App-Level Proxy**: `URLSession` uses the system network stack directly. There is **no in-app DNS override and no traffic interception**, but there **is** an app-level proxy (HTTP/HTTPS and SOCKS5) with a global default and a per-source `followGlobal` / `direct` / `proxied` policy — see §6.
 
@@ -19,7 +19,7 @@
 
 ### 2.1 `VeneraCore` Library (`Sources/VeneraCore/`)
 
-- **`Models/`** (16 `public Sendable` Swift 6 files):
+- **`Models/`** (17 `public Sendable` Swift 6 files):
   - `AppError.swift`: `AppError` (incl. `isLoginExpired`, `fromJSError(_:sourceKey:)`)
   - `Comic.swift`: `Comic`, `ComicID`, `ComicPageResult`
   - `ComicChapters.swift`: `ComicChapter`, `ComicChapterGroup`, `ComicChapters` (order-preserving flat/grouped chapters)
@@ -32,6 +32,7 @@
   - `SearchModels.swift`: `SearchOptionType`, `SearchOptionGroup`, `SearchSourceDescriptor`, `AggregatedSearchStatus`, `AggregatedSearchGroup`
   - `ComicSourceDescriptor.swift`: `SourceSettingSelectOption`, `SourceSettingType`, `SourceSettingValue`, `SourceSettingItem`, `SourceLinkHandlerDescriptor`, `ComicSourceDescriptor`
   - `HistoryItem.swift`: `HistoryItem` (1-based chapter/page progress, `readEpisodes`, `readEpisodeKey(chapterNumber:groupNumber:)`)
+  - `LocalBookshelfBackup.swift`: `LocalBookshelfBackup` (portable ID-only backup of the local bookshelf for LAN export/import), `LocalBookshelfImportSummary`
   - `ReaderModels.swift`: `PagedDirectionMode`, `ReaderModeCategory` (`singlePage` / `doublePageLeftToRight` / `doublePageRightToLeft` / `webtoon`), `ReadingMode` (5 persisted cases: `galleryLeftToRight`, `galleryRightToLeft`, `doublePageLeftToRight`, `doublePageRightToLeft`, `continuousTopToBottom`), `ImageLoadingConfig`, `ReaderPage`, `ReaderPageLoadState`, `ReaderChapterContext`
   - `ComicListDisplayModels.swift`: `ComicListDisplayField` (14 card metadata fields), `ComicListDisplayPreferences` (columns 4...7, max 3 fields, per-source field inference), `ComicCardDetailMetadata`
   - `ProxyModels.swift`: `ProxyType` (`http` / `socks5`), `GlobalProxyConfiguration`, `SourceProxyPolicy` (`followGlobal` / `direct` / `proxied`), `ProxyPreferences` (`UserDefaults` keys)
@@ -53,7 +54,7 @@
   - `ComicSourceParser.swift`: `ComicSourceParser` (parses `ComicSource.sources[key]`, wraps `account`, `favorites` + `retryZone`, `explore`, `category`, `categoryComics`, `search`, `comic`, comments, dynamic settings; omits `comic.archive`)
   - `ComicSourceManager.swift`: `actor ComicSourceManager` (loads/reloads/imports/deletes `.js` files, filters `favoriteSources` / `searchSources` / `exploreSources` / `categorySources`, manages auth/settings state)
 
-- **`Services/`** (12 files):
+- **`Services/`** (14 files):
   - `CookieStore.swift`: `CookieStore` (`JSCookieTransport`, `HTTPCookieStorage` + atomic `cookies.json` backing)
   - `NetworkClient.swift`: `NetworkClient` (`JSHTTPTransport`, `URLSession` async/await with redirect cookie sync)
   - `ImageCacheService.swift`: `actor ImageCacheService` (`NSCache` memory cache + size-bounded `Caches/VeneraImageCache` disk cache, `CGImageSource` downsampling, `onImageLoad`/`onThumbnailLoad`/`onResponse`/`modifyImage`/`onLoadFailed` execution)
@@ -63,6 +64,8 @@
   - `LANCompanionHTTPParser.swift`: incremental HTTP/1.1 parser (header 64 KiB, body 8 MiB, chunk-size line 256 B, trailer 8 KiB, +64 KiB chunked wire allowance; duplicate/conflicting `Content-Length` → 400, oversized → 413, non-`chunked` `Transfer-Encoding` → 501)
   - `LANCompanionPageRenderer.swift`: the mobile companion HTML page rendered by the LAN server
   - `LANConnectionRegistry.swift`: `LANLifecycleDefaults` (max 8 connections, 30 s idle timeout, 15 min session TTL) + per-connection lifecycle state
+  - `LocalBookshelfStore.swift`: `actor LocalBookshelfStore` — per-source local favorites folders for sources without `favorites` (cache file + ID-only durable mirror, 300 KB budget, placeholder hydration, export/import backup)
+  - `LocalBookshelfDurableStore.swift`: `LocalBookshelfDurableStore` protocol + `UserDefaultsDurableStore` adapter (keys `venera.localBookshelf.v1.<sourceKey>`)
   - `FavoriteStatusStore.swift`: `@MainActor @Observable` store for favorited `uniqueID`s (`favorite_status.json`)
   - `ComicMetadataEnricher.swift`: detail-derived card metadata cache for optional `ComicListDisplayField` rendering
   - `NetworkResourceLimit.swift`: `NetworkResponseBudget` presets (`javascript` 32 MiB, `image` 64 MiB, `lanSource` 16 MiB, `lanIndex` 16 MiB)
