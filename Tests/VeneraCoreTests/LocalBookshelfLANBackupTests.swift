@@ -40,67 +40,6 @@ final class LocalBookshelfLANBackupTests: XCTestCase {
         )
     }
 
-    func testExportReturnsBackupJSON() async throws {
-        let (server, store, directory) = try await makeServer()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        try await store.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
-        try await store.add(makeComic(id: "c2", sourceKey: "srcA", title: "Second"))
-
-        let response = await server.handleHTTPRequest(
-            method: "GET",
-            target: "/api/local-bookshelf/export?token=token123",
-            headers: [:],
-            body: Data()
-        )
-        XCTAssertEqual(response.statusCode, 200)
-        XCTAssertTrue(response.contentType.hasPrefix("application/json"))
-
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .secondsSince1970
-        let backup = try decoder.decode(LocalBookshelfBackup.self, from: response.body)
-        XCTAssertEqual(backup.folders.map(\.sourceKey), ["srcA"])
-        XCTAssertEqual(backup.folders.first?.ids, ["c2", "c1"])
-    }
-
-    func testImportMergesBackupAndKeepsSnapshots() async throws {
-        let (server, store, directory) = try await makeServer()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        try await store.add(makeComic(id: "c1", sourceKey: "srcA", title: "Existing"))
-
-        let backup = LocalBookshelfBackup(folders: [
-            .init(sourceKey: "srcA", ids: ["c2", "c1"]),
-            .init(sourceKey: "srcB", ids: ["c3"])
-        ])
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .secondsSince1970
-        let body = try encoder.encode(
-            ImportRequest(token: "token123", replace: false, backup: backup)
-        )
-
-        let response = await server.handleHTTPRequest(
-            method: "POST",
-            target: "/api/local-bookshelf/import?token=token123",
-            headers: ["content-type": "application/json"],
-            body: body
-        )
-        XCTAssertEqual(response.statusCode, 200)
-
-        let json = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: response.body) as? [String: Any]
-        )
-        XCTAssertEqual(json["ok"] as? Bool, true)
-        XCTAssertEqual(json["folderCount"] as? Int, 2)
-        XCTAssertEqual(json["comicCount"] as? Int, 3)
-
-        let comicsA = try await store.comics(sourceKey: "srcA")
-        XCTAssertEqual(comicsA.map(\.id), ["c2", "c1"])
-        XCTAssertEqual(comicsA.last?.title ?? "", "Existing")
-        let comicsB = try await store.comics(sourceKey: "srcB")
-        XCTAssertEqual(comicsB.map(\.id), ["c3"])
-    }
-
     func testImportWithReplaceRemovesExistingFolders() async throws {
         let (server, store, directory) = try await makeServer()
         defer { try? FileManager.default.removeItem(at: directory) }

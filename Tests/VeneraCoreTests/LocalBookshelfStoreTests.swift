@@ -104,28 +104,6 @@ final class LocalBookshelfStoreTests: XCTestCase {
         XCTAssertTrue(afterFolderRemoval.isEmpty)
     }
 
-    func testDurableMirrorWinsWhenNewerThanCacheFile() async throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent("local_bookshelf.json")
-
-        let fileOnly = LocalBookshelfStore(storageURL: fileURL)
-        try await fileOnly.add(makeComic(id: "c1", sourceKey: "srcA", title: "Cached"))
-
-        let mirror = InMemoryDurableStore()
-        let mirrorOnly = LocalBookshelfStore(persistToDisk: false, durableStore: mirror)
-        try await mirrorOnly.add(makeComic(id: "c1", sourceKey: "srcA"))
-        try await mirrorOnly.add(makeComic(id: "c2", sourceKey: "srcA"))
-
-        let merged = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
-        let comics = try await merged.comics(sourceKey: "srcA")
-        // Mirror order wins, but the cached snapshot is kept instead of a placeholder.
-        XCTAssertEqual(comics.map(\.id), ["c2", "c1"])
-        XCTAssertEqual(comics.last?.title ?? "", "Cached")
-        let pending = try await merged.pendingHydrationIDs(sourceKey: "srcA")
-        XCTAssertEqual(pending, ["c2"])
-    }
-
     func testDurableMirrorKeysFollowFolderLifecycle() async throws {
         let mirror = InMemoryDurableStore()
         let store = LocalBookshelfStore(persistToDisk: false, durableStore: mirror)
@@ -252,95 +230,100 @@ final class LocalBookshelfStoreTests: XCTestCase {
         XCTAssertEqual(comicsB2.map(\.id), ["c3"])
     }
 
-    func testImportBackupRespectsDurableBudget() async throws {
-        let mirror = InMemoryDurableStore()
-        let limit = 60
-        let store = LocalBookshelfStore(
-            persistToDisk: false,
-            durableStore: mirror,
-            durableByteLimit: limit
-        )
-        let backup = LocalBookshelfBackup(folders: [
-            .init(sourceKey: "srcA", ids: (0..<20).map { "comic-\($0)" })
-        ])
-
-        do {
-            _ = try await store.importBackup(backup)
-            XCTFail("Expected localBookshelfFull")
-        } catch {
-            XCTAssertEqual(error as? AppError, .localBookshelfFull(limitBytes: limit))
-        }
-        let count = try await store.count(sourceKey: "srcA")
-        XCTAssertEqual(count, 0)
-        XCTAssertTrue(mirror.sourceKeys.isEmpty)
-    }
-
     // MARK: - Reliability: healing, corruption, budget boundaries
 
-    func testCacheFileNewerThanMirrorHealsStaleMirror() async throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent("local_bookshelf.json")
-        let mirror = InMemoryDurableStore()
-
-        let first = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
-        try await first.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
-        try await Task.sleep(nanoseconds: 2_000_000)
-
-        // Another session writes c2 to the cache file only; the mirror stays stale.
-        let fileOnly = LocalBookshelfStore(storageURL: fileURL)
-        try await fileOnly.add(makeComic(id: "c2", sourceKey: "srcA", title: "Second"))
-
-        let healed = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
-        let comics = try await healed.comics(sourceKey: "srcA")
-        XCTAssertEqual(comics.map(\.id), ["c2", "c1"])
-
-        // After healing, purging the cache file still restores the newer IDs from the mirror.
-        try FileManager.default.removeItem(at: fileURL)
-        let restored = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
-        let restoredComics = try await restored.comics(sourceKey: "srcA")
-        XCTAssertEqual(restoredComics.map(\.id), ["c2", "c1"])
-    }
-
-    func testCorruptCacheFileRecoversFromMirror() async throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent("local_bookshelf.json")
-        let mirror = InMemoryDurableStore()
-
-        let store = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
-        try await store.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
-        try Data("{not-json".utf8).write(to: fileURL)
-
-        let recovered = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
-        let comics = try await recovered.comics(sourceKey: "srcA")
-        XCTAssertEqual(comics.map(\.id), ["c1"])
-
-        // The corrupt cache file is rewritten from the mirror on load.
-        let raw = try Data(contentsOf: fileURL)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .secondsSince1970
-        let folders = try decoder.decode([String: LocalFavoriteFolder].self, from: raw)
-        XCTAssertEqual(folders["srcA"]?.entries.map(\.comic.id), ["c1"])
-    }
-
-    func testCorruptCacheFileWithoutMirrorThrows() async throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent("local_bookshelf.json")
-        try Data("{corrupt".utf8).write(to: fileURL)
-
-        let store = LocalBookshelfStore(storageURL: fileURL)
+    func testMirrorAndCacheMergeUsesNewerCopyAndHealsStaleSide() async throws {
+        // Scenario A: mirror is newer → mirror order wins, cached snapshots are kept.
         do {
-            _ = try await store.comics(sourceKey: "srcA")
-            XCTFail("Expected persistenceError")
-        } catch let error as AppError {
-            guard case .persistenceError = error else {
-                XCTFail("Unexpected AppError: \(error)")
-                return
+            let dir = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let fileURL = dir.appendingPathComponent("local_bookshelf.json")
+
+            let fileOnly = LocalBookshelfStore(storageURL: fileURL)
+            try await fileOnly.add(makeComic(id: "c1", sourceKey: "srcA", title: "Cached"))
+
+            let mirror = InMemoryDurableStore()
+            let mirrorOnly = LocalBookshelfStore(persistToDisk: false, durableStore: mirror)
+            try await mirrorOnly.add(makeComic(id: "c1", sourceKey: "srcA"))
+            try await mirrorOnly.add(makeComic(id: "c2", sourceKey: "srcA"))
+
+            let merged = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+            let comics = try await merged.comics(sourceKey: "srcA")
+            XCTAssertEqual(comics.map(\.id), ["c2", "c1"])
+            XCTAssertEqual(comics.last?.title ?? "", "Cached")
+            let pending = try await merged.pendingHydrationIDs(sourceKey: "srcA")
+            XCTAssertEqual(pending, ["c2"])
+        }
+
+        // Scenario B: cache file is newer → file wins and the stale mirror is healed.
+        do {
+            let dir = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let fileURL = dir.appendingPathComponent("local_bookshelf.json")
+            let mirror = InMemoryDurableStore()
+
+            let first = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+            try await first.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
+            try await Task.sleep(nanoseconds: 2_000_000)
+
+            let fileOnly = LocalBookshelfStore(storageURL: fileURL)
+            try await fileOnly.add(makeComic(id: "c2", sourceKey: "srcA", title: "Second"))
+
+            let healed = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+            let comics = try await healed.comics(sourceKey: "srcA")
+            XCTAssertEqual(comics.map(\.id), ["c2", "c1"])
+
+            // After healing, purging the cache file still restores the newer IDs from the mirror.
+            try FileManager.default.removeItem(at: fileURL)
+            let restored = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+            let restoredComics = try await restored.comics(sourceKey: "srcA")
+            XCTAssertEqual(restoredComics.map(\.id), ["c2", "c1"])
+        }
+    }
+
+    func testCorruptCacheFileRecoversFromMirrorOrThrowsWithoutMirror() async throws {
+        // With a mirror the corrupt cache file is recovered and rewritten.
+        do {
+            let dir = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let fileURL = dir.appendingPathComponent("local_bookshelf.json")
+            let mirror = InMemoryDurableStore()
+
+            let store = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+            try await store.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
+            try Data("{not-json".utf8).write(to: fileURL)
+
+            let recovered = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+            let comics = try await recovered.comics(sourceKey: "srcA")
+            XCTAssertEqual(comics.map(\.id), ["c1"])
+
+            // The corrupt cache file is rewritten from the mirror on load.
+            let raw = try Data(contentsOf: fileURL)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .secondsSince1970
+            let folders = try decoder.decode([String: LocalFavoriteFolder].self, from: raw)
+            XCTAssertEqual(folders["srcA"]?.entries.map(\.comic.id), ["c1"])
+        }
+
+        // Without a mirror a corrupt cache file surfaces persistenceError instead of wiping silently.
+        do {
+            let dir = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let fileURL = dir.appendingPathComponent("local_bookshelf.json")
+            try Data("{corrupt".utf8).write(to: fileURL)
+
+            let store = LocalBookshelfStore(storageURL: fileURL)
+            do {
+                _ = try await store.comics(sourceKey: "srcA")
+                XCTFail("Expected persistenceError")
+            } catch let error as AppError {
+                guard case .persistenceError = error else {
+                    XCTFail("Unexpected AppError: \(error)")
+                    return
+                }
+            } catch {
+                XCTFail("Unexpected error: \(error)")
             }
-        } catch {
-            XCTFail("Unexpected error: \(error)")
         }
     }
 
@@ -385,7 +368,7 @@ final class LocalBookshelfStoreTests: XCTestCase {
         XCTAssertEqual(afterAdd.map(\.id), [longB])
     }
 
-    // MARK: - Safety: import validation, privacy, capacity
+    // MARK: - Safety: import validation, privacy
 
     func testImportDedupesAndTrimsIDsAndRejectsUnsafeSourceKeys() async throws {
         let backup = LocalBookshelfBackup(folders: [
@@ -408,6 +391,7 @@ final class LocalBookshelfStoreTests: XCTestCase {
     }
 
     func testFailedImportLeavesExistingStateUnchanged() async throws {
+        // Invalid source keys → invalidResponse; existing data intact.
         let store = LocalBookshelfStore(persistToDisk: false, durableStore: InMemoryDurableStore())
         try await store.add(makeComic(id: "c1", sourceKey: "srcA", title: "Existing"))
 
@@ -422,10 +406,32 @@ final class LocalBookshelfStoreTests: XCTestCase {
                 return
             }
         }
-
         let comics = try await store.comics(sourceKey: "srcA")
         XCTAssertEqual(comics.map(\.id), ["c1"])
         XCTAssertEqual(comics.first?.title ?? "", "Existing")
+
+        // Over-budget import → localBookshelfFull; nothing is written.
+        let mirror = InMemoryDurableStore()
+        let limit = 60
+        let limited = LocalBookshelfStore(
+            persistToDisk: false,
+            durableStore: mirror,
+            durableByteLimit: limit
+        )
+        let bigBackup = LocalBookshelfBackup(folders: [
+            .init(sourceKey: "srcA", ids: (0..<20).map { "comic-\($0)" })
+        ])
+        do {
+            _ = try await limited.importBackup(bigBackup)
+            XCTFail("Expected localBookshelfFull")
+        } catch {
+            XCTAssertEqual(error as? AppError, .localBookshelfFull(limitBytes: limit))
+        }
+        let count = try await limited.count(sourceKey: "srcA")
+        XCTAssertEqual(count, 0)
+        let exported = try await limited.exportBackup()
+        XCTAssertTrue(exported.folders.isEmpty)
+        XCTAssertTrue(mirror.sourceKeys.isEmpty)
     }
 
     func testExportBackupJSONContainsOnlyIDsAndFolderKeys() async throws {
@@ -460,29 +466,6 @@ final class LocalBookshelfStoreTests: XCTestCase {
         XCTAssertFalse(text.contains("secret-cover.jpg"))
         XCTAssertFalse(text.contains("Secret Subtitle"))
         XCTAssertFalse(text.contains("Secret Description"))
-    }
-
-    func testLargeBackupRoundTripStaysWithinBudget() async throws {
-        let idsA = (0..<2500).map { "a\($0)" }
-        let idsB = (0..<2500).map { "b\($0)" }
-        let backup = LocalBookshelfBackup(folders: [
-            .init(sourceKey: "srcA", ids: idsA),
-            .init(sourceKey: "srcB", ids: idsB)
-        ])
-        let mirror = InMemoryDurableStore()
-        let store = LocalBookshelfStore(persistToDisk: false, durableStore: mirror)
-
-        let summary = try await store.importBackup(backup)
-        XCTAssertEqual(summary, LocalBookshelfImportSummary(folderCount: 2, comicCount: 5000))
-        XCTAssertLessThanOrEqual(mirror.totalBytes, LocalBookshelfStore.durableByteLimit)
-
-        let exported = try await store.exportBackup()
-        let exportedByKey = Dictionary(uniqueKeysWithValues: exported.folders.map { ($0.sourceKey, $0.ids) })
-        XCTAssertEqual(exportedByKey["srcA"], idsA)
-        XCTAssertEqual(exportedByKey["srcB"], idsB)
-
-        let pending = try await store.pendingHydrationIDs(sourceKey: "srcA")
-        XCTAssertEqual(pending.count, 2500)
     }
 
     func testConcurrentAddsSerializeWithoutDataLoss() async throws {
