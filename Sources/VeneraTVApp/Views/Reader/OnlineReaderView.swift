@@ -23,9 +23,6 @@ struct OnlineReaderView: View {
     @State private var isCommentComposerFocused = false
     @State private var isCommentComposerAvailable = false
     @State private var commentComposerFocusRequestID = 0
-    /// 记录本次打开章评后是否已经由第一次返回键把焦点移到输入框：
-    /// 移过之后的下一次返回一律退出评论界面，避免键盘收起导致的焦点回调抖动。
-    @State private var didRequireComposerFocusByBack = false
     @State private var isJogOverlayVisible = false
     @State private var jogHideTask: Task<Void, Never>?
     @State private var isZoomed = false
@@ -128,7 +125,6 @@ struct OnlineReaderView: View {
                         isChapterCommentsPresented = false
                         isCommentComposerFocused = false
                         isCommentComposerAvailable = false
-                        didRequireComposerFocusByBack = false
                     }
                 )
                 .transition(.opacity)
@@ -140,7 +136,11 @@ struct OnlineReaderView: View {
         .animation(.easeInOut(duration: 0.15), value: isJogOverlayVisible)
         .animation(.easeInOut(duration: 0.16), value: viewModel.isTimelinePreviewActive)
         .onPlayPauseCommand {
-            guard !isChapterPickerPresented && !isChapterCommentsPresented else { return }
+            if isChapterCommentsPresented {
+                focusCommentComposerIfNeeded()
+                return
+            }
+            guard !isChapterPickerPresented else { return }
             if viewModel.isTimelinePreviewActive {
                 viewModel.cancelTimelinePreview()
             }
@@ -203,15 +203,9 @@ struct OnlineReaderView: View {
             if isChapterPickerPresented {
                 isChapterPickerPresented = false
             } else if isChapterCommentsPresented {
-                if isCommentComposerAvailable, !isCommentComposerFocused, !didRequireComposerFocusByBack {
-                    didRequireComposerFocusByBack = true
-                    commentComposerFocusRequestID += 1
-                } else {
-                    isChapterCommentsPresented = false
-                    isCommentComposerFocused = false
-                    isCommentComposerAvailable = false
-                    didRequireComposerFocusByBack = false
-                }
+                isChapterCommentsPresented = false
+                isCommentComposerFocused = false
+                isCommentComposerAvailable = false
             } else if viewModel.isTimelinePreviewActive {
                 viewModel.cancelTimelinePreview()
             } else if viewModel.isOverlayVisible {
@@ -236,6 +230,12 @@ struct OnlineReaderView: View {
                 await vm.cleanupOnDisappear()
             }
         }
+    }
+
+    /// 章评界面内单击一次 Play/Pause 就把焦点移到评论输入框。
+    private func focusCommentComposerIfNeeded() {
+        guard isCommentComposerAvailable, !isCommentComposerFocused else { return }
+        commentComposerFocusRequestID += 1
     }
 
     // MARK: - Main Canvas
@@ -827,8 +827,7 @@ struct OnlineReaderView: View {
                 if canOpenChapterComments {
                     Button {
                         isCommentComposerFocused = false
-                        didRequireComposerFocusByBack = false
-                        // 提前按源能力初始化可发送状态：进入评论后第一次按返回时
+                        // 提前按源能力初始化可发送状态：进入评论后单击 Play/Pause 时
                         // 立即就能把焦点移到评论输入框，不必等回调到达。
                         if let details = viewModel.details,
                            let source = appViewModel.allSources.first(where: { $0.key == details.sourceKey }) {
@@ -1270,8 +1269,8 @@ private struct ReaderCommentsOverlay: View {
                     Text("章节评论")
                         .font(.title2.weight(.bold))
                     Spacer()
-                    // 恢复原有的“关闭”按钮，并保持进入评论时焦点默认落在它上面，
-                    // 这样返回键不会因为输入框恰好已聚焦而直接退出评论界面。
+                    // 保持进入评论时焦点默认落在“关闭”按钮上；返回键直接关闭评论，
+                    // 单击 Play/Pause 才把焦点移到评论输入框。
                     Button("关闭") {
                         onClose()
                     }

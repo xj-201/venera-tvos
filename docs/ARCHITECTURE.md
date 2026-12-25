@@ -239,8 +239,8 @@ Because tvOS lacks `WKWebView` and a general file picker:
 - **Siri Remote Mapping**:
   - **Directional Swipe/Click**: Focus Engine navigation across cards, shelves, folders, and chapters.
   - **Select (Center Click)**: Open `ComicDetailView`, enter folder, start/resume reading, or advance page in `OnlineReaderView`.
-  - **Menu (`.onExitCommand`)**: Dismiss reader HUD or close `OnlineReaderView` / modals.
-  - **Play/Pause (`.onPlayPauseCommand`)**: Toggle reader HUD overlay (chapter picker, LTR/RTL/Webtoon mode switch, chapter comments).
+  - **Menu (`.onExitCommand`)**: Dismiss reader HUD or close `OnlineReaderView` / modals; inside comments it closes the comments view directly.
+  - **Play/Pause (`.onPlayPauseCommand`)**: Toggle reader HUD overlay (chapter picker, LTR/RTL/Webtoon mode switch, chapter comments). Inside comments (detail or chapter), a single press focuses the comment composer when the source supports sending comments.
   - **Long Press (`.contextMenu`)**: Quick actions on `ComicCardView` (e.g., favorite/remove/open detail).
 
 ---
