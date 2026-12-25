@@ -1,7 +1,7 @@
 import XCTest
 @testable import VeneraCore
 
-/// In-memory stand-in for iCloud Key-Value Storage.
+/// In-memory stand-in for the durable mirror.
 private final class InMemoryDurableStore: LocalBookshelfDurableStore, @unchecked Sendable {
     private let lock = NSLock()
     private var payloads: [String: Data] = [:]
@@ -205,6 +205,131 @@ final class LocalBookshelfStoreTests: XCTestCase {
         let count = try await store.count(sourceKey: "srcA")
         XCTAssertEqual(count, accepted)
         XCTAssertLessThanOrEqual(mirror.totalBytes, limit)
+    }
+
+    func testUserDefaultsDurableStoreRoundTrip() throws {
+        let suiteName = "venera.localbookshelf.ud.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Could not create UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let durable = UserDefaultsDurableStore(suiteName: suiteName)
+        let payload = Data("{\"ids\":[\"c1\"]}".utf8)
+
+        durable.setFolderPayload(payload, forSourceKey: "srcA")
+        XCTAssertEqual(durable.loadFolderPayloads()["srcA"], payload)
+        XCTAssertEqual(
+            defaults.data(forKey: UserDefaultsDurableStore.keyPrefix + "srcA"),
+            payload
+        )
+
+        durable.setFolderPayload(payload, forSourceKey: "srcB")
+        XCTAssertEqual(Set(durable.loadFolderPayloads().keys), ["srcA", "srcB"])
+
+        durable.setFolderPayload(nil, forSourceKey: "srcA")
+        XCTAssertNil(durable.loadFolderPayloads()["srcA"])
+        XCTAssertEqual(durable.loadFolderPayloads()["srcB"], payload)
+    }
+
+    func testUserDefaultsMirrorRestoresPurgedCacheFile() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("local_bookshelf.json")
+        let suiteName = "venera.localbookshelf.restore.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+
+        let store = LocalBookshelfStore(
+            storageURL: fileURL,
+            durableStore: UserDefaultsDurableStore(suiteName: suiteName)
+        )
+        try await store.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
+        try FileManager.default.removeItem(at: fileURL)
+
+        let restored = LocalBookshelfStore(
+            storageURL: fileURL,
+            durableStore: UserDefaultsDurableStore(suiteName: suiteName)
+        )
+        let comics = try await restored.comics(sourceKey: "srcA")
+        XCTAssertEqual(comics.map(\.id), ["c1"])
+        let pending = try await restored.pendingHydrationIDs(sourceKey: "srcA")
+        XCTAssertEqual(pending, ["c1"])
+    }
+
+    func testExportBackupThenImportMergesAndPreservesSnapshots() async throws {
+        let source = LocalBookshelfStore(persistToDisk: false)
+        try await source.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
+        try await source.add(makeComic(id: "c2", sourceKey: "srcA", title: "Second"))
+        try await source.add(makeComic(id: "c3", sourceKey: "srcB"))
+
+        let backup = try await source.exportBackup()
+        XCTAssertEqual(backup.version, LocalBookshelfBackup.currentVersion)
+        XCTAssertEqual(backup.folders.map(\.sourceKey), ["srcA", "srcB"])
+        XCTAssertEqual(backup.folders.first?.ids, ["c2", "c1"])
+        XCTAssertEqual(backup.comicCount, 3)
+
+        // Target already has a hydrated snapshot for c1 plus an extra comic c9.
+        let target = LocalBookshelfStore(persistToDisk: false)
+        try await target.add(makeComic(id: "c1", sourceKey: "srcA", title: "Cached First"))
+        try await target.add(makeComic(id: "c9", sourceKey: "srcA", title: "Extra"))
+
+        let summary = try await target.importBackup(backup)
+        XCTAssertEqual(summary, LocalBookshelfImportSummary(folderCount: 2, comicCount: 3))
+
+        let comicsA = try await target.comics(sourceKey: "srcA")
+        // Imported order first, existing-only entries kept after, existing snapshots retained.
+        XCTAssertEqual(comicsA.map(\.id), ["c2", "c1", "c9"])
+        XCTAssertEqual(comicsA[0].title, "c2")
+        XCTAssertEqual(comicsA[1].title, "Cached First")
+        XCTAssertEqual(comicsA[2].title, "Extra")
+        let pendingA = try await target.pendingHydrationIDs(sourceKey: "srcA")
+        XCTAssertEqual(pendingA, ["c2"])
+
+        let comicsB = try await target.comics(sourceKey: "srcB")
+        XCTAssertEqual(comicsB.map(\.id), ["c3"])
+        let pendingB = try await target.pendingHydrationIDs(sourceKey: "srcB")
+        XCTAssertEqual(pendingB, ["c3"])
+    }
+
+    func testImportBackupReplaceRemovesOtherFoldersAndSkipsInvalidEntries() async throws {
+        let backup = LocalBookshelfBackup(folders: [
+            .init(sourceKey: "srcA", ids: ["c1"]),
+            .init(sourceKey: "bad key!", ids: ["x"]),
+            .init(sourceKey: "srcEmpty", ids: [])
+        ])
+        let target = LocalBookshelfStore(persistToDisk: false)
+        try await target.add(makeComic(id: "old", sourceKey: "srcOld"))
+
+        let summary = try await target.importBackup(backup, replaceExisting: true)
+        XCTAssertEqual(summary, LocalBookshelfImportSummary(folderCount: 1, comicCount: 1))
+        let old = try await target.comics(sourceKey: "srcOld")
+        XCTAssertTrue(old.isEmpty)
+        let comicsA = try await target.comics(sourceKey: "srcA")
+        XCTAssertEqual(comicsA.map(\.id), ["c1"])
+    }
+
+    func testImportBackupRespectsDurableBudget() async throws {
+        let mirror = InMemoryDurableStore()
+        let limit = 60
+        let store = LocalBookshelfStore(
+            persistToDisk: false,
+            durableStore: mirror,
+            durableByteLimit: limit
+        )
+        let backup = LocalBookshelfBackup(folders: [
+            .init(sourceKey: "srcA", ids: (0..<20).map { "comic-\($0)" })
+        ])
+
+        do {
+            _ = try await store.importBackup(backup)
+            XCTFail("Expected localBookshelfFull")
+        } catch {
+            XCTAssertEqual(error as? AppError, .localBookshelfFull(limitBytes: limit))
+        }
+        let count = try await store.count(sourceKey: "srcA")
+        XCTAssertEqual(count, 0)
+        XCTAssertTrue(mirror.sourceKeys.isEmpty)
     }
 
     #if canImport(JavaScriptCore)

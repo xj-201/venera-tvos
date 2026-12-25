@@ -4,7 +4,7 @@ import Foundation
 ///
 /// tvOS guarantees only 500 KB of persistent local storage (`UserDefaults`); everything under
 /// `Library/Caches` may be deleted by the system at any time. The local bookshelf therefore
-/// mirrors a compact copy of every source folder into durable storage.
+/// mirrors a compact copy of every source folder into `UserDefaults`.
 public protocol LocalBookshelfDurableStore: Sendable {
     /// Compact folder payloads currently known to the mirror, keyed by `sourceKey`.
     func loadFolderPayloads() -> [String: Data]
@@ -13,22 +13,32 @@ public protocol LocalBookshelfDurableStore: Sendable {
     func setFolderPayload(_ data: Data?, forSourceKey sourceKey: String)
 }
 
-#if canImport(Darwin)
-/// `NSUbiquitousKeyValueStore`-backed mirror (1 MB per app, survives cache purges and reinstalls).
+/// `UserDefaults`-backed mirror.
 ///
-/// Without the iCloud Key-Value Storage entitlement, or while the device is signed out of iCloud,
-/// reads return nothing and writes are ignored, so the local bookshelf degrades to its cache file.
-public struct ICloudKeyValueDurableStore: LocalBookshelfDurableStore {
-    private static let keyPrefix = "venera.localBookshelf.v1."
+/// Each source folder lives under `venera.localBookshelf.v1.<sourceKey>` in one `UserDefaults`
+/// domain. On tvOS that domain shares the 500 KB persistent-storage allowance with the app's
+/// other preferences, so `LocalBookshelfStore` keeps the mirror within its own smaller budget.
+public struct UserDefaultsDurableStore: LocalBookshelfDurableStore {
+    /// Key prefix used for every folder payload; kept stable across releases.
+    public static let keyPrefix = "venera.localBookshelf.v1."
 
-    private var store: NSUbiquitousKeyValueStore { .default }
+    /// Suite name used for the mirror; `nil` targets `UserDefaults.standard`.
+    private let suiteName: String?
 
-    public init() {}
+    public init(suiteName: String? = nil) {
+        self.suiteName = suiteName
+    }
+
+    private var defaults: UserDefaults {
+        if let suiteName, let suite = UserDefaults(suiteName: suiteName) {
+            return suite
+        }
+        return .standard
+    }
 
     public func loadFolderPayloads() -> [String: Data] {
-        _ = store.synchronize()
         var payloads: [String: Data] = [:]
-        for (key, value) in store.dictionaryRepresentation where key.hasPrefix(Self.keyPrefix) {
+        for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(Self.keyPrefix) {
             guard let data = value as? Data else { continue }
             payloads[String(key.dropFirst(Self.keyPrefix.count))] = data
         }
@@ -38,22 +48,9 @@ public struct ICloudKeyValueDurableStore: LocalBookshelfDurableStore {
     public func setFolderPayload(_ data: Data?, forSourceKey sourceKey: String) {
         let key = Self.keyPrefix + sourceKey
         if let data {
-            store.set(data, forKey: key)
+            defaults.set(data, forKey: key)
         } else {
-            store.removeObject(forKey: key)
+            defaults.removeObject(forKey: key)
         }
-        _ = store.synchronize()
-    }
-}
-#endif
-
-/// Durable mirror used by shipping builds; `nil` when the platform has no durable store.
-public enum LocalBookshelfDurableStoreFactory {
-    public static var platformDefault: (any LocalBookshelfDurableStore)? {
-        #if canImport(Darwin)
-        return ICloudKeyValueDurableStore()
-        #else
-        return nil
-        #endif
     }
 }

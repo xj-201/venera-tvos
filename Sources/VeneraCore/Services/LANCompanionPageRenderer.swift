@@ -115,6 +115,22 @@ enum LANCompanionPageRenderer {
               <button class="btn" onclick="submitSource()">上传并安装到 Apple TV</button>
               <div id="sourceStatus" class="status"></div>
             </div>
+
+            <div class="card">
+              <h2>4. 本地书架备份（导出 / 导入）</h2>
+              <p class="hint">导出「本地书架」中每个漫画源文件夹的漫画 ID 列表（不含标题与封面），保存为 JSON 文件；导入可合并或替换现有本地书架，恢复后会自动从漫画源补全标题与封面。</p>
+              <button class="btn" onclick="exportLocalBookshelf()">导出本地书架到手机</button>
+              <div id="bookshelfExportStatus" class="status"></div>
+
+              <label for="bookshelfBackupFile">选择备份 JSON 文件</label>
+              <input id="bookshelfBackupFile" type="file" accept=".json,application/json" />
+              <label style="display:flex;align-items:center;gap:8px;font-weight:500;">
+                <input id="bookshelfReplaceExisting" type="checkbox" style="width:auto;" />
+                替换现有本地书架（不勾选则合并）
+              </label>
+              <button class="btn" onclick="importLocalBookshelf()">导入到 Apple TV</button>
+              <div id="bookshelfImportStatus" class="status"></div>
+            </div>
           </div>
 
           <script>
@@ -341,6 +357,65 @@ enum LANCompanionPageRenderer {
                 }
               } catch (e) {
                 showStatus("sourceStatus", false, String(e));
+              }
+            }
+
+            async function exportLocalBookshelf() {
+              showStatus("bookshelfExportStatus", true, "正在导出…");
+              try {
+                const res = await fetch("/api/local-bookshelf/export?token=" + encodeURIComponent(TOKEN));
+                const text = await res.text();
+                if (!res.ok) {
+                  let message = "导出失败";
+                  try { message = JSON.parse(text).error || message; } catch (_) {}
+                  showStatus("bookshelfExportStatus", false, message);
+                  return;
+                }
+                const backup = JSON.parse(text);
+                const folders = Array.isArray(backup.folders) ? backup.folders : [];
+                const comicCount = folders.reduce((sum, f) => sum + (Array.isArray(f.ids) ? f.ids.length : 0), 0);
+                const blob = new Blob([text], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
+                link.href = url;
+                link.download = "venera-local-bookshelf-" + stamp + ".json";
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                showStatus("bookshelfExportStatus", true, "已导出 " + folders.length + " 个文件夹、" + comicCount + " 本漫画。");
+              } catch (e) {
+                showStatus("bookshelfExportStatus", false, String(e));
+              }
+            }
+
+            async function importLocalBookshelf() {
+              const fileInput = document.getElementById("bookshelfBackupFile");
+              const file = fileInput.files && fileInput.files[0];
+              if (!file) {
+                showStatus("bookshelfImportStatus", false, "请先选择备份 JSON 文件。");
+                return;
+              }
+              let parsed;
+              try {
+                parsed = JSON.parse(await file.text());
+              } catch (e) {
+                showStatus("bookshelfImportStatus", false, "文件不是有效的 JSON。");
+                return;
+              }
+              const replace = document.getElementById("bookshelfReplaceExisting").checked;
+              if (replace && !confirm("确定要使用备份替换现有本地书架吗？现有收藏会被移除。")) return;
+              try {
+                const res = await fetch("/api/local-bookshelf/import?token=" + encodeURIComponent(TOKEN), {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json", "X-Companion-Token": TOKEN },
+                  body: JSON.stringify({ token: TOKEN, replace, backup: parsed })
+                });
+                const json = await res.json();
+                showStatus("bookshelfImportStatus", res.ok && json.ok, json.message || json.error || "完成");
+              } catch (e) {
+                showStatus("bookshelfImportStatus", false, String(e));
               }
             }
           </script>

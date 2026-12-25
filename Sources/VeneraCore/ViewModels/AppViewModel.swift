@@ -164,18 +164,19 @@ public final class AppViewModel {
         )
         let historyStore = HistoryStore(storageURL: historyStorageURL)
         let searchService = AggregatedSearchService(sourceManager: sourceManager)
-        let lanServer = LANCompanionServer(
-            sourceManager: sourceManager,
-            cookieStore: cookieStore,
-            networkClient: networkClient
-        )
 
         let resolvedFavoriteStatusURL = favoriteStatusStorageURL
             ?? historyStorageURL?.deletingLastPathComponent().appendingPathComponent("favorite_status.json", isDirectory: false)
         let favoriteStatusStore = FavoriteStatusStore(storageURL: resolvedFavoriteStatusURL)
         let localBookshelfStore = LocalBookshelfStore(
             storageURL: localBookshelfStorageURL,
-            durableStore: LocalBookshelfDurableStoreFactory.platformDefault
+            durableStore: UserDefaultsDurableStore(suiteName: userDefaultsSuiteName)
+        )
+        let lanServer = LANCompanionServer(
+            sourceManager: sourceManager,
+            cookieStore: cookieStore,
+            networkClient: networkClient,
+            localBookshelfStore: localBookshelfStore
         )
 
         self.cookieStore = cookieStore
@@ -236,13 +237,14 @@ public final class AppViewModel {
         self.imageCache = imageCache
         self.historyStore = historyStore
         self.searchService = AggregatedSearchService(sourceManager: sourceManager)
+        let resolvedFavoriteStatusStore = favoriteStatusStore ?? FavoriteStatusStore(persistToDisk: false)
+        let resolvedLocalBookshelfStore = localBookshelfStore ?? LocalBookshelfStore(persistToDisk: false)
         self.lanServer = LANCompanionServer(
             sourceManager: sourceManager,
             cookieStore: cookieStore,
-            networkClient: networkClient
+            networkClient: networkClient,
+            localBookshelfStore: resolvedLocalBookshelfStore
         )
-        let resolvedFavoriteStatusStore = favoriteStatusStore ?? FavoriteStatusStore(persistToDisk: false)
-        let resolvedLocalBookshelfStore = localBookshelfStore ?? LocalBookshelfStore(persistToDisk: false)
         self.metadataEnricher = ComicMetadataEnricher(sourceManager: sourceManager)
         self.favoriteStatusStore = resolvedFavoriteStatusStore
         self.localBookshelfStore = resolvedLocalBookshelfStore
@@ -665,6 +667,9 @@ public final class AppViewModel {
                 case .sourceImported(let descriptor):
                     await self.refreshSources()
                     self.showToast("已导入漫画源「\(descriptor.name)」")
+                case .localBookshelfImported(let message):
+                    await self.bookshelfViewModel.handleLocalBookshelfImported()
+                    self.showToast(message)
                 case .error(let message):
                     self.showToast(message)
                 case .started, .stopped:

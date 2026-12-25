@@ -21,7 +21,8 @@ struct LocalFavoriteFolder: Hashable, Codable, Sendable {
 }
 
 /// Durable mirror payload. Only comic IDs are stored (newest first), which keeps the mirror
-/// tiny enough for iCloud Key-Value Storage; titles and covers are re-fetched from the source.
+/// tiny enough for the 500 KB `UserDefaults` persistent allowance; titles and covers are
+/// re-fetched from the source.
 struct LocalFavoriteFolderPayload: Hashable, Codable, Sendable {
     let sourceKey: String
     let updatedAt: Date
@@ -35,14 +36,21 @@ struct LocalFavoriteFolderPayload: Hashable, Codable, Sendable {
 /// come from the installed source descriptor, so only the saved comics are persisted.
 ///
 /// Persistence has two layers: a JSON cache file holding full comic snapshots (fast path, no
-/// network) plus an optional durable mirror (`LocalBookshelfDurableStore`) holding IDs only, so
-/// it survives tvOS cache purges. When both hold a folder the most recently updated copy wins;
-/// entries restored from the mirror without a cached snapshot come back as placeholders until
-/// `updateSnapshot(_:)` fills them in. Timestamps are coded as fractional seconds since 1970 so
-/// rapid mutations keep a strict order.
+/// network) plus an optional durable mirror (`LocalBookshelfDurableStore`, `UserDefaults` in
+/// shipping builds) holding IDs only, so it survives tvOS cache purges. When both hold a folder
+/// the most recently updated copy wins; entries restored from the mirror without a cached
+/// snapshot come back as placeholders until `updateSnapshot(_:)` fills them in. Timestamps are
+/// coded as fractional seconds since 1970 so rapid mutations keep a strict order.
+///
+/// `exportBackup()` / `importBackup(_:replaceExisting:)` exchange the same ID-only folders as a
+/// JSON backup through the LAN companion page (manual backup / migration).
 public actor LocalBookshelfStore {
-    /// Byte budget reserved for the durable mirror (iCloud Key-Value Storage allows 1 MB per app).
-    public static let durableByteLimit = 900 * 1024
+    /// Byte budget reserved for the durable mirror.
+    ///
+    /// tvOS allows a single 500 KB persistent `UserDefaults` allowance per app, shared with all
+    /// other preferences (proxy config, display fields, cache limits...). 300 KB leaves ample
+    /// headroom while still holding roughly 8k–10k comic IDs.
+    public static let durableByteLimit = 300 * 1024
 
     private let fileURL: URL?
     private let durableStore: (any LocalBookshelfDurableStore)?
@@ -167,6 +175,136 @@ public actor LocalBookshelfStore {
         foldersBySourceKey.removeAll()
         durableBytesBySourceKey.removeAll()
         try persistFile()
+    }
+
+    // MARK: - Backup Export & Import (LAN companion)
+
+    /// Returns every folder's comic IDs (newest first) as a portable backup.
+    public func exportBackup() async throws -> LocalBookshelfBackup {
+        try await ensureLoaded()
+        let folders = foldersBySourceKey.values
+            .sorted { $0.sourceKey < $1.sourceKey }
+            .map { folder in
+                LocalBookshelfBackup.Folder(
+                    sourceKey: folder.sourceKey,
+                    ids: folder.entries.map(\.comic.id)
+                )
+            }
+        return LocalBookshelfBackup(folders: folders)
+    }
+
+    /// Imports a backup, merging by default or replacing the whole bookshelf when
+    /// `replaceExisting` is `true`.
+    ///
+    /// Imported IDs that already have a cached snapshot keep it; IDs without a snapshot become
+    /// placeholders so `pendingHydrationIDs(sourceKey:)` can hydrate them from their source.
+    /// Returns the number of folders and IDs taken from the backup.
+    /// - Throws: `AppError.invalidResponse` when the backup has no valid folder, or
+    ///   `AppError.localBookshelfFull` when the resulting mirror would exceed its byte budget.
+    @discardableResult
+    public func importBackup(
+        _ backup: LocalBookshelfBackup,
+        replaceExisting: Bool = false
+    ) async throws -> LocalBookshelfImportSummary {
+        try await ensureLoaded()
+
+        // Cached snapshots survive a replace so imported IDs keep their titles/covers.
+        var snapshotsBySourceKey: [String: [String: Comic]] = [:]
+        for (sourceKey, folder) in foldersBySourceKey {
+            var snapshots: [String: Comic] = [:]
+            for entry in folder.entries where entry.isHydrated {
+                snapshots[entry.comic.id] = entry.comic
+            }
+            snapshotsBySourceKey[sourceKey] = snapshots
+        }
+
+        var newFolders: [String: LocalFavoriteFolder] = replaceExisting ? [:] : foldersBySourceKey
+        var importedFolderCount = 0
+        var importedComicCount = 0
+
+        for imported in backup.folders {
+            let sourceKey = imported.sourceKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard ComicSourceParser.isValidSourceKey(sourceKey) else { continue }
+
+            var ids: [String] = []
+            var seen: Set<String> = []
+            for rawID in imported.ids {
+                let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !id.isEmpty, seen.insert(id).inserted else { continue }
+                ids.append(id)
+            }
+            guard !ids.isEmpty else { continue }
+
+            let existingEntries = newFolders[sourceKey]?.entries ?? []
+            let existingByID = Dictionary(
+                existingEntries.map { ($0.comic.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+
+            var entries: [LocalFavoriteEntry] = []
+            for id in ids {
+                if let existing = existingByID[id] {
+                    entries.append(existing)
+                } else if let snapshot = snapshotsBySourceKey[sourceKey]?[id] {
+                    entries.append(LocalFavoriteEntry(comic: snapshot, isHydrated: true))
+                } else {
+                    entries.append(
+                        LocalFavoriteEntry(
+                            comic: Comic(id: id, sourceKey: sourceKey, title: id, cover: ""),
+                            isHydrated: false
+                        )
+                    )
+                }
+            }
+            if !replaceExisting {
+                for entry in existingEntries where !seen.contains(entry.comic.id) {
+                    entries.append(entry)
+                }
+            }
+
+            newFolders[sourceKey] = LocalFavoriteFolder(
+                sourceKey: sourceKey,
+                updatedAt: Date(),
+                entries: entries
+            )
+            importedFolderCount += 1
+            importedComicCount += ids.count
+        }
+
+        guard importedFolderCount > 0 else {
+            throw AppError.invalidResponse("备份文件中没有可导入的本地书架收藏。")
+        }
+
+        // Enforce the durable mirror budget before touching persisted state.
+        var payloadBySourceKey: [String: Data] = [:]
+        var projectedBytes = 0
+        for (sourceKey, folder) in newFolders {
+            let payload = try Self.encodePayload(for: folder)
+            projectedBytes += payload.count
+            payloadBySourceKey[sourceKey] = payload
+        }
+        guard projectedBytes <= durableLimitBytes else {
+            throw AppError.localBookshelfFull(limitBytes: durableLimitBytes)
+        }
+
+        let removedSourceKeys = Set(foldersBySourceKey.keys).subtracting(newFolders.keys)
+        foldersBySourceKey = newFolders
+        if let durableStore {
+            durableBytesBySourceKey = [:]
+            for sourceKey in removedSourceKeys {
+                durableStore.setFolderPayload(nil, forSourceKey: sourceKey)
+            }
+            for (sourceKey, payload) in payloadBySourceKey {
+                durableStore.setFolderPayload(payload, forSourceKey: sourceKey)
+                durableBytesBySourceKey[sourceKey] = payload.count
+            }
+        }
+        try persistFile()
+
+        return LocalBookshelfImportSummary(
+            folderCount: importedFolderCount,
+            comicCount: importedComicCount
+        )
     }
 
     // MARK: - Loading & Healing

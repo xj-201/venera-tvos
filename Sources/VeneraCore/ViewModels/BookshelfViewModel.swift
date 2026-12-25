@@ -288,6 +288,12 @@ public final class BookshelfViewModel {
         }
     }
 
+    /// Invoked after the LAN companion page imports a local bookshelf backup.
+    public func handleLocalBookshelfImported() async {
+        guard isLocalBookshelfSelected else { return }
+        await loadBookshelfContent(refresh: true)
+    }
+
     // MARK: - Bookshelf Content Loading (Single-Folder & Multi-Folder)
 
     public func loadBookshelfContent(refresh: Bool = false) async {

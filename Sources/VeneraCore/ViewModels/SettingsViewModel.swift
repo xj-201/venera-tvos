@@ -877,6 +877,9 @@ public final class SettingsViewModel {
             lanEventMessage = "已通过局域网安装漫画源「\(descriptor.name)」"
             lanSession = await lanServer.sessionInfo
             await notifySourcesChanged()
+        case .localBookshelfImported(let message):
+            lanEventMessage = message
+            lanSession = await lanServer.sessionInfo
         case .error(let message):
             lanEventMessage = message
             errorMessage = message
