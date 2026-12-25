@@ -116,8 +116,9 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
 
     @State private var isEditing = false
     @State private var isCaptureCoverPresented = false
-    /// 退出调节态后强制让胶囊重新请求一次焦点（覆盖层关闭时焦点恢复可能晚于状态更新）。
-    @State private var focusRequestID = 0
+    /// 覆盖层完全关闭后恢复胶囊焦点；令牌变化用于强制重新请求一次焦点。
+    @State private var pendingFocusRestore = false
+    @State private var focusRequestToken: UUID?
 
     var body: some View {
         #if canImport(UIKit)
@@ -129,7 +130,7 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
             tint: UIColor(tint),
             isEditing: isEditing,
             isTargetFocus: focusBinding.wrappedValue == focusID,
-            focusRequestID: focusRequestID,
+            focusRequestToken: focusRequestToken,
             onEnterEditing: {
                 guard !isEditing else { return }
                 isEditing = true
@@ -154,7 +155,8 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
         )
         .frame(height: 62)
         .fullScreenCover(isPresented: $isCaptureCoverPresented, onDismiss: {
-            if isEditing {
+            if pendingFocusRestore || isEditing {
+                pendingFocusRestore = false
                 finishEditing()
             }
         }) {
@@ -168,13 +170,9 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
             )
             .presentationBackground(.clear)
         }
-        .onChange(of: isCaptureCoverPresented) { _, presented in
-            if !presented && isEditing {
-                finishEditing()
-            }
-        }
         .onDisappear {
             isEditing = false
+            pendingFocusRestore = false
             isCaptureCoverPresented = false
         }
         #else
@@ -211,18 +209,55 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
     private func exitEditing() {
         guard isEditing else { return }
         TVWheelSoundPlayer.shared.playStepTick()
+        isEditing = false
+        pendingFocusRestore = true
         isCaptureCoverPresented = false
-        finishEditing()
     }
 
     private func finishEditing() {
         isEditing = false
         focusBinding.wrappedValue = focusID
-        focusRequestID += 1
+        focusRequestToken = UUID()
     }
 }
 
 #if canImport(UIKit)
+/// Accumulates a vertical pan gesture and emits at most one wheel step per gesture.
+private struct WheelPanStepAccumulator {
+    private var lastPanY: CGFloat = 0
+    private var accumulatedDeltaY: CGFloat = 0
+    private var didStepInCurrentPan = false
+    private let stepThreshold: CGFloat = 28
+
+    mutating func reset() {
+        lastPanY = 0
+        accumulatedDeltaY = 0
+        didStepInCurrentPan = false
+    }
+
+    mutating func begin(at y: CGFloat) {
+        lastPanY = y
+        accumulatedDeltaY = 0
+        didStepInCurrentPan = false
+    }
+
+    mutating func step(to y: CGFloat) -> Int? {
+        let dy = y - lastPanY
+        lastPanY = y
+        accumulatedDeltaY += dy
+        guard !didStepInCurrentPan else { return nil }
+        if accumulatedDeltaY <= -stepThreshold {
+            didStepInCurrentPan = true
+            return 1
+        }
+        if accumulatedDeltaY >= stepThreshold {
+            didStepInCurrentPan = true
+            return -1
+        }
+        return nil
+    }
+}
+
 private struct TVWheelPillRepresentable: UIViewRepresentable {
     let title: String?
     let valueText: String
@@ -231,7 +266,7 @@ private struct TVWheelPillRepresentable: UIViewRepresentable {
     let tint: UIColor
     let isEditing: Bool
     let isTargetFocus: Bool
-    let focusRequestID: Int
+    let focusRequestToken: UUID?
     let onEnterEditing: () -> Void
     let onExitEditing: () -> Void
     let onStep: (Int) -> Void
@@ -239,7 +274,7 @@ private struct TVWheelPillRepresentable: UIViewRepresentable {
 
     final class Coordinator {
         var wasTargetFocus = false
-        var lastFocusRequestID = 0
+        var lastFocusRequestToken: UUID?
     }
 
     func makeCoordinator() -> Coordinator {
@@ -254,12 +289,12 @@ private struct TVWheelPillRepresentable: UIViewRepresentable {
 
     func updateUIView(_ uiView: TVWheelPillUIView, context: Context) {
         applyState(to: uiView)
-        let focusRequested = context.coordinator.lastFocusRequestID != focusRequestID
+        let focusRequested = context.coordinator.lastFocusRequestToken != focusRequestToken
         if isTargetFocus && (!context.coordinator.wasTargetFocus || focusRequested) && !uiView.isFocused {
             uiView.requestFocus()
         }
         context.coordinator.wasTargetFocus = isTargetFocus
-        context.coordinator.lastFocusRequestID = focusRequestID
+        context.coordinator.lastFocusRequestToken = focusRequestToken
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: TVWheelPillUIView, context: Context) -> CGSize? {
@@ -303,10 +338,7 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
     private let valueLabel = UILabel()
     private let bottomChevron = UIImageView()
 
-    private var lastPanY: CGFloat = 0
-    private var accumulatedDeltaY: CGFloat = 0
-    private var didStepInCurrentPan = false
-    private let stepThreshold: CGFloat = 28
+    private var panStepAccumulator = WheelPanStepAccumulator()
     private var pendingSuppressedEndPressTypes: Set<UIPress.PressType> = []
     private var preferredMinWidth: CGFloat = 176
 
@@ -513,30 +545,15 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
         guard isEditing else { return }
-        let point = recognizer.translation(in: self)
         switch recognizer.state {
         case .began:
-            lastPanY = point.y
-            accumulatedDeltaY = 0
-            didStepInCurrentPan = false
+            panStepAccumulator.begin(at: recognizer.translation(in: self).y)
         case .changed:
-            let dy = point.y - lastPanY
-            lastPanY = point.y
-            accumulatedDeltaY += dy
-
-            // 一次完整滑动手势最多只调整 1 档：滑幅再大也不再连续触发多步。
-            guard !didStepInCurrentPan else { return }
-            if accumulatedDeltaY <= -stepThreshold {
-                didStepInCurrentPan = true
-                onStep?(1)
-            } else if accumulatedDeltaY >= stepThreshold {
-                didStepInCurrentPan = true
-                onStep?(-1)
+            if let step = panStepAccumulator.step(to: recognizer.translation(in: self).y) {
+                onStep?(step)
             }
         default:
-            lastPanY = 0
-            accumulatedDeltaY = 0
-            didStepInCurrentPan = false
+            panStepAccumulator.reset()
         }
     }
 
@@ -606,6 +623,8 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
 /// 透明全屏捕获层：只在滚轮处于调节态时通过 `fullScreenCover` 呈现。
 /// 它盖住根 `TabView`（因此系统悬浮胶囊 / 侧栏不可达），内部唯一可聚焦的
 /// `TVWheelCaptureUIView` 接收所有遥控器输入并转交给滚轮。
+/// 说明：这是不可见的输入捕获层而非视觉模态，按 `docs/ui-redesign/HANDOFF.md`
+/// 的例外约定使用 `.presentationBackground(.clear)`，不套 `.tvModalBackdrop()`。
 private struct TVWheelCaptureCover: View {
     let onStep: (Int) -> Void
     let onExit: () -> Void
@@ -640,10 +659,7 @@ private final class TVWheelCaptureUIView: UIView, UIGestureRecognizerDelegate {
     var onStep: ((Int) -> Void)?
     var onExit: (() -> Void)?
 
-    private var lastPanY: CGFloat = 0
-    private var accumulatedDeltaY: CGFloat = 0
-    private var didStepInCurrentPan = false
-    private let stepThreshold: CGFloat = 28
+    private var panStepAccumulator = WheelPanStepAccumulator()
     private var pendingSuppressedEndPressTypes: Set<UIPress.PressType> = []
 
     override init(frame: CGRect) {
@@ -701,29 +717,15 @@ private final class TVWheelCaptureUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
-        let point = recognizer.translation(in: self)
         switch recognizer.state {
         case .began:
-            lastPanY = point.y
-            accumulatedDeltaY = 0
-            didStepInCurrentPan = false
+            panStepAccumulator.begin(at: recognizer.translation(in: self).y)
         case .changed:
-            let dy = point.y - lastPanY
-            lastPanY = point.y
-            accumulatedDeltaY += dy
-            // 一次完整滑动手势最多只调整 1 档。
-            guard !didStepInCurrentPan else { return }
-            if accumulatedDeltaY <= -stepThreshold {
-                didStepInCurrentPan = true
-                onStep?(1)
-            } else if accumulatedDeltaY >= stepThreshold {
-                didStepInCurrentPan = true
-                onStep?(-1)
+            if let step = panStepAccumulator.step(to: recognizer.translation(in: self).y) {
+                onStep?(step)
             }
         default:
-            lastPanY = 0
-            accumulatedDeltaY = 0
-            didStepInCurrentPan = false
+            panStepAccumulator.reset()
         }
     }
 

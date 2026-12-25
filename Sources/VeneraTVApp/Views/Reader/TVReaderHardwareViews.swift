@@ -225,7 +225,7 @@ final class SiriRemoteJogWheelTracker: NSObject {
 }
 #endif
 
-// MARK: - Shared Focus & Double-Select Helpers
+// MARK: - Shared Focus & Select Long-Press Helpers
 
 #if canImport(UIKit)
 @MainActor
@@ -245,10 +245,55 @@ private func requestReaderFocus(on view: UIView) {
     }
 }
 
+/// Shared 0.5s select long-press state for paged and webtoon reader controls.
+/// A long press fires `onLongPress` once and consumes the matching `pressesEnded` event.
+@MainActor
+private final class SelectLongPressTracker {
+    private var task: Task<Void, Never>?
+    private var didTrigger = false
+    private let duration: TimeInterval
+
+    init(duration: TimeInterval = 0.5) {
+        self.duration = duration
+    }
+
+    func begin(
+        canTrigger: @escaping @MainActor () -> Bool,
+        onLongPress: @escaping @MainActor () -> Void
+    ) {
+        guard task == nil, !didTrigger else { return }
+        task = Task { @MainActor [weak self] in
+            guard let duration = self?.duration else { return }
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled, let self else { return }
+            guard canTrigger() else { return }
+            self.didTrigger = true
+            onLongPress()
+        }
+    }
+
+    func cancel(resetTrigger: Bool) {
+        task?.cancel()
+        task = nil
+        if resetTrigger {
+            didTrigger = false
+        }
+    }
+
+    /// Cancels the pending timer and returns whether the current select press already triggered zoom.
+    func consumeLongPress() -> Bool {
+        task?.cancel()
+        task = nil
+        let didLongPress = didTrigger
+        didTrigger = false
+        return didLongPress
+    }
+}
+
 // MARK: - Full-Screen Paged Reader Remote Overlay (Zero White Focus Overlay)
 
 /// Invisible focusable UIKit responder covering the paged canvas so tvOS never paints a white focus halo,
-/// while handling directional clicks, swipes, double-select zoom + pan,
+/// while handling directional clicks, swipes, select long-press zoom + pan,
 /// Play/Pause, and outer-ring jog wheel (with optional timeline preview scrubbing).
 /// Paged horizontal swipes follow `isPagedTurnRightToLeft` exclusively; vertical
 /// swipes and zoom panning continue to respect `scrollDirection`.
@@ -263,7 +308,7 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
     let onNextPage: () -> Void
     /// ORCH-02（分页模式）：当前显示页中处于失败态的页索引。非空时单击 select
     /// 的语义由「翻到下一页」切换为「重试该页」，与条漫模式 pressesEnded 中的
-    /// 同名分支及失败占位图里的「重试该页」按钮对齐；双击仍为缩放。
+    /// 同名分支及失败占位图里的「重试该页」按钮对齐；长按 select 仍为缩放。
     let failedPageIndices: [Int]
     /// ORCH-02（分页模式）：复用 ReaderViewModel.retryPage(at:)，不新增加载路径。
     let onRetryPage: (Int) -> Void
@@ -325,7 +370,7 @@ final class PagedReaderControlUIView: UIView {
         didSet {
             panGestureRecognizer?.isEnabled = !isControlsLocked
             if isControlsLocked {
-                cancelSelectLongPress(resetTrigger: true)
+                selectLongPressTracker.cancel(resetTrigger: true)
             }
             updateJogTrackerState()
         }
@@ -340,7 +385,7 @@ final class PagedReaderControlUIView: UIView {
     var isTimelinePreviewActive: Bool = false {
         didSet {
             if isTimelinePreviewActive {
-                cancelSelectLongPress(resetTrigger: true)
+                selectLongPressTracker.cancel(resetTrigger: true)
             }
         }
     }
@@ -371,9 +416,7 @@ final class PagedReaderControlUIView: UIView {
     private var panStartPoint: CGPoint = .zero
     private var lastPanPoint: CGPoint = .zero
     private var previewPanAccumulator: CGFloat = 0
-    private var selectLongPressTask: Task<Void, Never>?
-    private var didTriggerSelectLongPress = false
-    private let selectLongPressDuration: TimeInterval = 0.5
+    private let selectLongPressTracker = SelectLongPressTracker()
     private let jogOwnerToken = UUID()
 
     override init(frame: CGRect) {
@@ -427,7 +470,7 @@ final class PagedReaderControlUIView: UIView {
     }
 
     func teardown() {
-        cancelSelectLongPress(resetTrigger: true)
+        selectLongPressTracker.cancel(resetTrigger: true)
         #if canImport(GameController)
         SiriRemoteJogWheelTracker.shared.unregister(ownerToken: jogOwnerToken)
         #endif
@@ -436,22 +479,15 @@ final class PagedReaderControlUIView: UIView {
     // MARK: - Long-Press Select (Zoom)
 
     private func beginSelectLongPress() {
-        guard selectLongPressTask == nil, !didTriggerSelectLongPress else { return }
-        selectLongPressTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(self?.selectLongPressDuration ?? 0.5))
-            guard !Task.isCancelled, let self else { return }
-            guard !self.isControlsLocked, !self.isTimelinePreviewActive else { return }
-            self.didTriggerSelectLongPress = true
-            self.onToggleZoom?()
-        }
-    }
-
-    private func cancelSelectLongPress(resetTrigger: Bool) {
-        selectLongPressTask?.cancel()
-        selectLongPressTask = nil
-        if resetTrigger {
-            didTriggerSelectLongPress = false
-        }
+        selectLongPressTracker.begin(
+            canTrigger: { [weak self] in
+                guard let self else { return false }
+                return !self.isControlsLocked && !self.isTimelinePreviewActive
+            },
+            onLongPress: { [weak self] in
+                self?.onToggleZoom?()
+            }
+        )
     }
 
     private func updateJogTrackerState() {
@@ -483,7 +519,7 @@ final class PagedReaderControlUIView: UIView {
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if presses.contains(where: { $0.type == .select }) {
-            cancelSelectLongPress(resetTrigger: true)
+            selectLongPressTracker.cancel(resetTrigger: true)
             return
         }
         super.pressesCancelled(presses, with: event)
@@ -498,11 +534,7 @@ final class PagedReaderControlUIView: UIView {
         var didHandle = false
         for press in presses {
             if press.type == .select {
-                selectLongPressTask?.cancel()
-                selectLongPressTask = nil
-                let didLongPress = didTriggerSelectLongPress
-                didTriggerSelectLongPress = false
-                if didLongPress {
+                if selectLongPressTracker.consumeLongPress() {
                     didHandle = true
                     continue
                 }
@@ -695,7 +727,7 @@ final class PagedReaderControlUIView: UIView {
 // MARK: - Continuous Webtoon UIScrollView Container
 
 /// Hardware-backed continuous vertical Webtoon reader with configurable width percentage,
-/// natural vs traditional touch scrolling, inertial momentum, double-select zoom/pan, and HUD focus isolation.
+/// natural vs traditional touch scrolling, inertial momentum, select long-press zoom/pan, and HUD focus isolation.
 struct WebtoonScrollContainerView: UIViewRepresentable {
     let chapterId: String
     let pageCount: Int
@@ -781,7 +813,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             panGestureRecognizer?.isEnabled = !isControlsLocked
             if isControlsLocked {
                 stopMomentum()
-                cancelSelectLongPress(resetTrigger: true)
+                selectLongPressTracker.cancel(resetTrigger: true)
             }
             updateJogTrackerState()
         }
@@ -791,7 +823,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         didSet {
             if isTimelinePreviewActive {
                 stopMomentum()
-                cancelSelectLongPress(resetTrigger: true)
+                selectLongPressTracker.cancel(resetTrigger: true)
             }
         }
     }
@@ -885,9 +917,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     private var velocityY: CGFloat = 0
     private var displayLink: CADisplayLink?
     private var lastDisplayTimestamp: CFTimeInterval = 0
-    private var selectLongPressTask: Task<Void, Never>?
-    private var didTriggerSelectLongPress = false
-    private let selectLongPressDuration: TimeInterval = 0.5
+    private let selectLongPressTracker = SelectLongPressTracker()
     private let jogOwnerToken = UUID()
 
     override init(frame: CGRect) {
@@ -996,7 +1026,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     func teardown() {
         stopMomentum()
         cancelAllImageTasks()
-        cancelSelectLongPress(resetTrigger: true)
+        selectLongPressTracker.cancel(resetTrigger: true)
         #if canImport(GameController)
         SiriRemoteJogWheelTracker.shared.unregister(ownerToken: jogOwnerToken)
         #endif
@@ -1005,22 +1035,15 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     // MARK: - Long-Press Select (Zoom)
 
     private func beginSelectLongPress() {
-        guard selectLongPressTask == nil, !didTriggerSelectLongPress else { return }
-        selectLongPressTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(self?.selectLongPressDuration ?? 0.5))
-            guard !Task.isCancelled, let self else { return }
-            guard !self.isControlsLocked, !self.isTimelinePreviewActive else { return }
-            self.didTriggerSelectLongPress = true
-            self.onToggleZoom?()
-        }
-    }
-
-    private func cancelSelectLongPress(resetTrigger: Bool) {
-        selectLongPressTask?.cancel()
-        selectLongPressTask = nil
-        if resetTrigger {
-            didTriggerSelectLongPress = false
-        }
+        selectLongPressTracker.begin(
+            canTrigger: { [weak self] in
+                guard let self else { return false }
+                return !self.isControlsLocked && !self.isTimelinePreviewActive
+            },
+            onLongPress: { [weak self] in
+                self?.onToggleZoom?()
+            }
+        )
     }
 
     private func updateJogTrackerState() {
@@ -1040,7 +1063,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         }
         self.isZoomed = isZoomed
         self.currentZoomScale = clampedScale
-        cancelSelectLongPress(resetTrigger: false)
+        selectLongPressTracker.cancel(resetTrigger: false)
         stopMomentum()
         updateJogTrackerState()
 
@@ -1818,7 +1841,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if presses.contains(where: { $0.type == .select }) {
-            cancelSelectLongPress(resetTrigger: true)
+            selectLongPressTracker.cancel(resetTrigger: true)
             return
         }
         super.pressesCancelled(presses, with: event)
@@ -1835,11 +1858,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
         for press in presses {
             if press.type == .select {
-                selectLongPressTask?.cancel()
-                selectLongPressTask = nil
-                let didLongPress = didTriggerSelectLongPress
-                didTriggerSelectLongPress = false
-                if didLongPress {
+                if selectLongPressTracker.consumeLongPress() {
                     didHandle = true
                     continue
                 }
@@ -2000,7 +2019,7 @@ private final class WebtoonSlotView: UIView {
         retryButton.isHidden = true
         // ORCH-02：按钮是**纯视觉提示**，不可聚焦。
         // 原因：若按钮进入焦点链，容器 canBecomeFocused 的既有行为（方向键/翻滚/缩放）
-        // 会被打断，且按 select 时焦点在按钮上会绕过容器的双击缩放判定。
+        // 会被打断，且按 select 时焦点在按钮上会绕过容器的长按缩放判定。
         // 实际重试由容器在「可见页失败 + 单击 select」时触发（见 pressesEnded）。
         // 注意：canBecomeFocused 在 UIKit 中是**只读**属性（`var canBecomeFocused: Bool { get }`，
         // UIView.h 里是 `@property(nonatomic, readonly)`），不能赋值，只能子类 override。

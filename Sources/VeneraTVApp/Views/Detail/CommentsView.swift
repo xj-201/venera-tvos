@@ -1,13 +1,19 @@
 import SwiftUI
 import VeneraCore
 
+/// Composer availability/focus snapshot reported by `CommentsView` to its host overlay.
+struct CommentComposerState: Equatable {
+    let isAvailable: Bool
+    let isFocused: Bool
+}
+
 /// Paginated comments and nested reply sheet for comic details and chapters.
 struct CommentsView: View {
     let appViewModel: AppViewModel
     let comic: ComicDetails
     private let handleExitCommand: Bool
-    private let focusComposerRequestID: Int
-    private let onComposerStateChange: ((Bool, Bool) -> Void)?
+    private let focusComposerRequestToken: UUID?
+    private let onComposerStateChange: ((CommentComposerState) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var viewModel: CommentsViewModel
@@ -20,13 +26,13 @@ struct CommentsView: View {
         replyToComment: Comment? = nil,
         episodeId: String? = nil,
         handleExitCommand: Bool = true,
-        focusComposerRequestID: Int = 0,
-        onComposerStateChange: ((Bool, Bool) -> Void)? = nil
+        focusComposerRequestToken: UUID? = nil,
+        onComposerStateChange: ((CommentComposerState) -> Void)? = nil
     ) {
         self.appViewModel = appViewModel
         self.comic = comic
         self.handleExitCommand = handleExitCommand
-        self.focusComposerRequestID = focusComposerRequestID
+        self.focusComposerRequestToken = focusComposerRequestToken
         self.onComposerStateChange = onComposerStateChange
         _viewModel = State(
             initialValue: appViewModel.makeCommentsViewModel(
@@ -61,19 +67,34 @@ struct CommentsView: View {
                 await viewModel.loadInitial()
             }
             .onAppear {
-                onComposerStateChange?(viewModel.canSendComment, isComposerFocused)
+                onComposerStateChange?(
+                    CommentComposerState(
+                        isAvailable: viewModel.canSendComment,
+                        isFocused: isComposerFocused
+                    )
+                )
             }
-            .onChange(of: focusComposerRequestID) { _, _ in
+            .onChange(of: focusComposerRequestToken) { _, _ in
                 guard viewModel.canSendComment else { return }
                 DispatchQueue.main.async {
                     isComposerFocused = true
                 }
             }
             .onChange(of: isComposerFocused) { _, focused in
-                onComposerStateChange?(viewModel.canSendComment, focused)
+                onComposerStateChange?(
+                    CommentComposerState(
+                        isAvailable: viewModel.canSendComment,
+                        isFocused: focused
+                    )
+                )
             }
             .onChange(of: viewModel.canSendComment) { _, available in
-                onComposerStateChange?(available, available ? isComposerFocused : false)
+                onComposerStateChange?(
+                    CommentComposerState(
+                        isAvailable: available,
+                        isFocused: available ? isComposerFocused : false
+                    )
+                )
             }
             .fullScreenCover(item: $selectedReplyTarget) { target in
                 CommentsView(

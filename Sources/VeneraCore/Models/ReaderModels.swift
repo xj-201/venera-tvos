@@ -236,6 +236,17 @@ public enum ReaderPreferenceKeys {
     public static let arcTimelinePreviewEnabled = "venera.tvos.arcTimelinePreviewEnabled"
 }
 
+/// Single owner for the jog-wheel preference cascade: disabling the jog wheel also disables
+/// arc-timeline preview. Callers remain responsible for cancelling any in-flight preview state.
+public enum ReaderJogWheelPreferences {
+    public static func persistJogWheelEnabled(_ enabled: Bool, defaults: UserDefaults) {
+        defaults.set(enabled, forKey: ReaderPreferenceKeys.jogWheelEnabled)
+        if !enabled {
+            defaults.set(false, forKey: ReaderPreferenceKeys.arcTimelinePreviewEnabled)
+        }
+    }
+}
+
 /// Request and post-processing configuration returned by `comic.onImageLoad` / `comic.onThumbnailLoad`.
 public struct ImageLoadingConfig: Hashable, Codable, Sendable {
     public let url: String?

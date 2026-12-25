@@ -22,7 +22,7 @@ struct OnlineReaderView: View {
     @State private var isChapterCommentsPresented = false
     @State private var isCommentComposerFocused = false
     @State private var isCommentComposerAvailable = false
-    @State private var commentComposerFocusRequestID = 0
+    @State private var commentComposerFocusRequestToken: UUID?
     @State private var isJogOverlayVisible = false
     @State private var jogHideTask: Task<Void, Never>?
     @State private var isZoomed = false
@@ -116,10 +116,10 @@ struct OnlineReaderView: View {
                     appViewModel: appViewModel,
                     comic: details,
                     episodeId: chapter.chapterId,
-                    focusComposerRequestID: commentComposerFocusRequestID,
-                    onComposerStateChange: { available, focused in
-                        isCommentComposerAvailable = available
-                        isCommentComposerFocused = focused
+                    focusComposerRequestToken: commentComposerFocusRequestToken,
+                    onComposerStateChange: { state in
+                        isCommentComposerAvailable = state.isAvailable
+                        isCommentComposerFocused = state.isFocused
                     },
                     onClose: {
                         isChapterCommentsPresented = false
@@ -235,7 +235,7 @@ struct OnlineReaderView: View {
     /// 章评界面内单击一次 Play/Pause 就把焦点移到评论输入框。
     private func focusCommentComposerIfNeeded() {
         guard isCommentComposerAvailable, !isCommentComposerFocused else { return }
-        commentComposerFocusRequestID += 1
+        commentComposerFocusRequestToken = UUID()
     }
 
     // MARK: - Main Canvas
@@ -427,7 +427,10 @@ struct OnlineReaderView: View {
                 #endif
 
                 if !isControlsLocked && !viewModel.isTimelinePreviewActive {
-                    bottomPageStatusPill(label: pageIndicatorLabel(for: indices))
+                    bottomPageStatusPill(
+                        label: pageIndicatorLabel(for: indices),
+                        showsNextPageArrow: indices.last.map { $0 + 1 < viewModel.totalPages } ?? false
+                    )
                 }
 
             }
@@ -439,6 +442,8 @@ struct OnlineReaderView: View {
     private func pageIndicatorLabel(for indices: [Int]) -> String {
         if indices.count == 2 {
             // 页码按屏幕从左到右的视觉顺序显示：右左双页时大页码在左侧。
+            // 下一页箭头跟随 pagedDirection（双页模式可独立覆盖），所以「2-1 + 向左箭头」
+            // 属于预期组合：页码表示物理版面顺序，箭头表示翻页手势方向。
             let orderedIndices = viewModel.readingMode.isSpreadRightToLeft
                 ? [indices[1], indices[0]]
                 : indices
@@ -456,7 +461,7 @@ struct OnlineReaderView: View {
         return viewModel.pagedDirection == .leftToRight ? "arrow.left" : "arrow.right"
     }
 
-    private func bottomPageStatusPill(label: String) -> some View {
+    private func bottomPageStatusPill(label: String, showsNextPageArrow: Bool) -> some View {
         VStack {
             Spacer()
             HStack(alignment: .bottom, spacing: 10) {
@@ -474,11 +479,13 @@ struct OnlineReaderView: View {
                         .background(Color.blue.opacity(0.75), in: Capsule())
                 }
                 VStack(spacing: 6) {
-                    Image(systemName: nextPageSwipeArrowSystemName)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .frame(width: 32, height: 22)
-                        .background(.black.opacity(0.65), in: Capsule())
+                    if showsNextPageArrow {
+                        Image(systemName: nextPageSwipeArrowSystemName)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 32, height: 22)
+                            .background(.black.opacity(0.65), in: Capsule())
+                    }
                     Text(label)
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(.white.opacity(0.88))
@@ -554,7 +561,10 @@ struct OnlineReaderView: View {
             .ignoresSafeArea()
 
             if !isControlsLocked && !viewModel.isTimelinePreviewActive {
-                bottomPageStatusPill(label: "\(viewModel.currentDisplayPageNumber) / \(viewModel.totalPages)")
+                bottomPageStatusPill(
+                    label: "\(viewModel.currentDisplayPageNumber) / \(viewModel.totalPages)",
+                    showsNextPageArrow: viewModel.currentPageIndex + 1 < viewModel.totalPages
+                )
             }
 
         }
@@ -850,8 +860,9 @@ struct OnlineReaderView: View {
                         // 提前按源能力初始化可发送状态：进入评论后单击 Play/Pause 时
                         // 立即就能把焦点移到评论输入框，不必等回调到达。
                         if let details = viewModel.details,
-                           let source = appViewModel.allSources.first(where: { $0.key == details.sourceKey }) {
-                            isCommentComposerAvailable = source.supportsSendChapterComment
+                           let chapter = viewModel.currentChapterContext,
+                           let source = appViewModel.sourceDescriptor(forKey: details.sourceKey) {
+                            isCommentComposerAvailable = source.supportsSendingComment(episodeId: chapter.chapterId)
                         } else {
                             isCommentComposerAvailable = false
                         }
@@ -1065,7 +1076,7 @@ struct OnlineReaderView: View {
     }
 
     private var canOpenChapterComments: Bool {
-        guard let source = appViewModel.allSources.first(where: { $0.key == viewModel.sourceKey }) else {
+        guard let source = appViewModel.sourceDescriptor(forKey: viewModel.sourceKey) else {
             return false
         }
         return source.supportsChapterComments && viewModel.details != nil && viewModel.currentChapterContext != nil
@@ -1274,8 +1285,8 @@ private struct ReaderCommentsOverlay: View {
     let appViewModel: AppViewModel
     let comic: ComicDetails
     let episodeId: String
-    let focusComposerRequestID: Int
-    let onComposerStateChange: (Bool, Bool) -> Void
+    let focusComposerRequestToken: UUID?
+    let onComposerStateChange: (CommentComposerState) -> Void
     let onClose: () -> Void
 
     @FocusState private var isCloseFocused: Bool
@@ -1305,7 +1316,7 @@ private struct ReaderCommentsOverlay: View {
                     comic: comic,
                     episodeId: episodeId,
                     handleExitCommand: false,
-                    focusComposerRequestID: focusComposerRequestID,
+                    focusComposerRequestToken: focusComposerRequestToken,
                     onComposerStateChange: onComposerStateChange
                 )
             }

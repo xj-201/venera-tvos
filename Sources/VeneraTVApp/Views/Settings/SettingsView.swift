@@ -958,11 +958,7 @@ struct SettingsView: View {
 
                 HStack(spacing: 16) {
                     Button {
-                        let enabling = !viewModel.isJogWheelEnabled
-                        viewModel.setJogWheelEnabled(enabling)
-                        if !enabling && isArcTimelinePreviewEnabled {
-                            isArcTimelinePreviewEnabled = false
-                        }
+                        viewModel.setJogWheelEnabled(!viewModel.isJogWheelEnabled)
                     } label: {
                         Label(
                             viewModel.isJogWheelEnabled ? "已开启：沿圆环顺/逆时针画圈微调跳转" : "已关闭圆环手势",

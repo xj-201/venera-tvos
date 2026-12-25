@@ -195,6 +195,11 @@ public struct ComicSourceDescriptor: Identifiable, Hashable, Codable, Sendable {
     public var supportsCategory: Bool { category != nil }
     public var supportsSearch: Bool { search != nil }
 
+    /// Whether this source can submit a comment in the given context (chapter comments vs. comic comments).
+    public func supportsSendingComment(episodeId: String?) -> Bool {
+        episodeId == nil ? supportsSendComment : supportsSendChapterComment
+    }
+
     /// Translates a source setting or UI key using `ComicSource.translation` for the preferred locale.
     public func localizedString(_ key: String, localeIdentifier: String) -> String {
         if let exact = translations[localeIdentifier]?[key] {

@@ -43,5 +43,6 @@
 - 部署目标：`Package.swift` / `project.yml` / `README.md` 均为 tvOS 18.0；勿再按 tvOS 17 添加兼容分支。
 - 导航：`RootTabView` 使用原生 `TabView` + `.sidebarAdaptable`，标签为 推荐 / 搜索 / 书架 / 历史 / 设置；不恢复 `TVTabBarNavigator` 与顶部 TabBar。
 - 弹窗：新增模态使用 `.fullScreenCover` + `.tvModalBackdrop()`，不要回退 `.sheet`。
+  例外：`TVWheelAdjustControl` 调节态的 `fullScreenCover` 是不可见的输入捕获层（非视觉模态），使用 `.presentationBackground(.clear)`，不套 `.tvModalBackdrop()`。
 - 开关：设置页开关统一用 `TVKnobSwitch` 并提供 `label`；不要用系统 `Toggle`（tvOS 会显示文字胶囊）。
 - 输入框：代理相关输入使用 `TVAlignedTextField`，自动保存挂在 `onEditingEnded`，不要在 `onChange` 里逐键保存。

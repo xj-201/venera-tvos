@@ -39,10 +39,7 @@ public final class CommentsViewModel {
     }
 
     public var canSendComment: Bool {
-        if episodeId != nil {
-            return source?.supportsSendChapterComment == true
-        }
-        return source?.supportsSendComment == true
+        source?.supportsSendingComment(episodeId: episodeId) ?? false
     }
 
     public var canLikeComment: Bool {

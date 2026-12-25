@@ -340,6 +340,19 @@ final class Wave4CachePerSourceAndPreviewTests: XCTestCase {
         vm.setArcTimelinePreviewEnabled(true)
         XCTAssertTrue(vm.isArcTimelinePreviewEnabled)
 
+        // Disabling the jog wheel cascades to the preview preference and cancels an active preview.
+        vm.beginTimelinePreview(initialPageIndex: 1)
+        XCTAssertTrue(vm.isTimelinePreviewActive)
+        vm.setJogWheelEnabled(false)
+        XCTAssertFalse(vm.isJogWheelEnabled)
+        XCTAssertFalse(vm.isArcTimelinePreviewEnabled)
+        XCTAssertFalse(vm.isTimelinePreviewActive)
+        let cascadeDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        XCTAssertFalse(cascadeDefaults.bool(forKey: ReaderPreferenceKeys.jogWheelEnabled))
+        XCTAssertFalse(cascadeDefaults.bool(forKey: ReaderPreferenceKeys.arcTimelinePreviewEnabled))
+        vm.setJogWheelEnabled(true)
+        vm.setArcTimelinePreviewEnabled(true)
+
         // Scrubbing preview keeps currentPageIndex stationary until confirmed.
         vm.jumpToPage(2)
         XCTAssertEqual(vm.currentPageIndex, 2)

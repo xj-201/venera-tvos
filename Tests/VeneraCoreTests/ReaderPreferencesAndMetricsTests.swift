@@ -64,6 +64,25 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
         XCTAssertEqual(decoded.tags, ["校园", "恋爱"])
     }
 
+    func testJogWheelPreferenceCascadePersistsPreviewOff() throws {
+        let suiteName = "venera.reader.jogwheel.test.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+
+        ReaderJogWheelPreferences.persistJogWheelEnabled(true, defaults: defaults)
+        XCTAssertTrue(defaults.bool(forKey: ReaderPreferenceKeys.jogWheelEnabled))
+
+        defaults.set(true, forKey: ReaderPreferenceKeys.arcTimelinePreviewEnabled)
+        ReaderJogWheelPreferences.persistJogWheelEnabled(false, defaults: defaults)
+        XCTAssertFalse(defaults.bool(forKey: ReaderPreferenceKeys.jogWheelEnabled))
+        XCTAssertFalse(defaults.bool(forKey: ReaderPreferenceKeys.arcTimelinePreviewEnabled))
+
+        // Re-enabling the jog wheel must not implicitly re-enable timeline preview.
+        ReaderJogWheelPreferences.persistJogWheelEnabled(true, defaults: defaults)
+        XCTAssertTrue(defaults.bool(forKey: ReaderPreferenceKeys.jogWheelEnabled))
+        XCTAssertFalse(defaults.bool(forKey: ReaderPreferenceKeys.arcTimelinePreviewEnabled))
+    }
+
     func testReadingModesAndWebtoonWidthClamping() {
         XCTAssertFalse(ReadingMode.leftToRight.isDoublePage)
         XCTAssertFalse(ReadingMode.rightToLeft.isDoublePage)
@@ -325,6 +344,13 @@ final class ReaderPreferencesAndMetricsTests: XCTestCase {
         XCTAssertEqual(settingsVM.scrollDirection, .traditional)
         XCTAssertEqual(settingsVM.webtoonWidthRatio, 0.72, accuracy: 0.0001)
         XCTAssertFalse(settingsVM.isJogWheelEnabled)
+
+        // SettingsViewModel uses the same cascade owner: disabling jog wheel clears preview too.
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.set(true, forKey: ReaderPreferenceKeys.arcTimelinePreviewEnabled)
+        settingsVM.setJogWheelEnabled(false)
+        XCTAssertFalse(defaults.bool(forKey: ReaderPreferenceKeys.jogWheelEnabled))
+        XCTAssertFalse(defaults.bool(forKey: ReaderPreferenceKeys.arcTimelinePreviewEnabled))
     }
 
     @MainActor
