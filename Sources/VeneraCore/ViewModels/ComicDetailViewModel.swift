@@ -74,7 +74,10 @@ public final class ComicDetailViewModel {
         return !source.supportsFavorites
     }
 
-    public var supportsFavorites: Bool {
+    /// Whether the detail page should present a favorite toggle: either the source exposes
+    /// mutable account favorites, or the source has no favorites and falls back to the local
+    /// bookshelf folder.
+    public var canToggleFavorite: Bool {
         if usesLocalFavorites { return true }
         return source?.supportsFavorites == true && source?.favorites?.supportsAddOrRemove == true
     }
@@ -205,7 +208,7 @@ public final class ComicDetailViewModel {
 
     /// Toggles favorite status for a single-folder source, or removes/toggles a specific folder on multi-folder sources.
     public func toggleFavorite(inFolder folderId: String = "") async {
-        guard supportsFavorites else { return }
+        guard canToggleFavorite else { return }
         if usesLocalFavorites {
             await toggleLocalFavorite()
             return

@@ -115,18 +115,7 @@ public actor LocalBookshelfStore {
         folder.entries.insert(LocalFavoriteEntry(comic: comic), at: 0)
         folder.updatedAt = Date()
 
-        if let durableStore {
-            let payload = try Self.encodePayload(for: folder)
-            let projectedBytes = durableBytesBySourceKey.values.reduce(0, +)
-                - (durableBytesBySourceKey[comic.sourceKey] ?? 0)
-                + payload.count
-            guard projectedBytes <= durableLimitBytes else {
-                throw AppError.localBookshelfFull(limitBytes: durableLimitBytes)
-            }
-            durableStore.setFolderPayload(payload, forSourceKey: comic.sourceKey)
-            durableBytesBySourceKey[comic.sourceKey] = payload.count
-        }
-
+        try writeMirrorPayload(for: folder)
         foldersBySourceKey[comic.sourceKey] = folder
         try persistFile()
     }
@@ -163,17 +152,6 @@ public actor LocalBookshelfStore {
         guard foldersBySourceKey.removeValue(forKey: sourceKey) != nil else { return }
         durableStore?.setFolderPayload(nil, forSourceKey: sourceKey)
         durableBytesBySourceKey.removeValue(forKey: sourceKey)
-        try persistFile()
-    }
-
-    public func clearAll() async throws {
-        try await ensureLoaded()
-        guard !foldersBySourceKey.isEmpty else { return }
-        for sourceKey in foldersBySourceKey.keys {
-            durableStore?.setFolderPayload(nil, forSourceKey: sourceKey)
-        }
-        foldersBySourceKey.removeAll()
-        durableBytesBySourceKey.removeAll()
         try persistFile()
     }
 
@@ -248,12 +226,7 @@ public actor LocalBookshelfStore {
                 } else if let snapshot = snapshotsBySourceKey[sourceKey]?[id] {
                     entries.append(LocalFavoriteEntry(comic: snapshot, isHydrated: true))
                 } else {
-                    entries.append(
-                        LocalFavoriteEntry(
-                            comic: Comic(id: id, sourceKey: sourceKey, title: id, cover: ""),
-                            isHydrated: false
-                        )
-                    )
+                    entries.append(Self.placeholderEntry(id: id, sourceKey: sourceKey))
                 }
             }
             if !replaceExisting {
@@ -374,7 +347,8 @@ public actor LocalBookshelfStore {
         for sourceKey in mirrorKeysToPush {
             guard let folder = foldersBySourceKey[sourceKey],
                   let payload = try? Self.encodePayload(for: folder) else { continue }
-            let projectedBytes = durableBytesBySourceKey.values.reduce(0, +) + payload.count
+            // Replaces this key's previous mirror payload; skip (keep the old mirror) when over budget.
+            let projectedBytes = projectedMirrorBytes(replacing: sourceKey, payloadByteCount: payload.count)
             guard projectedBytes <= durableLimitBytes else { continue }
             durableStore?.setFolderPayload(payload, forSourceKey: sourceKey)
             durableBytesBySourceKey[sourceKey] = payload.count
@@ -389,12 +363,8 @@ public actor LocalBookshelfStore {
             durableStore?.setFolderPayload(nil, forSourceKey: folder.sourceKey)
             durableBytesBySourceKey.removeValue(forKey: folder.sourceKey)
         } else {
+            try writeMirrorPayload(for: folder)
             foldersBySourceKey[folder.sourceKey] = folder
-            if let durableStore {
-                let payload = try Self.encodePayload(for: folder)
-                durableStore.setFolderPayload(payload, forSourceKey: folder.sourceKey)
-                durableBytesBySourceKey[folder.sourceKey] = payload.count
-            }
         }
         try persistFile()
     }
@@ -436,6 +406,32 @@ public actor LocalBookshelfStore {
         )
     }
 
+    private static func placeholderEntry(id: String, sourceKey: String) -> LocalFavoriteEntry {
+        LocalFavoriteEntry(
+            comic: Comic(id: id, sourceKey: sourceKey, title: id, cover: ""),
+            isHydrated: false
+        )
+    }
+
+    /// Sum of mirror payload bytes, with `sourceKey`'s old payload replaced by `payloadByteCount`.
+    private func projectedMirrorBytes(replacing sourceKey: String, payloadByteCount: Int) -> Int {
+        durableBytesBySourceKey.values.reduce(0, +)
+            - (durableBytesBySourceKey[sourceKey] ?? 0)
+            + payloadByteCount
+    }
+
+    /// Encodes a non-empty folder, enforces the mirror budget, then writes it and updates
+    /// byte accounting. Throws before touching the mirror when over budget.
+    private func writeMirrorPayload(for folder: LocalFavoriteFolder) throws {
+        guard let durableStore else { return }
+        let payload = try Self.encodePayload(for: folder)
+        guard projectedMirrorBytes(replacing: folder.sourceKey, payloadByteCount: payload.count) <= durableLimitBytes else {
+            throw AppError.localBookshelfFull(limitBytes: durableLimitBytes)
+        }
+        durableStore.setFolderPayload(payload, forSourceKey: folder.sourceKey)
+        durableBytesBySourceKey[folder.sourceKey] = payload.count
+    }
+
     private static func encodePayload(for folder: LocalFavoriteFolder) throws -> Data {
         let payload = LocalFavoriteFolderPayload(
             sourceKey: folder.sourceKey,
@@ -452,10 +448,7 @@ public actor LocalBookshelfStore {
         decoder.dateDecodingStrategy = .secondsSince1970
         let payload = try decoder.decode(LocalFavoriteFolderPayload.self, from: data)
         let entries = payload.ids.map { id in
-            LocalFavoriteEntry(
-                comic: Comic(id: id, sourceKey: payload.sourceKey, title: id, cover: ""),
-                isHydrated: false
-            )
+            placeholderEntry(id: id, sourceKey: payload.sourceKey)
         }
         return LocalFavoriteFolder(
             sourceKey: payload.sourceKey,

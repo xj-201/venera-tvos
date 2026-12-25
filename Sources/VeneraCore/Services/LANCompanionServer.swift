@@ -612,14 +612,8 @@ public actor LANCompanionServer {
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
-        let request = try? decoder.decode(LocalBookshelfImportRequestDTO.self, from: body)
-        let backup: LocalBookshelfBackup?
-        if let inline = request?.backup {
-            backup = inline
-        } else {
-            backup = try? decoder.decode(LocalBookshelfBackup.self, from: body)
-        }
-        guard let backup else {
+        guard let request = try? decoder.decode(LocalBookshelfImportRequestDTO.self, from: body),
+              let backup = request.backup else {
             return Self.jsonError(status: 400, message: "无效的本地书架备份 JSON。")
         }
         if Task.isCancelled { return Self.clientGoneResponse() }
@@ -627,7 +621,7 @@ public actor LANCompanionServer {
         do {
             let summary = try await localBookshelfStore.importBackup(
                 backup,
-                replaceExisting: request?.replace ?? false
+                replaceExisting: request.replace ?? false
             )
             let msg = "已导入本地书架备份：\(summary.folderCount) 个文件夹、\(summary.comicCount) 本漫画"
             updateLastEventMessage(msg)

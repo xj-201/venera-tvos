@@ -33,9 +33,9 @@
 
 ---
 
-## 2. 自动化测试清单（共 25 个相关用例）
+## 2. 自动化测试清单（共 26 个相关用例）
 
-### 2.1 Store / 持久化 / 并发（19 个，`Tests/VeneraCoreTests/LocalBookshelfStoreTests.swift`）
+### 2.1 Store / 持久化 / 并发（20 个，`Tests/VeneraCoreTests/LocalBookshelfStoreTests.swift`）
 
 | 编号 | 测试方法 | 覆盖点 |
 |---|---|---|
@@ -48,6 +48,7 @@
 | R07 | `testCorruptCacheFileRecoversFromMirrorOrThrowsWithoutMirror` | 损坏缓存：有镜像自动恢复并重写；无镜像抛 `persistenceError` |
 | R08 | `testFailedBudgetAddLeavesStateAndMirrorUnchangedAndRemoveFreesBudget` | 超预算新增原子性 + 删除释放预算 |
 | R09 | `testConcurrentAddsSerializeWithoutDataLoss` | 50 并发 add 无丢失、导出与存储一致 |
+| R10 | `testMirrorHealReplacesOldPayloadWithoutDoubleCounting` | 镜像回填按替换旧 payload 计算预算（防旧+新双计）；同时断言默认预算为 300 KB |
 | S01 | `testImportDedupesAndTrimsIDsAndRejectsUnsafeSourceKeys` | 空白裁剪、去重、非法源 key 忽略 |
 | S02 | `testFailedImportLeavesExistingStateUnchanged` | 非法导入（非法 key）与超预算导入均原子失败、不写状态 |
 | S03 | `testExportBackupJSONContainsOnlyIDsAndFolderKeys` | 导出字段白名单 / 隐私最小化 |
@@ -69,7 +70,7 @@
 | S05 | `testMissingTokenIsRejected` | 导出 + 导入无 token 均 403 且无写入 |
 | S06 | `testExpiredTokenRejectsExport` | 过期 token 403（错误文案含 expired） |
 | S07 | `testInvalidImportBodyReturns400` | 非法 JSON 返回 400 且 store 不变 |
-| S08 | `testExportThenImportRoundTripOnFreshStore` | 导出→原样导入（含原始备份 body 兼容路径），ID 顺序与待补水状态一致 |
+| S08 | `testExportThenImportRoundTripOnFreshStore` | 导出→导入（包装后的备份请求体），ID 顺序与待补水状态一致 |
 
 ### 2.3 LAN 手机页面渲染契约（1 个，`Tests/VeneraCoreTests/LANRendererWP10ATests.swift`）
 
@@ -84,7 +85,7 @@
 
 ---
 
-## 3. 测试精简记录（35 → 25：移除 13、新增 3 个自动化用例）
+## 3. 测试精简记录（35 → 26：移除 13、新增 4 个自动化用例）
 
 | 处置 | 用例 | 原因 / 覆盖去向 |
 |---|---|---|
@@ -104,6 +105,7 @@
 | 新增 | `testConcurrentAddsSerializeWithoutDataLoss` | 自动化替代并发安全人工判断 |
 | 新增 | `testHandleLocalBookshelfImportedRefreshesVisibleLocalBookshelf` | 自动化替代 LAN 导入后界面刷新的人工检查 |
 | 新增 | `testDeleteSourceCascadesLocalFavoritesAndMarkers` | 自动化替代删除源级联清理的人工检查 |
+| 新增 | `testMirrorHealReplacesOldPayloadWithoutDoubleCounting` | 覆盖评审发现的镜像回填预算双计缺陷，并断言默认 300 KB 上限 |
 
 ## 4. 人工项 → 自动化替代（不设人工验收）
 
@@ -148,12 +150,12 @@ swift test
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| 静态语法 `swiftc -parse` | ✅ 已通过 | 改动文件全部通过（本地执行） |
-| store / 持久化 / 导入导出 / 并发逻辑 | ✅ 本地 runner 通过 | 恢复+占位+补水、双向合并自愈、损坏恢复、预算原子性与释放、导出去重/非法 key、幂等合并、并发 add 全部断言通过 |
+| 静态语法 `swiftc -parse` | ✅ 已通过 | 评审修复后的改动文件全部通过（本地执行） |
+| store / 持久化 / 导入导出 / 并发逻辑 | ✅ 本地 runner 通过 | 评审修复后重新编译并实跑通过：恢复+占位+补水、双向合并自愈、损坏恢复、预算原子性与替换旧 payload 防双计、导出去重/非法 key、幂等合并、并发 add |
 | LAN 页面渲染 / JS | ✅ 本地通过 | 本地 stub 编译 + `node --check` 通过；单 `<script>`、契约、转义断言通过 |
-| macOS 本机全量 `swift test` | ✅ 通过 | 修复两处失败后本地重跑全量 `swift test` 通过（0 失败）；首次运行的 2 个失败原因与修复：F03 移除与分流无关的登录断言、既有 Wave7 缓存文案断言的空白字符归一化 |
-| macOS 本机编译（Xcode / `xcodebuild`） | ✅ 通过 | 用户确认本地编译成功 |
-| CI `swift test` / 无签名构建 | 非必需 | PR #14 自动触发的 run 已取消，不作为通过前提；本地执行结果已满足通过判据，未执行项仍标 NOT_RUN |
+| macOS 本机全量 `swift test` | ⚠️ 待重跑（评审修复后） | 评审修复前本地重跑已通过（0 失败，首次 2 个失败已修复）；评审修复改动了 store 预算记账、`BookshelfViewModel` 依赖拆分、详情页属性改名、LAN 导入请求体收紧与弹窗时序，需本地再跑一次全量 `swift test` 确认 |
+| macOS 本机编译（Xcode / `xcodebuild`） | ⚠️ 待重跑（评审修复后） | 修复前用户已确认本地编译成功；本轮改动后需重新编译确认 |
+| CI `swift test` / 无签名构建 | 非必需 | PR #14 自动触发的 run 已尝试取消（当前令牌无 `actions:write`，需网页手动 Cancel），不作为通过前提；未执行项仍标 NOT_RUN |
 
 ---
 

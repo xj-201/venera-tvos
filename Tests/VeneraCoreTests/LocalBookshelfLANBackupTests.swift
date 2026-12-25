@@ -146,11 +146,20 @@ final class LocalBookshelfLANBackupTests: XCTestCase {
 
         let (targetServer, targetStore, targetDir) = try await makeServer()
         defer { try? FileManager.default.removeItem(at: targetDir) }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let exportedBackup = try decoder.decode(LocalBookshelfBackup.self, from: exported.body)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let importBody = try encoder.encode(
+            ImportRequest(token: "token123", replace: false, backup: exportedBackup)
+        )
         let imported = await targetServer.handleHTTPRequest(
             method: "POST",
             target: "/api/local-bookshelf/import?token=token123",
             headers: ["content-type": "application/json"],
-            body: exported.body
+            body: importBody
         )
         XCTAssertEqual(imported.statusCode, 200)
 

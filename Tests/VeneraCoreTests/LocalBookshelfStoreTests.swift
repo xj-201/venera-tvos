@@ -120,6 +120,7 @@ final class LocalBookshelfStoreTests: XCTestCase {
     }
 
     func testUserDefaultsDurableStoreRoundTrip() throws {
+        XCTAssertEqual(LocalBookshelfStore.durableByteLimit, 300 * 1024)
         let suiteName = "venera.localbookshelf.ud.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             XCTFail("Could not create UserDefaults suite")
@@ -279,6 +280,33 @@ final class LocalBookshelfStoreTests: XCTestCase {
             let restoredComics = try await restored.comics(sourceKey: "srcA")
             XCTAssertEqual(restoredComics.map(\.id), ["c2", "c1"])
         }
+    }
+
+    func testMirrorHealReplacesOldPayloadWithoutDoubleCounting() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("local_bookshelf.json")
+        let mirror = InMemoryDurableStore()
+
+        let first = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+        try await first.add(makeComic(id: "c1", sourceKey: "srcA", title: "First"))
+        let oldMirrorBytes = mirror.totalBytes
+        try await Task.sleep(nanoseconds: 2_000_000)
+
+        // The cache file gains c2 while the mirror still holds the old c1 payload.
+        let fileOnly = LocalBookshelfStore(storageURL: fileURL)
+        try await fileOnly.add(makeComic(id: "c2", sourceKey: "srcA", title: "Second"))
+
+        // Budget fits the new single-folder payload but not old + new (which a double-count would require).
+        let limit = oldMirrorBytes + 40
+        let healed = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror, durableByteLimit: limit)
+        let comics = try await healed.comics(sourceKey: "srcA")
+        XCTAssertEqual(comics.map(\.id), ["c2", "c1"])
+
+        try FileManager.default.removeItem(at: fileURL)
+        let restored = LocalBookshelfStore(storageURL: fileURL, durableStore: mirror)
+        let restoredIDs = try await restored.comics(sourceKey: "srcA").map(\.id)
+        XCTAssertEqual(restoredIDs, ["c2", "c1"])
     }
 
     func testCorruptCacheFileRecoversFromMirrorOrThrowsWithoutMirror() async throws {
@@ -653,7 +681,7 @@ final class LocalBookshelfStoreTests: XCTestCase {
 
         await viewModel.load()
         XCTAssertTrue(viewModel.usesLocalFavorites)
-        XCTAssertTrue(viewModel.supportsFavorites)
+        XCTAssertTrue(viewModel.canToggleFavorite)
         XCTAssertFalse(viewModel.isFavorite)
 
         await viewModel.toggleFavorite()

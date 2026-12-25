@@ -1,32 +1,19 @@
 import Foundation
 import Observation
 
-/// Bounded concurrency for re-fetching local bookshelf placeholders after a cache purge.
-private let localHydrationConcurrency = 4
-
-/// Fetches one comic's snapshot for a local bookshelf placeholder. Returns `nil` when the source
-/// cannot resolve the ID (login required, removed comic, or network failure).
-private func fetchLocalSnapshot(
-    id: String,
-    sourceKey: String,
-    sourceManager: ComicSourceManager
-) async -> (String, Comic?) {
-    let details = try? await sourceManager.parser.loadComicInfo(sourceKey: sourceKey, comicId: id)
-    return (id, details?.toComic())
-}
-
 /// ViewModel managing per-source account bookshelves (`ComicSource.favorites != nil`)
 /// plus the local bookshelf used by sources without account favorites.
 ///
 /// Remote sources keep their account-bound favorites (single-folder and multi-folder) and
 /// authentication (`password`, `cookies`, or LAN QR `webviewCompanion`). Enabled sources that
-/// declare no `favorites` occupy one folder each inside the local bookshelf instead.
+/// declare no `favorites` occupy one folder each inside the local bookshelf instead; local-store
+/// operations are delegated to `LocalBookshelfCoordinator`.
 @MainActor
 @Observable
 public final class BookshelfViewModel {
     private let sourceManager: ComicSourceManager
     private let favoriteStatusStore: FavoriteStatusStore?
-    private let localBookshelfStore: LocalBookshelfStore?
+    private let localBookshelf: LocalBookshelfCoordinator
 
     // MARK: - Sources & Selection
 
@@ -103,7 +90,7 @@ public final class BookshelfViewModel {
     ) {
         self.sourceManager = sourceManager
         self.favoriteStatusStore = favoriteStatusStore
-        self.localBookshelfStore = localBookshelfStore
+        self.localBookshelf = LocalBookshelfCoordinator(store: localBookshelfStore)
     }
 
     // MARK: - Source Management
@@ -631,9 +618,7 @@ public final class BookshelfViewModel {
     /// Rebuilds local folders from the enabled sources lacking account favorites, keeping the
     /// current folder when it still exists.
     private func loadLocalFolders(autoSelectFirst: Bool) async {
-        let localFolders = localBookshelfSources.map {
-            FavoriteFolder(id: $0.key, name: $0.name, sourceKey: $0.key)
-        }
+        let localFolders = localBookshelf.folders(for: localBookshelfSources)
         folders = localFolders
 
         if let currentFolder = selectedFolder,
@@ -650,7 +635,7 @@ public final class BookshelfViewModel {
     }
 
     private func loadLocalComics(refresh: Bool) async {
-        guard let folder = selectedFolder, let localBookshelfStore else {
+        guard let folder = selectedFolder, localBookshelf.isAvailable else {
             comics = []
             return
         }
@@ -670,7 +655,7 @@ public final class BookshelfViewModel {
         }
 
         do {
-            let loaded = try await localBookshelfStore.comics(sourceKey: folder.sourceKey)
+            let loaded = try await localBookshelf.loadComics(sourceKey: folder.sourceKey)
             guard selectionGeneration == generation,
                   isLocalBookshelfSelected,
                   selectedFolder?.id == targetFolderID else {
@@ -689,27 +674,31 @@ public final class BookshelfViewModel {
     /// comic from its source and replacing cards in place. Runs detached from the caller so a large
     /// folder never blocks bookshelf loading, and stops scheduling work once the selection changes.
     private func scheduleLocalHydration(folder: FavoriteFolder, generation: Int) {
-        guard let localBookshelfStore else { return }
         let sourceKey = folder.sourceKey
         let sourceManager = self.sourceManager
+        let coordinator = localBookshelf
         Task { [weak self] in
             guard let self else { return }
-            guard let pendingIDs = try? await localBookshelfStore.pendingHydrationIDs(sourceKey: sourceKey),
-                  !pendingIDs.isEmpty else { return }
+            let pendingIDs = await coordinator.pendingHydrationIDs(sourceKey: sourceKey)
+            guard !pendingIDs.isEmpty else { return }
 
             await withTaskGroup(of: (String, Comic?).self) { group in
                 var nextIndex = 0
-                while nextIndex < min(localHydrationConcurrency, pendingIDs.count) {
+                while nextIndex < min(LocalBookshelfCoordinator.hydrationConcurrency, pendingIDs.count) {
                     let id = pendingIDs[nextIndex]
                     nextIndex += 1
                     group.addTask {
-                        await fetchLocalSnapshot(id: id, sourceKey: sourceKey, sourceManager: sourceManager)
+                        await LocalBookshelfCoordinator.fetchSnapshot(
+                            id: id,
+                            sourceKey: sourceKey,
+                            sourceManager: sourceManager
+                        )
                     }
                 }
 
                 for await (id, snapshot) in group {
                     if let snapshot {
-                        try? await localBookshelfStore.updateSnapshot(snapshot)
+                        await coordinator.updateSnapshot(snapshot)
                         guard selectionGeneration == generation,
                               isLocalBookshelfSelected,
                               selectedFolder?.id == folder.id,
@@ -721,7 +710,11 @@ public final class BookshelfViewModel {
                     let nextID = pendingIDs[nextIndex]
                     nextIndex += 1
                     group.addTask {
-                        await fetchLocalSnapshot(id: nextID, sourceKey: sourceKey, sourceManager: sourceManager)
+                        await LocalBookshelfCoordinator.fetchSnapshot(
+                            id: nextID,
+                            sourceKey: sourceKey,
+                            sourceManager: sourceManager
+                        )
                     }
                 }
             }
@@ -730,14 +723,14 @@ public final class BookshelfViewModel {
 
     @discardableResult
     private func removeLocalFavorite(comic: Comic) async -> Bool {
-        guard let localBookshelfStore else { return false }
+        guard localBookshelf.isAvailable else { return false }
 
         isMutatingRemote = true
         contentErrorMessage = nil
         defer { isMutatingRemote = false }
 
         do {
-            try await localBookshelfStore.remove(comicId: comic.id, sourceKey: comic.sourceKey)
+            try await localBookshelf.remove(comic: comic)
             comics.removeAll { $0.id == comic.id && $0.sourceKey == comic.sourceKey }
             favoriteStatusStore?.setFavorited(false, comic: comic)
             return true
@@ -763,6 +756,9 @@ public final class BookshelfViewModel {
         currentPage = 1
         maxPage = nil
         nextToken = nil
+        isLoadingFolders = false
+        isLoadingComics = false
+        isLoadingMoreComics = false
         contentErrorMessage = nil
     }
 

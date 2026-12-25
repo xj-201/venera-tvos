@@ -16,6 +16,12 @@ private enum BookshelfFocusRow: Hashable {
 
 private typealias BookshelfFocusID = TVRowFocusItem<BookshelfFocusRow>
 
+/// Identifies a row in the Play/Pause source drawer: the local bookshelf or a remote source.
+private enum BookshelfDrawerTarget: Hashable {
+    case localBookshelf
+    case source(String)
+}
+
 /// Presentation flags for one bookshelf pane: a remote source's account bookshelf or the local bookshelf.
 private struct BookshelfPaneConfig {
     let title: String
@@ -61,9 +67,6 @@ struct SourceBookshelfView: View {
     let appViewModel: AppViewModel
     @Bindable var viewModel: BookshelfViewModel
 
-    /// Drawer focus identifier for the local bookshelf row (never a real source key).
-    private static let localDrawerID = "__local_bookshelf__"
-
     @State private var detailNavPath: [BookshelfDetailRoute] = []
     @State private var isAddFolderSheetPresented = false
     @State private var newFolderName = ""
@@ -72,7 +75,7 @@ struct SourceBookshelfView: View {
     @State private var lastPlayPauseUptime: TimeInterval = 0
     @State private var savedFocusBeforeDrawer: BookshelfFocusID?
     @Namespace private var drawerFocusScope
-    @FocusState private var focusedSidebarSourceKey: String?
+    @FocusState private var focusedSidebarTarget: BookshelfDrawerTarget?
     @FocusState private var focusedItem: BookshelfFocusID?
 
     var body: some View {
@@ -183,11 +186,15 @@ struct SourceBookshelfView: View {
 
     // MARK: - Play/Pause Slide-Over Source Drawer
 
-    private var preferredDrawerSourceKey: String? {
-        if viewModel.isLocalBookshelfSelected { return Self.localDrawerID }
-        return viewModel.selectedSourceKey
-            ?? viewModel.favoriteSources.first?.key
-            ?? (viewModel.hasLocalBookshelf ? Self.localDrawerID : nil)
+    private var preferredDrawerTarget: BookshelfDrawerTarget? {
+        if viewModel.isLocalBookshelfSelected { return .localBookshelf }
+        if let selectedSourceKey = viewModel.selectedSourceKey {
+            return .source(selectedSourceKey)
+        }
+        if let firstSourceKey = viewModel.favoriteSources.first?.key {
+            return .source(firstSourceKey)
+        }
+        return viewModel.hasLocalBookshelf ? .localBookshelf : nil
     }
 
     private var currentPaneConfig: BookshelfPaneConfig? {
@@ -198,13 +205,13 @@ struct SourceBookshelfView: View {
 
     private func openSourceDrawer() {
         savedFocusBeforeDrawer = focusedItem
-        let target = preferredDrawerSourceKey
+        let target = preferredDrawerTarget
         isSourceSidebarPresented = true
-        focusedSidebarSourceKey = target
+        focusedSidebarTarget = target
         Task { @MainActor in
             await Task.yield()
-            if isSourceSidebarPresented, focusedSidebarSourceKey == nil {
-                focusedSidebarSourceKey = target
+            if isSourceSidebarPresented, focusedSidebarTarget == nil {
+                focusedSidebarTarget = target
             }
         }
     }
@@ -212,7 +219,7 @@ struct SourceBookshelfView: View {
     private func closeSourceDrawer(restoreFocus: Bool) {
         let targetRestore = restoreFocus ? savedFocusBeforeDrawer : nil
         savedFocusBeforeDrawer = nil
-        focusedSidebarSourceKey = nil
+        focusedSidebarTarget = nil
         isSourceSidebarPresented = false
         guard restoreFocus else { return }
         Task { @MainActor in
@@ -227,7 +234,7 @@ struct SourceBookshelfView: View {
     }
 
     private var sourceDrawerOverlay: some View {
-        let defaultSourceKey = preferredDrawerSourceKey
+        let defaultTarget = preferredDrawerTarget
         return VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
                 Text("书架漫画源")
@@ -266,8 +273,8 @@ struct SourceBookshelfView: View {
                             .frame(height: 68)
                         }
                         .buttonStyle(BookshelfDrawerRowButtonStyle(isSelected: viewModel.isLocalBookshelfSelected))
-                        .focused($focusedSidebarSourceKey, equals: Self.localDrawerID)
-                        .prefersDefaultFocus(Self.localDrawerID == defaultSourceKey, in: drawerFocusScope)
+                        .focused($focusedSidebarTarget, equals: .localBookshelf)
+                        .prefersDefaultFocus(defaultTarget == .localBookshelf, in: drawerFocusScope)
                     }
 
                     ForEach(viewModel.favoriteSources) { source in
@@ -296,8 +303,8 @@ struct SourceBookshelfView: View {
                             .frame(height: 68)
                         }
                         .buttonStyle(BookshelfDrawerRowButtonStyle(isSelected: isSelected))
-                        .focused($focusedSidebarSourceKey, equals: source.key)
-                        .prefersDefaultFocus(source.key == defaultSourceKey, in: drawerFocusScope)
+                        .focused($focusedSidebarTarget, equals: .source(source.key))
+                        .prefersDefaultFocus(defaultTarget == .source(source.key), in: drawerFocusScope)
                         .contextMenu {
                             Button("置顶漫画源") {
                                 Task { await appViewModel.moveSourceToFirst(key: source.key) }
@@ -348,7 +355,7 @@ struct SourceBookshelfView: View {
         }
         .focusSection()
         .focusScope(drawerFocusScope)
-        .defaultFocus($focusedSidebarSourceKey, defaultSourceKey)
+        .defaultFocus($focusedSidebarTarget, defaultTarget)
         .ignoresSafeArea(edges: .vertical)
     }
 

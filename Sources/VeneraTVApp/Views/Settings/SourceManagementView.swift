@@ -82,15 +82,17 @@ struct SourceManagementView: View {
             "确认删除漫画源？",
             isPresented: Binding(
                 get: { pendingDeleteSource != nil },
-                set: { if !$0 { pendingDeleteSource = nil } }
+                set: { if !$0 { pendingDeleteSource = nil; pendingDeleteLocalCount = nil } }
             )
         ) {
             Button("取消", role: .cancel) {
                 pendingDeleteSource = nil
+                pendingDeleteLocalCount = nil
             }
             Button("删除", role: .destructive) {
                 if let target = pendingDeleteSource {
                     pendingDeleteSource = nil
+                    pendingDeleteLocalCount = nil
                     Task { await viewModel.deleteSource(key: target.key) }
                 }
             }
@@ -344,10 +346,15 @@ struct SourceManagementView: View {
                     .focused($focusedItem, equals: SourceManagementFocusID(row: .sourceRow(idx), index: 1, id: "toggle-\(source.key)"))
 
                     Button(role: .destructive) {
-                        pendingDeleteSource = source
-                        pendingDeleteLocalCount = nil
+                        guard pendingDeleteSource == nil else { return }
+                        // Resolve the local favorite count before presenting the alert so the
+                        // message includes it (SwiftUI fixes alert text at presentation time).
                         Task {
-                            pendingDeleteLocalCount = await viewModel.localFavoriteCount(sourceKey: source.key)
+                            let count = source.supportsFavorites
+                                ? 0
+                                : await viewModel.localFavoriteCount(sourceKey: source.key)
+                            pendingDeleteLocalCount = count
+                            pendingDeleteSource = source
                         }
                     } label: {
                         Image(systemName: "trash")
