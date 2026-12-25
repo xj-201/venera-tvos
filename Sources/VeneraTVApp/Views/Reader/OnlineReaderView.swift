@@ -923,7 +923,7 @@ struct OnlineReaderView: View {
             .tvFullWidthFocusSection()
 
             HStack(spacing: 14) {
-                hudRowLabel("滚动方向：")
+                hudRowLabel(viewModel.readingModeCategory.isPaged ? "翻页方向：" : "滚动方向：")
 
                 if viewModel.readingModeCategory.isPaged {
                     ForEach(Array(PagedDirectionMode.allCases.enumerated()), id: \.element) { idx, direction in

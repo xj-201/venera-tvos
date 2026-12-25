@@ -248,8 +248,10 @@ private func requestReaderFocus(on view: UIView) {
 // MARK: - Full-Screen Paged Reader Remote Overlay (Zero White Focus Overlay)
 
 /// Invisible focusable UIKit responder covering the paged canvas so tvOS never paints a white focus halo,
-/// while handling directional clicks, swipes (`ScrollDirectionMode`), double-select zoom + pan,
+/// while handling directional clicks, swipes, double-select zoom + pan,
 /// Play/Pause, and outer-ring jog wheel (with optional timeline preview scrubbing).
+/// Paged horizontal swipes follow `isPagedTurnRightToLeft` exclusively; vertical
+/// swipes and zoom panning continue to respect `scrollDirection`.
 struct PagedReaderControlOverlay: UIViewRepresentable {
     let isPagedTurnRightToLeft: Bool
     let scrollDirection: ScrollDirectionMode
@@ -628,14 +630,10 @@ final class PagedReaderControlUIView: UIView {
 
             if abs(dx) > abs(dy), abs(dx) >= threshold {
                 panTriggeredInCurrentTouch = true
-                // Natural horizontal swipe: swipe left (< 0) advances right in LTR;
-                // traditional horizontal swipe: inverted.
-                let advanceVisualRight = scrollDirection == .natural ? (dx < 0) : (dx > 0)
-                if isPagedTurnRightToLeft {
-                    if advanceVisualRight { onPreviousPage?() } else { onNextPage?() }
-                } else {
-                    if advanceVisualRight { onNextPage?() } else { onPreviousPage?() }
-                }
+                // 左右滑动翻页只跟随阅读界面的翻页方向设置：
+                // 从左到右 -> 左滑下一页；从右到左 -> 右滑下一页。
+                let advancesToNextPage = isPagedTurnRightToLeft ? (dx > 0) : (dx < 0)
+                if advancesToNextPage { onNextPage?() } else { onPreviousPage?() }
             } else if abs(dy) >= threshold {
                 panTriggeredInCurrentTouch = true
                 let advanceForward = scrollDirection == .natural ? (dy < 0) : (dy > 0)
@@ -672,10 +670,10 @@ final class PagedReaderControlUIView: UIView {
             let current = recognizer.translation(in: self)
             let dx = current.x - lastPanPoint.x
             lastPanPoint = current
-            // Natural swipe left (< 0) advances visually right; traditional inverted.
-            let visualStepSign: CGFloat = (scrollDirection == .natural) ? -1.0 : 1.0
+            // 预览条横向拖动与翻页方向设置保持一致：
+            // 从左到右 -> 左滑增加页码；从右到左 -> 右滑增加页码。
             let modeSign: CGFloat = isPagedTurnRightToLeft ? -1.0 : 1.0
-            previewPanAccumulator += dx * visualStepSign * modeSign
+            previewPanAccumulator += -dx * modeSign
             var steps = 0
             while previewPanAccumulator >= stepThreshold {
                 previewPanAccumulator -= stepThreshold
