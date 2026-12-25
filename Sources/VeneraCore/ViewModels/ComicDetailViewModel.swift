@@ -11,6 +11,7 @@ public final class ComicDetailViewModel {
     private let sourceManager: ComicSourceManager
     private let historyStore: HistoryStore
     private let favoriteStatusStore: FavoriteStatusStore?
+    private let localBookshelfStore: LocalBookshelfStore?
 
     public let comicId: String
     public let sourceKey: String
@@ -66,12 +67,24 @@ public final class ComicDetailViewModel {
         details?.subtitle ?? initialComic?.subtitle
     }
 
-    public var supportsFavorites: Bool {
-        source?.supportsFavorites == true && source?.favorites?.supportsAddOrRemove == true
+    /// `true` when the source declares no account favorites, so favorites fall back to the
+    /// source's folder inside the local bookshelf.
+    public var usesLocalFavorites: Bool {
+        guard let source else { return false }
+        return !source.supportsFavorites
+    }
+
+    /// Whether the detail page should present a favorite toggle: either the source exposes
+    /// mutable account favorites, or the source has no favorites and falls back to the local
+    /// bookshelf folder.
+    public var canToggleFavorite: Bool {
+        if usesLocalFavorites { return true }
+        return source?.supportsFavorites == true && source?.favorites?.supportsAddOrRemove == true
     }
 
     public var isMultiFolderFavorites: Bool {
-        source?.favorites?.multiFolder == true
+        if usesLocalFavorites { return false }
+        return source?.favorites?.multiFolder == true
     }
 
     public var isLoggedInToSource: Bool {
@@ -88,7 +101,8 @@ public final class ComicDetailViewModel {
         initialComic: Comic? = nil,
         sourceManager: ComicSourceManager,
         historyStore: HistoryStore,
-        favoriteStatusStore: FavoriteStatusStore? = nil
+        favoriteStatusStore: FavoriteStatusStore? = nil,
+        localBookshelfStore: LocalBookshelfStore? = nil
     ) {
         self.comicId = comicId
         self.sourceKey = sourceKey
@@ -96,6 +110,7 @@ public final class ComicDetailViewModel {
         self.sourceManager = sourceManager
         self.historyStore = historyStore
         self.favoriteStatusStore = favoriteStatusStore
+        self.localBookshelfStore = localBookshelfStore
     }
 
     // MARK: - Loading
@@ -115,13 +130,16 @@ public final class ComicDetailViewModel {
             )
             details = loadedDetails
             // 收藏状态解析优先级：
+            //   0) 源没有账号收藏夹 -> 以本地书架为准；
             //   1) 源明确表态（true / false）-> 以源为准；
             //   2) 源未表态（nil）-> 回退到本地 FavoriteStatusStore。
             //
             // 修的是这个缺陷：本 VM 之前对 store **只写不读**，导致源不返回
             // isFavorite 时（如漫画柜）详情页永远显示「收藏」，即使本地已记录
             // 为已收藏。注意只在 nil 时回退——源明确返回 false 时不得被本地记录覆盖。
-            if let sourceFavorite = loadedDetails.isFavorite {
+            if usesLocalFavorites {
+                await refreshLocalFavoriteStatus()
+            } else if let sourceFavorite = loadedDetails.isFavorite {
                 isFavorite = sourceFavorite
             } else if let store = favoriteStatusStore {
                 isFavorite = store.isFavorited(comicId: comicId, sourceKey: sourceKey)
@@ -139,6 +157,10 @@ public final class ComicDetailViewModel {
                chapters.isGrouped,
                groupIndex - 1 < chapters.groupCount {
                 selectedChapterGroupIndex = groupIndex - 1
+            }
+
+            if usesLocalFavorites {
+                return
             }
 
             if isMultiFolderFavorites && isLoggedInToSource {
@@ -186,7 +208,11 @@ public final class ComicDetailViewModel {
 
     /// Toggles favorite status for a single-folder source, or removes/toggles a specific folder on multi-folder sources.
     public func toggleFavorite(inFolder folderId: String = "") async {
-        guard supportsFavorites else { return }
+        guard canToggleFavorite else { return }
+        if usesLocalFavorites {
+            await toggleLocalFavorite()
+            return
+        }
         guard isLoggedInToSource else {
             actionMessage = "请先在书架页登录「\(source?.name ?? sourceKey)」账号。"
             return
@@ -330,6 +356,44 @@ public final class ComicDetailViewModel {
     }
 
     // MARK: - Private Helpers
+
+    private func refreshLocalFavoriteStatus() async {
+        guard let localBookshelfStore else {
+            isFavorite = false
+            return
+        }
+        let favorited = (try? await localBookshelfStore.isFavorited(
+            comicId: comicId,
+            sourceKey: sourceKey
+        )) ?? false
+        isFavorite = favorited
+        favoriteStatusStore?.setFavorited(favorited, comicId: comicId, sourceKey: sourceKey)
+    }
+
+    private func toggleLocalFavorite() async {
+        guard let localBookshelfStore else { return }
+        guard let snapshot = details?.toComic() ?? initialComic else {
+            actionMessage = "漫画信息尚未加载完成，请稍后再试。"
+            return
+        }
+
+        isUpdatingFavorite = true
+        defer { isUpdatingFavorite = false }
+
+        let isAdding = !isFavorite
+        do {
+            if isAdding {
+                try await localBookshelfStore.add(snapshot)
+            } else {
+                try await localBookshelfStore.remove(comicId: comicId, sourceKey: sourceKey)
+            }
+            isFavorite = isAdding
+            favoriteStatusStore?.setFavorited(isAdding, comicId: comicId, sourceKey: sourceKey)
+            actionMessage = isAdding ? "已收藏到本地书架" : "已从本地书架移除"
+        } catch {
+            actionMessage = error.localizedDescription
+        }
+    }
 
     private func refreshFavoriteFoldersQuietly() async {
         guard let result = try? await sourceManager.parser.loadFavoriteFolders(

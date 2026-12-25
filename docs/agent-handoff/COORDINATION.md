@@ -4,7 +4,7 @@
 
 - 基线提交：`c7f04125b34bbf071db7130e5fc5c1ead5868041`。
 - 总体范围见 `docs/MODIFICATION_PLAN.md`；WP-07 及后续重任务以本目录细碎任务卡为准。
-- 不新增离线下载、WebDAV、跨源本地书架、全仓依赖升级或主题重构。
+- 不新增离线下载、WebDAV、全仓依赖升级或主题重构。
 - 保留 tvOS 18+、Swift 6、正常 Venera JS 插件兼容协议、代理设置、LAN 助手和三种阅读模式。
 
 ## 2. worktree 与写范围

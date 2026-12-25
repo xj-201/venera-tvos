@@ -25,6 +25,8 @@ public final class SettingsViewModel {
     private let lanServer: LANCompanionServer
     private let userDefaultsSuiteName: String?
     private let scriptTextLoader: SourceScriptTextLoader
+    private let localBookshelfStore: LocalBookshelfStore?
+    private let favoriteStatusStore: FavoriteStatusStore?
 
     /// Incremented on every `updateSources` call; a background computation is only
     /// applied if its generation still matches when it returns to the main actor.
@@ -112,13 +114,17 @@ public final class SettingsViewModel {
         imageCache: ImageCacheService,
         lanServer: LANCompanionServer,
         userDefaultsSuiteName: String? = nil,
-        scriptTextLoader: SourceScriptTextLoader? = nil
+        scriptTextLoader: SourceScriptTextLoader? = nil,
+        localBookshelfStore: LocalBookshelfStore? = nil,
+        favoriteStatusStore: FavoriteStatusStore? = nil
     ) {
         self.sourceManager = sourceManager
         self.networkClient = networkClient
         self.imageCache = imageCache
         self.lanServer = lanServer
         self.userDefaultsSuiteName = userDefaultsSuiteName
+        self.localBookshelfStore = localBookshelfStore
+        self.favoriteStatusStore = favoriteStatusStore
         self.scriptTextLoader = scriptTextLoader ?? { path in
             (try? String(contentsOfFile: path, encoding: .utf8))
         }
@@ -287,11 +293,22 @@ public final class SettingsViewModel {
         do {
             try await sourceManager.deleteSource(key: key, deletePersistedData: true)
             dynamicSettingsBySource.removeValue(forKey: key)
+            if let localBookshelfStore {
+                try? await localBookshelfStore.removeFolder(sourceKey: key)
+            }
+            favoriteStatusStore?.clearSource(key)
             statusMessage = "已删除漫画源「\(key)」"
             await notifySourcesChanged()
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// Number of comics saved in the source's local bookshelf folder
+    /// (always `0` for sources that provide their own account favorites).
+    public func localFavoriteCount(sourceKey: String) async -> Int {
+        guard let localBookshelfStore else { return 0 }
+        return (try? await localBookshelfStore.count(sourceKey: sourceKey)) ?? 0
     }
 
     public func reloadSources() async {
@@ -860,6 +877,9 @@ public final class SettingsViewModel {
             lanEventMessage = "已通过局域网安装漫画源「\(descriptor.name)」"
             lanSession = await lanServer.sessionInfo
             await notifySourcesChanged()
+        case .localBookshelfImported(let message):
+            lanEventMessage = message
+            lanSession = await lanServer.sessionInfo
         case .error(let message):
             lanEventMessage = message
             errorMessage = message

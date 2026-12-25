@@ -22,6 +22,8 @@ public enum AppError: Error, LocalizedError, Sendable, Equatable, Hashable {
     case sourceNotFound(String)
     case comicNotFound(String)
     case persistenceError(String)
+    /// The local bookshelf exceeded the byte budget reserved in its durable mirror.
+    case localBookshelfFull(limitBytes: Int)
     case imageLoadFailed(String)
     case lanCompanionError(String)
     case cancelled
@@ -100,6 +102,8 @@ public enum AppError: Error, LocalizedError, Sendable, Equatable, Hashable {
             return "Comic '\(id)' was not found."
         case .persistenceError(let message):
             return "Storage error: \(message)"
+        case .localBookshelfFull(let limitBytes):
+            return "本地书架已满（上限 \(limitBytes / 1024) KB），请先移除部分收藏后再添加。"
         case .imageLoadFailed(let message):
             return "Failed to load image: \(message)"
         case .lanCompanionError(let message):
