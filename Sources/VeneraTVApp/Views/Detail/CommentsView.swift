@@ -200,10 +200,8 @@ struct CommentsView: View {
         HStack(spacing: 18) {
             TextField("发表评论（支持语音听写 / 手机键盘）", text: $viewModel.draftComment)
                 .focused($isComposerFocused)
-                .submitLabel(.send)
-                .onSubmit {
-                    Task { await viewModel.sendComment() }
-                }
+                // 键盘上的完成键只结束输入，提交统一由右侧“发送”按钮触发。
+                .submitLabel(.done)
 
             Button(viewModel.isSending ? "发送中…" : "发送") {
                 Task { await viewModel.sendComment() }
