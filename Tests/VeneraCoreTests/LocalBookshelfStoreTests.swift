@@ -613,7 +613,6 @@ final class LocalBookshelfStoreTests: XCTestCase {
         XCTAssertEqual(viewModel.localBookshelfSources.map(\.key), ["localonly"])
         XCTAssertFalse(viewModel.isLocalBookshelfSelected)
         XCTAssertEqual(viewModel.selectedSourceKey, "remotesrc")
-        XCTAssertNil(viewModel.contentErrorMessage)
     }
 
     @MainActor

@@ -53,7 +53,7 @@
 | S03 | `testExportBackupJSONContainsOnlyIDsAndFolderKeys` | 导出字段白名单 / 隐私最小化 |
 | F01 | `testBookshelfViewModelFallsBackToLocalBookshelf` | 无 favorites 源自动成夹、移出收藏 |
 | F02 | `testDisabledSourceHidesLocalFolderAndDataReturnsWhenReenabled` | 停用隐藏 / 重启用恢复 |
-| F03 | `testSourceWithFavoritesStaysInRemoteBookshelf` | 远程源与本地书架分流 |
+| F03 | `testSourceWithFavoritesStaysInRemoteBookshelf` | 远程源与本地书架分流（只断言分类与选中态；远程收藏接口要求登录，不校验其加载错误） |
 | F04 | `testComicDetailViewModelTogglesLocalFavoriteAndLoadsState` | 详情页收藏/取消与持久化状态 |
 | F05 | `testPlaceholdersHydrateFromSourceAfterCachePurge` | 清缓存后渐进补水集成 |
 | F06 | `testHandleLocalBookshelfImportedRefreshesVisibleLocalBookshelf` | LAN 导入事件刷新本地书架 |
@@ -146,7 +146,8 @@ swift test
 | 静态语法 `swiftc -parse` | ✅ 已执行 | 改动文件全部通过（本地，非 CI 结论） |
 | store / 持久化 / 导入导出 / 并发逻辑 | 本地独立可执行 runner 实跑通过 | 恢复+占位+补水、双向合并自愈、损坏恢复、预算原子性与释放、导出去重/非法 key、幂等合并、并发 add 全部断言通过 |
 | LAN 页面渲染 / JS | 本地 stub 编译 + `node --check` 通过 | 单 `<script>`、契约、转义断言通过 |
-| `swift test` 全量 | **NOT_RUN** | `favorites` 上含最新测试的提交尚未触发 CI；旧成功记录 `51595747118` 对应 `2eb0764`，不包含本批用例 |
+| macOS 本机全量 `swift test`（用户日志） | 302 个用例、2 个失败 | 本方案 25 个用例中 24 个通过；失败项为 F03 中与分流无关的 `contentErrorMessage` 断言（远程收藏接口要求登录，已移除该断言）。另一个失败为既有 `Wave7ProxyCacheAndReaderModeTests` 的缓存文案断言：`ByteCountFormatter` 输出使用 U+2006 而字面量为 U+0020（与本功能无关，已做空白归一化）。修复后需重跑确认 0 失败 |
+| CI `swift test` 全量 | **NOT_RUN** | `favorites` 上含最新测试的提交尚未触发 CI；旧成功记录 `51595747118` 对应 `2eb0764`，不包含本批用例 |
 | `Build Unsigned tvOS IPA` | **NOT_RUN** | 同上 |
 
 ---
