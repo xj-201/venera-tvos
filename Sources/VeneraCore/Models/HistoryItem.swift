@@ -57,27 +57,33 @@ public struct HistoryItem: Identifiable, Hashable, Codable, Sendable {
         self.readEpisodes = readEpisodes
     }
 
+    /// 章节描述（章节名，或「分组 N · 第 M 话」）；没有可用章节信息时为 nil。
+    public var chapterDescription: String? {
+        if let chapterTitle, !chapterTitle.isEmpty {
+            return chapterTitle
+        }
+        var components: [String] = []
+        if let groupIndex {
+            components.append("分组 \(groupIndex)")
+        }
+        if chapterIndex >= 1 {
+            components.append("第 \(chapterIndex) 话")
+        }
+        return components.isEmpty ? nil : components.joined(separator: " · ")
+    }
+
+    /// 页码描述（「第 x/y 页」）；没有页码信息时为 nil。
+    public var pageDescription: String? {
+        guard pageIndex >= 1 else { return nil }
+        if let maxPage, maxPage > 0 {
+            return "第 \(pageIndex)/\(maxPage) 页"
+        }
+        return "第 \(pageIndex) 页"
+    }
+
     /// Formatted summary of reading progress suitable for tvOS history cards.
     public var progressDescription: String {
-        var components: [String] = []
-        if let chapterTitle, !chapterTitle.isEmpty {
-            components.append(chapterTitle)
-        } else {
-            if let groupIndex {
-                components.append("分组 \(groupIndex)")
-            }
-            if chapterIndex >= 1 {
-                components.append("第 \(chapterIndex) 话")
-            }
-        }
-        if pageIndex >= 1 {
-            if let maxPage, maxPage > 0 {
-                components.append("第 \(pageIndex)/\(maxPage) 页")
-            } else {
-                components.append("第 \(pageIndex) 页")
-            }
-        }
-        return components.joined(separator: " · ")
+        [chapterDescription, pageDescription].compactMap { $0 }.joined(separator: " · ")
     }
 
     public func toComic() -> Comic {

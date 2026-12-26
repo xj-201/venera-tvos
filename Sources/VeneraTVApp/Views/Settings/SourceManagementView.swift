@@ -70,6 +70,7 @@ struct SourceManagementView: View {
             focus: $focusedItem,
             orderedRows: orderedManagementRows,
             snapToFirstRowOnExternalEntry: true,
+            isItemFocusable: isManagementItemFocusable(_:),
             preferredItem: preferredManagementItem(for:)
         )
         .sheet(isPresented: $isSourceOrderPresented) {
@@ -396,6 +397,25 @@ struct SourceManagementView: View {
         case .sourceRow(let idx):
             guard viewModel.sources.indices.contains(idx) else { return nil }
             return SourceManagementFocusID(row: .sourceRow(idx), index: 0, id: "detail-\(viewModel.sources[idx].key)")
+        }
+    }
+
+    /// 上次聚焦项在本页是否仍可聚焦：加载/导入中的按钮处于 disabled，
+    /// 外部入口恢复焦点前先校验，避免把 FocusState 写向禁用控件。
+    private func isManagementItemFocusable(_ item: SourceManagementFocusID) -> Bool {
+        switch item.row {
+        case .importHeader:
+            switch item.id {
+            case "official-index": return !viewModel.isLoadingIndex
+            case "reload-all": return !viewModel.isReloadingSources
+            default: return true
+            }
+        case .indexEntry(let idx):
+            return viewModel.indexEntries.indices.contains(idx) && !viewModel.isImportingSource
+        case .sourceRow(let idx):
+            return viewModel.sources.indices.contains(idx)
+        case .indexHeader, .emptyFetch:
+            return true
         }
     }
 

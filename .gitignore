@@ -24,4 +24,4 @@ __pycache__/
 
 # Local Feishu/Lark CLI credentials and wrapper (never commit)
 .lark-data/
-bin/
+/bin/

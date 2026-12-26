@@ -344,14 +344,7 @@ struct ComicDetailView: View {
                 guard viewModel.details != nil else { return }
                 openPrimaryReader()
             } label: {
-                Label(
-                    viewModel.details == nil && viewModel.isLoading ? "加载章节中…" : primaryReadButtonTitle,
-                    systemImage: "book.fill"
-                )
-                // 章节名+页码可能很长（例如章节名里带日期），限制单行并尾部截断，
-                // 保持 62pt 胶囊高度、与同排收藏/点赞等按钮对齐，避免换行撑高按钮。
-                .lineLimit(1)
-                .truncationMode(.tail)
+                primaryReadButtonLabel
             }
             .buttonStyle(TVPillButtonStyle(isSelected: true, minWidth: Self.actionButtonMinWidth))
             .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 0, id: "read"))
@@ -410,11 +403,37 @@ struct ComicDetailView: View {
         }
     }
 
-    private var primaryReadButtonTitle: String {
-        if let history = viewModel.readingHistory {
-            return "继续阅读 · \(history.progressDescription)"
+    /// 「阅读」按钮内容。
+    ///
+    /// 章节名+页码可能很长（例如章节名里带日期）。排版规则：单行；页码后缀固定保留，
+    /// 只有当这一行宽度不够时才截断章节名尾部——既保持 62pt 胶囊高度、与同排收藏/点赞
+    /// 等按钮对齐，又不会把「第 x/y 页」挤掉。
+    @ViewBuilder
+    private var primaryReadButtonLabel: some View {
+        if viewModel.details == nil && viewModel.isLoading {
+            Label("加载章节中…", systemImage: "book.fill")
+                .lineLimit(1)
+        } else if let history = viewModel.readingHistory {
+            HStack(spacing: 8) {
+                Image(systemName: "book.fill")
+                if let chapter = history.chapterDescription {
+                    Text("继续阅读 · \(chapter)")
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else {
+                    Text("继续阅读")
+                        .lineLimit(1)
+                }
+                if let page = history.pageDescription {
+                    Text("· \(page)")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        } else {
+            Label("开始阅读", systemImage: "book.fill")
+                .lineLimit(1)
         }
-        return "开始阅读"
     }
 
     /// 布局真正稳定后补设一次初始焦点（C6 修复）。

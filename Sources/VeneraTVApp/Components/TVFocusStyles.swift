@@ -219,8 +219,9 @@ struct TVRowFocusItem<Row: Hashable & Sendable>: Hashable, Sendable {
 /// - Crossing between rows redirects focus to the target row's currently selected item, or its leftmost item.
 /// - If tvOS skips an intermediate narrow row (e.g. from a right-aligned header button), steps into that row instead.
 /// - When `snapToFirstRowOnExternalEntry` is true, entering the pane from outside (sidebar Right,
-///   TabBar Down, returning from a full-screen cover) always lands on the first row: the item last
-///   focused in that row if there is one, otherwise the row's preferred item.
+///   TabBar Down, returning from a full-screen cover or a pushed detail page) restores the item
+///   last focused in this pane if it is still focusable, otherwise falls back to the first visible
+///   row's preferred item.
 struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
     var focusBinding: FocusState<TVRowFocusItem<Row>?>.Binding
     let orderedRows: [Row]
@@ -228,6 +229,9 @@ struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
     let gridColumns: Int?
     let snapToFirstRowOnExternalEntry: Bool
     let preferredItem: @MainActor (Row) -> TVRowFocusItem<Row>?
+    /// 判断「上次聚焦项」此刻是否仍可聚焦（例如按钮在加载中被 disabled）。
+    /// 返回 false 时不再恢复该记忆，避免把 FocusState 写向禁用控件。
+    let isItemFocusable: @MainActor (TVRowFocusItem<Row>) -> Bool
 
     @State private var activeRedirectTask: Task<Void, Never>?
     @State private var suppressedRedirectTarget: TVRowFocusItem<Row>?
@@ -304,17 +308,21 @@ struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
                 }
 
                 // Entering from outside the pane (TabBar Down, Settings sidebar Right, or
-                // returning from a full-screen cover): snap to the topmost row. With
-                // `snapToFirstRowOnExternalEntry`, restore the item last focused in that row
-                // (so dismissing a modal returns to the card that opened it) and fall back to
-                // the row's preferred item; otherwise keep the previous landing-row-only snap.
+                // returning from a full-screen cover / pushed detail page): with
+                // `snapToFirstRowOnExternalEntry`, restore the item last focused in this pane
+                // (so dismissing a modal or popping a detail page returns to the control that
+                // opened it, wherever it is) and fall back to the first visible row's preferred
+                // item when the remembered item is gone or no longer focusable; otherwise keep
+                // the previous landing-row-only snap.
                 let preferred: TVRowFocusItem<Row>?
                 if oldValue == nil {
                     guard let firstVisibleRow = orderedRows.first(where: { preferredItem($0) != nil }) else {
                         return
                     }
                     if snapToFirstRowOnExternalEntry {
-                        if let previousFocusedItem, previousFocusedItem.row == firstVisibleRow {
+                        if let previousFocusedItem,
+                           orderedRows.contains(previousFocusedItem.row),
+                           isItemFocusable(previousFocusedItem) {
                             preferred = previousFocusedItem
                         } else {
                             preferred = preferredItem(firstVisibleRow)
@@ -357,6 +365,7 @@ extension View {
         isMultiRowGrid: @escaping @MainActor (Row) -> Bool = { _ in false },
         gridColumns: Int? = nil,
         snapToFirstRowOnExternalEntry: Bool = false,
+        isItemFocusable: @escaping @MainActor (TVRowFocusItem<Row>) -> Bool = { _ in true },
         preferredItem: @escaping @MainActor (Row) -> TVRowFocusItem<Row>?
     ) -> some View {
         modifier(
@@ -366,7 +375,8 @@ extension View {
                 isMultiRowGrid: isMultiRowGrid,
                 gridColumns: gridColumns,
                 snapToFirstRowOnExternalEntry: snapToFirstRowOnExternalEntry,
-                preferredItem: preferredItem
+                preferredItem: preferredItem,
+                isItemFocusable: isItemFocusable
             )
         )
     }
