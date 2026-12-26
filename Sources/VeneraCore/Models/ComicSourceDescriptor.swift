@@ -3,7 +3,7 @@ import Foundation
 /// Which comment surface is being queried for a source's send capability.
 public enum CommentContext: Hashable, Sendable {
     case comic
-    case chapter(episodeId: String)
+    case chapter
 }
 
 /// Selectable item inside a `select` type source setting.

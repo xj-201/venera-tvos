@@ -304,6 +304,15 @@ private final class SelectLongPressTracker {
         }
     }
 
+    /// Cancels any pending long-press timer and keeps the current select press consumed,
+    /// so a zoom-state change cannot later re-enter zoom or fall through to a stray click.
+    func cancelAndConsumeCurrentPress() {
+        let shouldConsume = task != nil || didTrigger
+        task?.cancel()
+        task = nil
+        didTrigger = shouldConsume
+    }
+
     /// Cancels the pending timer and returns whether the current select press already triggered zoom.
     func consumeLongPress() -> Bool {
         task?.cancel()
@@ -402,6 +411,8 @@ final class PagedReaderControlUIView: UIView, SelectLongPressHost {
 
     var isZoomed: Bool = false {
         didSet {
+            guard isZoomed != oldValue else { return }
+            selectLongPressTracker.cancelAndConsumeCurrentPress()
             updateJogTrackerState()
         }
     }
@@ -1068,7 +1079,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate, SelectLo
         }
         self.isZoomed = isZoomed
         self.currentZoomScale = clampedScale
-        selectLongPressTracker.cancel(resetTrigger: false)
+        selectLongPressTracker.cancelAndConsumeCurrentPress()
         stopMomentum()
         updateJogTrackerState()
 

@@ -39,7 +39,7 @@ public final class CommentsViewModel {
     }
 
     public var commentContext: CommentContext {
-        episodeId.map { .chapter(episodeId: $0) } ?? .comic
+        episodeId == nil ? .comic : .chapter
     }
 
     public var canSendComment: Bool {

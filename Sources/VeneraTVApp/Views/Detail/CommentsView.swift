@@ -5,6 +5,8 @@ import VeneraCore
 struct CommentComposerState: Equatable {
     let isAvailable: Bool
     let isFocused: Bool
+
+    static let hidden = CommentComposerState(isAvailable: false, isFocused: false)
 }
 
 /// One-shot token requesting focus on the comment composer.
@@ -16,7 +18,7 @@ struct CommentComposerFocusRequest: Equatable {
 struct CommentsView: View {
     let appViewModel: AppViewModel
     let comic: ComicDetails
-    private let handleExitCommand: Bool
+    private let handlesExitAndPlayPauseCommands: Bool
     private let focusComposerRequest: CommentComposerFocusRequest?
     private let onComposerStateChange: ((CommentComposerState) -> Void)?
 
@@ -30,13 +32,13 @@ struct CommentsView: View {
         comic: ComicDetails,
         replyToComment: Comment? = nil,
         episodeId: String? = nil,
-        handleExitCommand: Bool = true,
+        handlesExitAndPlayPauseCommands: Bool = true,
         focusComposerRequest: CommentComposerFocusRequest? = nil,
         onComposerStateChange: ((CommentComposerState) -> Void)? = nil
     ) {
         self.appViewModel = appViewModel
         self.comic = comic
-        self.handleExitCommand = handleExitCommand
+        self.handlesExitAndPlayPauseCommands = handlesExitAndPlayPauseCommands
         self.focusComposerRequest = focusComposerRequest
         self.onComposerStateChange = onComposerStateChange
         _viewModel = State(
@@ -62,10 +64,10 @@ struct CommentsView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .onExitCommand(if: handleExitCommand) {
+            .onExitCommand(if: handlesExitAndPlayPauseCommands) {
                 dismiss()
             }
-            .onPlayPauseCommand(if: handleExitCommand) {
+            .onPlayPauseCommand(if: handlesExitAndPlayPauseCommands) {
                 focusComposerIfNeeded()
             }
             .task {
@@ -81,9 +83,7 @@ struct CommentsView: View {
             }
             .onChange(of: focusComposerRequest) { _, _ in
                 guard viewModel.canSendComment else { return }
-                DispatchQueue.main.async {
-                    isComposerFocused = true
-                }
+                requestComposerFocus()
             }
             .onChange(of: isComposerFocused) { _, focused in
                 onComposerStateChange?(
@@ -129,6 +129,10 @@ struct CommentsView: View {
     /// 评论界面的 Play/Pause 键：评论可用时，单击一次即可把焦点移到评论输入框。
     private func focusComposerIfNeeded() {
         guard viewModel.canSendComment, !isComposerFocused else { return }
+        requestComposerFocus()
+    }
+
+    private func requestComposerFocus() {
         DispatchQueue.main.async {
             isComposerFocused = true
         }
