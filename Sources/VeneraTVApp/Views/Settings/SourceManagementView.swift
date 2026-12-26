@@ -69,6 +69,7 @@ struct SourceManagementView: View {
         .tvRowFocusNavigation(
             focus: $focusedItem,
             orderedRows: orderedManagementRows,
+            snapToFirstRowOnExternalEntry: true,
             preferredItem: preferredManagementItem(for:)
         )
         .sheet(isPresented: $isSourceOrderPresented) {
@@ -482,6 +483,7 @@ struct SourceDetailSettingsView: View {
         .tvRowFocusNavigation(
             focus: $focusedItem,
             orderedRows: orderedDetailRows,
+            snapToFirstRowOnExternalEntry: true,
             preferredItem: preferredDetailItem(for:)
         )
     }

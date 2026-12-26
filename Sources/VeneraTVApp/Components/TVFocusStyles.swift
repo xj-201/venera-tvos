@@ -218,15 +218,22 @@ struct TVRowFocusItem<Row: Hashable & Sendable>: Hashable, Sendable {
 /// - Moving Left/Right inside a row or moving vertically inside a multi-row `LazyVGrid` is untouched.
 /// - Crossing between rows redirects focus to the target row's currently selected item, or its leftmost item.
 /// - If tvOS skips an intermediate narrow row (e.g. from a right-aligned header button), steps into that row instead.
+/// - When `snapToFirstRowOnExternalEntry` is true, entering the pane from outside (sidebar Right,
+///   TabBar Down, returning from a full-screen cover) always lands on the first row: the item last
+///   focused in that row if there is one, otherwise the row's preferred item.
 struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
     var focusBinding: FocusState<TVRowFocusItem<Row>?>.Binding
     let orderedRows: [Row]
     let isMultiRowGrid: @MainActor (Row) -> Bool
     let gridColumns: Int?
+    let snapToFirstRowOnExternalEntry: Bool
     let preferredItem: @MainActor (Row) -> TVRowFocusItem<Row>?
 
     @State private var activeRedirectTask: Task<Void, Never>?
     @State private var suppressedRedirectTarget: TVRowFocusItem<Row>?
+    /// 上一次聚焦的行内项。全屏弹窗关闭等「从外部回到本面板」场景用它恢复原焦点，
+    /// 而不是永远落回第一行的首选控件（例如从局域网助手返回后回到「局域网扫码助手」卡片）。
+    @State private var lastFocusedItem: TVRowFocusItem<Row>?
 
     func body(content: Content) -> some View {
         content
@@ -236,6 +243,9 @@ struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
                     activeRedirectTask = nil
                     return
                 }
+
+                let previousFocusedItem = lastFocusedItem
+                lastFocusedItem = newValue
 
                 if suppressedRedirectTarget == newValue {
                     suppressedRedirectTarget = nil
@@ -293,16 +303,32 @@ struct TVRowFocusCoordinator<Row: Hashable & Sendable>: ViewModifier {
                     return
                 }
 
-                // When entering from outside (e.g. pressing Down from the TabView TabBar),
-                // snap the topmost row to its selected/leftmost item.
+                // Entering from outside the pane (TabBar Down, Settings sidebar Right, or
+                // returning from a full-screen cover): snap to the topmost row. With
+                // `snapToFirstRowOnExternalEntry`, restore the item last focused in that row
+                // (so dismissing a modal returns to the card that opened it) and fall back to
+                // the row's preferred item; otherwise keep the previous landing-row-only snap.
+                let preferred: TVRowFocusItem<Row>?
                 if oldValue == nil {
-                    guard let firstVisibleRow = orderedRows.first(where: { preferredItem($0) != nil }),
-                          targetRow == firstVisibleRow else {
+                    guard let firstVisibleRow = orderedRows.first(where: { preferredItem($0) != nil }) else {
                         return
                     }
+                    if snapToFirstRowOnExternalEntry {
+                        if let previousFocusedItem, previousFocusedItem.row == firstVisibleRow {
+                            preferred = previousFocusedItem
+                        } else {
+                            preferred = preferredItem(firstVisibleRow)
+                        }
+                    } else if targetRow == firstVisibleRow {
+                        preferred = preferredItem(targetRow)
+                    } else {
+                        return
+                    }
+                } else {
+                    preferred = preferredItem(targetRow)
                 }
 
-                guard let preferred = preferredItem(targetRow), preferred != newValue else {
+                guard let preferred, preferred != newValue else {
                     return
                 }
 
@@ -330,6 +356,7 @@ extension View {
         orderedRows: [Row],
         isMultiRowGrid: @escaping @MainActor (Row) -> Bool = { _ in false },
         gridColumns: Int? = nil,
+        snapToFirstRowOnExternalEntry: Bool = false,
         preferredItem: @escaping @MainActor (Row) -> TVRowFocusItem<Row>?
     ) -> some View {
         modifier(
@@ -338,6 +365,7 @@ extension View {
                 orderedRows: orderedRows,
                 isMultiRowGrid: isMultiRowGrid,
                 gridColumns: gridColumns,
+                snapToFirstRowOnExternalEntry: snapToFirstRowOnExternalEntry,
                 preferredItem: preferredItem
             )
         )

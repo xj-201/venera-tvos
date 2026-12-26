@@ -150,6 +150,16 @@ struct TVWheelAdjustButton<FocusID: Hashable>: View {
                     if focusBinding.wrappedValue != focusID {
                         focusBinding.wrappedValue = focusID
                     }
+                } else if !isEditing {
+                    // 延迟一帧再清理：若焦点只是移到了面板内其他控件，SwiftUI 已把绑定写成新值，
+                    // 不能覆盖；若焦点移出了右侧面板（如左侧栏），绑定仍是本控件，清空旧行身份，
+                    // 避免行焦点协调器把下一次进入误判为行内切换。
+                    Task { @MainActor in
+                        await Task.yield()
+                        if !isEditing, focusBinding.wrappedValue == focusID {
+                            focusBinding.wrappedValue = nil
+                        }
+                    }
                 }
             }
         )

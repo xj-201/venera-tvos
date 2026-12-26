@@ -89,8 +89,6 @@ struct SettingsView: View {
     private typealias SettingsFocusID = TVRowFocusItem<SettingsFocusRow>
     @FocusState private var focusedSidebarCategory: SettingsSidebarCategory?
     @FocusState private var focusedItem: SettingsFocusID?
-    @State private var wasFocusedInDetailPane = false
-    @State private var suppressSidebarCategoryUpdate = false
 
     private var enabledSources: [ComicSourceDescriptor] {
         viewModel.sources.filter(\.isEnabled)
@@ -148,34 +146,8 @@ struct SettingsView: View {
                 syncProxyDraftFromViewModel()
                 await viewModel.refreshCacheUsage()
             }
-            .onChange(of: focusedItem) { _, newItem in
-                if newItem != nil {
-                    wasFocusedInDetailPane = true
-                } else if wasFocusedInDetailPane {
-                    Task { @MainActor in
-                        await Task.yield()
-                        if focusedItem == nil && focusedSidebarCategory == nil {
-                            wasFocusedInDetailPane = false
-                        }
-                    }
-                }
-            }
-            .onChange(of: focusedSidebarCategory) { oldCategory, newCategory in
+            .onChange(of: focusedSidebarCategory) { _, newCategory in
                 guard let newCategory else { return }
-                if suppressSidebarCategoryUpdate {
-                    suppressSidebarCategoryUpdate = false
-                    return
-                }
-                if oldCategory == nil && wasFocusedInDetailPane && newCategory != selectedCategory {
-                    wasFocusedInDetailPane = false
-                    suppressSidebarCategoryUpdate = true
-                    let targetCategory = selectedCategory
-                    Task { @MainActor in
-                        focusedSidebarCategory = targetCategory
-                    }
-                    return
-                }
-                wasFocusedInDetailPane = false
                 if selectedCategory != newCategory {
                     selectedCategory = newCategory
                 }
@@ -223,6 +195,9 @@ struct SettingsView: View {
                     .focusEffectDisabled()
                     .focused($focusedSidebarCategory, equals: category)
                     .prefersDefaultFocus(isSelected, in: sidebarFocusScope)
+                    // 焦点不在侧栏时只保留当前分类可聚焦：右侧面板左移只能落到所属分类，
+                    // 焦点在侧栏内时全部启用，保证上下切换不受影响（dual-@FocusState 入口门控）。
+                    .disabled(focusedSidebarCategory == nil && !isSelected)
                 }
             }
 
@@ -273,13 +248,6 @@ struct SettingsView: View {
                 focusedItem = nil
                 scrollProxy.scrollTo("settings-detail-top", anchor: .top)
             }
-            .onChange(of: focusedSidebarCategory) { _, newCategory in
-                if newCategory == .sources {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        scrollProxy.scrollTo("settings-detail-top", anchor: .top)
-                    }
-                }
-            }
             .onChange(of: focusedItem) { _, newFocus in
                 guard let newFocus,
                       let firstRow = orderedRows(for: selectedCategory).first,
@@ -295,6 +263,7 @@ struct SettingsView: View {
             focus: $focusedItem,
             orderedRows: orderedRows(for: selectedCategory),
             isMultiRowGrid: { $0 == .listFieldsGrid },
+            snapToFirstRowOnExternalEntry: true,
             preferredItem: preferredFocusItem(for:)
         )
     }
