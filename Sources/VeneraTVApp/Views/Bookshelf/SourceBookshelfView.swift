@@ -353,10 +353,17 @@ struct SourceBookshelfView: View {
                 .fill(Color.white.opacity(0.14))
                 .frame(width: 1)
         }
+        // 侧栏改为圆角悬浮面板：上下留白避开系统悬浮胶囊（标签栏），
+        // 不再贴满整页高度。
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+        )
+        .padding(.vertical, 56)
         .focusSection()
         .focusScope(drawerFocusScope)
         .defaultFocus($focusedSidebarTarget, defaultTarget)
-        .ignoresSafeArea(edges: .vertical)
     }
 
     @ViewBuilder

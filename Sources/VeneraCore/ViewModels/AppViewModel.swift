@@ -577,7 +577,11 @@ public final class AppViewModel {
     }
 
     public func sourceDisplayName(for sourceKey: String) -> String? {
-        allSources.first(where: { $0.key == sourceKey })?.name
+        sourceDescriptor(forKey: sourceKey)?.name
+    }
+
+    public func sourceDescriptor(forKey sourceKey: String) -> ComicSourceDescriptor? {
+        allSources.first(where: { $0.key == sourceKey })
     }
 
     public func makeComicDetailViewModel(

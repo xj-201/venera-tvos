@@ -583,7 +583,14 @@ public final class ReaderViewModel {
     public func setJogWheelEnabled(_ enabled: Bool) {
         isJogWheelEnabled = enabled
         let defaults = userDefaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
-        defaults.set(enabled, forKey: ReaderPreferenceKeys.jogWheelEnabled)
+        ReaderJogWheelPreferences.persistJogWheelEnabled(enabled, defaults: defaults)
+        // 预览开关只在圆环时间线开启时可用：关闭圆环时一并关闭预览并取消进行中的预览。
+        if !enabled {
+            isArcTimelinePreviewEnabled = false
+            if isTimelinePreviewActive {
+                cancelTimelinePreview()
+            }
+        }
     }
 
     public func setArcTimelinePreviewEnabled(_ enabled: Bool) {

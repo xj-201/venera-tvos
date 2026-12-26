@@ -610,7 +610,7 @@ public final class SettingsViewModel {
 
     public func setJogWheelEnabled(_ enabled: Bool) {
         isJogWheelEnabled = enabled
-        defaults.set(enabled, forKey: ReaderPreferenceKeys.jogWheelEnabled)
+        ReaderJogWheelPreferences.persistJogWheelEnabled(enabled, defaults: defaults)
     }
 
     // MARK: - List Display Preferences

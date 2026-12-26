@@ -225,7 +225,7 @@ final class SiriRemoteJogWheelTracker: NSObject {
 }
 #endif
 
-// MARK: - Shared Focus & Double-Select Helpers
+// MARK: - Shared Focus & Select Long-Press Helpers
 
 #if canImport(UIKit)
 @MainActor
@@ -237,235 +237,99 @@ private func requestReaderFocus(on view: UIView) {
         view.setNeedsFocusUpdate()
         view.updateFocusIfNeeded()
 
-        try? await Task.sleep(for: .milliseconds(220))
-        guard !Task.isCancelled, view.window != nil, view.canBecomeFocused, !view.isFocused else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(220))
+        } catch {
+            return
+        }
+        guard view.window != nil, view.canBecomeFocused, !view.isFocused else { return }
         UIFocusSystem.focusSystem(for: view)?.requestFocusUpdate(to: view)
         view.setNeedsFocusUpdate()
         view.updateFocusIfNeeded()
     }
 }
 
+/// Host state needed by `SelectLongPressTracker` (paged and webtoon reader controls).
 @MainActor
-private final class DoubleSelectDetector {
-    // MARK: - WP-12 方案 3：保留延迟双击区分，只优化间隔与提示
-    //
-    // 产品决策（已确认）：**不**改成「单击立即翻页 + 双击撤销」（方案 1），
-    // **不**把缩放迁到独立 HUD（方案 2）。保留「先等一个窗口确认不是双击，再翻页」
-    // 这套机制；本类型只在这个框架内优化间隔取值与等待期间的提示回调。
-    //
-    // 关键设计：把旧实现里混为一个的「窗口」拆成两个**不同**的量。
-    // 旧代码用同一个 0.28 既判断「两次按压算不算双击」，又决定「单击要等多久」，
-    // 于是两者被绑死：想让双击好按就得让翻页等很久，想让翻页快就变得难以双击。
-    // 拆开之后两个诉求可以各自取合适的值：
-    //
-    //   识别窗（recognition）：两次按压间隔 ≤ 0.20s 才算双击。
-    //   提交延迟（commit）   ：孤立单击等 0.24s 再真正翻页。
-    //
-    // 硬性不变式：commit ≥ recognition。否则第二次按压可能在单击已经翻页之后才到达，
-    // 变成「先翻一页、再放大」——那正是要修的毛病。
-    //
-    // 为什么这样能同时满足两条验收要求：
-    // - 「快速连续翻页不会意外缩放」：识别窗从 0.28s 压到 0.20s，正常连打节奏
-    //   （≥0.21s/页）不再落进双击判定；提交之后紧随到来的按压由续翻窗（0.25s）接管。
-    // - 「双击仍要可靠可用」：识别窗覆盖有意双击的常见上界（0.12–0.20s）；
-    //   放大态单独保留原 0.28s 窗口，退出放大比以前更好按。
+private protocol SelectLongPressHost: AnyObject {
+    var isControlsLocked: Bool { get }
+    var isTimelinePreviewActive: Bool { get }
+    func toggleZoomFromLongPress()
+}
 
-    /// 双击**识别窗**：两次 select 抬起的间隔在此之内才判为双击。
-    ///
-    /// 取值 0.20s 的依据：
-    /// - 有意双击的两次抬起间隔常见为 0.12–0.20s（Siri Remote 是实体按压，
-    ///   pressesEnded 在抬起时才到达），0.20s 正好覆盖这个上界。
-    /// - 真实「快速连续翻页」的节奏通常 ≥0.21s/页（约 4–5 页/秒已是极限）。
-    ///   识别窗压到 0.20s 后，这类连打不再被判成双击 —— 这是把「快速翻页误缩放」
-    ///   从根上修掉的关键：旧实现用 0.28s，把 0.21–0.28s 这段正常连打也吞成双击。
-    /// - 没取 0.18s 或更短：会把一部分正常的 0.19–0.20s 双击漏判成两次翻页，
-    ///   违背「不得短到无法可靠区分双击」。
-    ///
-    /// 真机若「有意双击偶尔不缩放」→ 上调到 0.22（同时把 commit 提到 0.26）；
-    /// 若「快速翻页仍偶发缩放」→ 下调到 0.18（commit 保持 ≥ 识别窗）。
-    private static let doublePressRecognitionInterval: TimeInterval = 0.20
+/// Shared 0.5s select long-press state for paged and webtoon reader controls.
+/// A long press fires the host's zoom toggle once and consumes the matching `pressesEnded` event.
+@MainActor
+private final class SelectLongPressTracker {
+    private var task: Task<Void, Never>?
+    private var didTrigger = false
+    private let duration: TimeInterval
 
-    /// 孤立单击的**提交延迟**：等这么久确认不是双击，再真正翻页。
-    ///
-    /// 取 0.24s（原 0.28s，缩短 40ms / 14%）的依据：
-    /// - 单击翻页的感知延迟从「接近 0.3s」降到 0.24s。0.24s 仍在「按下即有反应」的
-    ///   量级内（常见 UI 即时反馈阈值约 0.1–0.25s），0.28s 已明显越过该阈值。
-    /// - 必须 ≥ 识别窗（0.20s），留 40ms 余量吸收主线程调度抖动：即使识别窗末尾
-    ///   到达的第二按被判定为双击，第一次按压也还没有翻页，不会出现「翻页 + 放大」。
-    /// - 等待期间有非阻塞提示（见 onPending），用户能感知「单击已生效、正在确认」，
-    ///   因此 0.24s 的等待不再显得「没反应」。
-    private static let singleCommitDelay: TimeInterval = 0.24
+    init(duration: TimeInterval = 0.5) {
+        self.duration = duration
+    }
 
-    /// 放大态（`isDoubleOnly`）使用的识别窗，**保持原实现的 0.28s**。
-    ///
-    /// 放大态下单击没有任何动作，不存在「单击要等多久」的诉求，因此没有理由收紧：
-    /// 这里唯一的用户动作是「双击退出放大」，窗口越宽越好按。收紧到 0.20s 只会让
-    /// 退出放大变难，与本次优化的目标（改善翻页手感）无关，属于不该动的行为。
-    private static let doubleOnlyRecognitionInterval: TimeInterval = 0.28
+    func handlePressesBegan(_ presses: Set<UIPress>, host: SelectLongPressHost) {
+        guard presses.contains(where: { $0.type == .select }), !host.isTimelinePreviewActive else { return }
+        begin(host: host)
+    }
 
-    /// 单次物理按压的去抖下限。
-    ///
-    /// 这不是用户可感知的双击阈值。遥控器/系统对**同一次**物理按压的重复投递几乎
-    /// 同帧到达（远小于 50ms），而人类最快的双击间隔也在 100ms 以上，80ms 落在两者
-    /// 之间：既能吞掉重复帧，又不会误伤真正的快速双击。
-    ///
-    /// 旧实现没有这层保护：这类重复帧会直接命中「第二次按压 → 双击」分支，表现为
-    /// **用户只按了一下，却既没翻页、画面又莫名放大**。现在它被吞掉，并且**不取消**
-    /// 已登记的单击 —— 那次按压仍会在延迟结束时正常翻页。
-    private static let duplicatePressGuard: TimeInterval = 0.08
+    func handlePressesCancelled(_ presses: Set<UIPress>) -> Bool {
+        guard presses.contains(where: { $0.type == .select }) else { return false }
+        cancel(resetTrigger: true)
+        return true
+    }
 
-    /// 翻页提交后的「续翻」窗。
-    ///
-    /// 作用有两层：
-    /// 1. **正确性**：单击提交时会把 lastPressTimestamp 清零，于是下一次按压又从零计时。
-    ///    若用户以小于识别窗的间隔连打，序列会变成「提交 → 新按压 A → 很快按压 B →
-    ///    B 落在识别窗内 → 判成双击 → 放大」。本窗把「提交之后紧随到来的按压」直接当
-    ///    续翻，切断这条误判路径。
-    /// 2. **手感**：续翻不再重新等一次 0.24s 提交延迟，连打时翻页跟手。
-    ///
-    /// 取值 0.25s，**必须严格大于识别窗 0.20s**。这给出可证明的行为边界：
-    /// - 任何「逃出续翻窗」的按压，距上次按压/提交必然 ≥ 0.25s > 0.20s，
-    ///   因此**不可能**被判成双击；
-    /// - 于是「双击缩放」的成立条件是确定的：第一按距上次翻页 ≥ 0.25s，
-    ///   且两按间隔 ≤ 0.20s。不存在「既像续翻又像双击」的歧义区。
-    ///
-    /// 为什么不会造成「先翻页、再放大」：有意双击的第二按必须落在识别窗（0.20s）内，
-    /// 而提交延迟是 0.24s —— 第二按必然发生在提交**之前**，那时 cancel() 会取消尚未
-    /// 生效的翻页，页不会先翻过去。
-    ///
-    /// 明确代价（有意为之，已写进真机验收清单）：**刚翻过一页的 0.25s 内双击不缩放**，
-    /// 这两下会被当成两次续翻。取 0.25 而不是更大值，就是为了把这个代价压到
-    /// 「翻页 → 看清这一页 → 决定放大」的自然停顿以下，正常使用基本感知不到；
-    /// 而两个方向的误判代价不对称：误缩放会在快速翻页时突然打断阅读，少一次放大只是
-    /// 稍等再点。
-    private static let flipLockInterval: TimeInterval = 0.25
-
-    private var pendingSingleTask: Task<Void, Never>?
-    /// 已登记但尚未提交的那次单击是否属于「翻页」语义（用于决定提交后是否更新续翻窗）。
-    private var pendingSingleCommitsTurn: Bool = true
-    private var lastPressTimestamp: TimeInterval = 0
-    /// 最近一次翻页**真正提交**（onSingle 已生效）的时间戳；0 表示尚未翻过页。
-    private var lastCommittedTurnTimestamp: TimeInterval = 0
-
-    /// - Parameter commitsTurn: 本次按压提交后是否视为「翻了一页」并开启续翻窗。
-    ///   正常翻页为 true；失败页重试等非翻页动作为 false —— 重试提交后清空
-    ///   （不更新）`lastCommittedTurnTimestamp`，避免重试后 0.25s 内的下一次 select
-    ///   落入 Branch④ 直接执行 onNextPage，表现为「刚按重试马上又翻走」。
-    /// - Parameter onPending: 单击已登记、正在等待双击确认时**立即**回调，参数是本次
-    ///   等待的时间窗。供上层做非阻塞提示（不新增可聚焦元素、不拦截按键、不改变
-    ///   单击/双击语义）。放大态（isDoubleOnly）没有单击动作，不会回调。
-    func handleSelectPress(
-        isDoubleOnly: Bool,
-        commitsTurn: Bool = true,
-        onPending: (@MainActor (TimeInterval) -> Void)? = nil,
-        onSingle: @escaping @MainActor () -> Void,
-        onDouble: @escaping @MainActor () -> Void
-    ) {
-        let now = ProcessInfo.processInfo.systemUptime
-        let elapsed = lastPressTimestamp > 0 ? now - lastPressTimestamp : .infinity
-
-        // ① 重复帧 / 按住抖动：不翻页、不缩放，也不取消已登记的单击。
-        if elapsed < Self.duplicatePressGuard {
-            return
-        }
-
-        // ② 放大态：单击没有动作，只有窗口内的第二次按压才退出放大。
-        //    这里保持原实现的 0.28s 窗口 —— 该模式没有单击动作，收紧只会让退出放大变难。
-        if isDoubleOnly {
-            if pendingSingleTask != nil || elapsed <= Self.doubleOnlyRecognitionInterval {
-                cancel()
-                onDouble()
+    func begin(host: SelectLongPressHost) {
+        guard task == nil, !didTrigger else { return }
+        task = Task { @MainActor [weak self, weak host] in
+            guard let duration = self?.duration else { return }
+            do {
+                try await Task.sleep(for: .seconds(duration))
+            } catch {
                 return
             }
-            lastPressTimestamp = now
-            return
-        }
-
-        // ③ 已登记但还没提交的单击：窗口内到来即双击；否则先把那一页补翻出去，
-        //    再让本次按压走④（续翻），两按各翻一页，不丢页也不误缩放。
-        if pendingSingleTask != nil {
-            if elapsed <= Self.doublePressRecognitionInterval {
-                cancel()
-                onDouble()
-                return
-            }
-            // 窗口已过、只是任务还没被主线程调度到：它本来就该生效，先补发这一页。
-            // 不补发的话，连打时按 0.21–0.24s 节奏会出现「按了没反应」。
-            // 补发的那次若是重试（非翻页语义），不开启续翻窗。
-            let previousCommitsTurn = pendingSingleCommitsTurn
-            cancel()
-            onSingle()
-            lastCommittedTurnTimestamp = previousCommitsTurn ? now : 0
-        }
-
-        // ④ 续翻：刚刚翻完一页（无论是上一次按压正常提交，还是③里补发的那一页），
-        //    而用户还在连打 —— 本次按压直接翻页，不参与双击判定。
-        //
-        // 这条分支是「快速连续翻页不会意外缩放」的结构性保证，必须存在：③提交后会
-        // 把 lastPressTimestamp 清零，下一次按压又从零计时。若用户以小于识别窗的间隔
-        // 连打，序列会变成「提交 → 按压 A → 很快按压 B → B 落进识别窗 → 双击」，
-        // 于是翻着翻着突然放大。
-        //
-        // 安全性由 flipLockInterval（0.25）> doublePressRecognitionInterval（0.20）保证：
-        // 一旦本分支生效过，之后任何逃出它的按压，其距上次按压/提交的间隔必然
-        // ≥ 0.25s > 0.20s，因此不可能再被判成双击。
-        //
-        // 精确的保证范围（写进报告，不夸大）：**节奏 ≥0.21s/页 的连续翻页永不缩放**。
-        // 比这更快的「乱按」（<0.20s/页，约 5 页/秒以上）在第一次提交发生前仍可能被
-        // 判成双击 —— 这是延迟双击机制本身的下限：第二次按压到来时，程序还没有任何
-        // 「用户在连打」的证据。要彻底消除只能改成方案 1（单击立即翻页），产品已否决。
-        if lastCommittedTurnTimestamp > 0,
-           now - lastCommittedTurnTimestamp < Self.flipLockInterval {
-            lastPressTimestamp = now
-            lastCommittedTurnTimestamp = commitsTurn ? now : 0
-            onSingle()
-            return
-        }
-
-        // ⑤ 窗口内到来 → 双击（含「翻完一页后停一下再双击放大」这个正常用法）。
-        if elapsed <= Self.doublePressRecognitionInterval {
-            // 先清状态再回调：放大切换会同步改 isZoomed，那边的 didSet 也会 cancel，
-            // 这里显式清一次是为了不依赖调用方的副作用。
-            cancel()
-            onDouble()
-            return
-        }
-
-        // ⑥ 孤立单击：登记并等待，窗口走完没有第二按就翻页。
-        lastPressTimestamp = now
-        pendingSingleCommitsTurn = commitsTurn
-        let delay = Self.singleCommitDelay
-        onPending?(delay)
-        pendingSingleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self else { return }
-            self.pendingSingleTask = nil
-            self.pendingSingleCommitsTurn = true
-            self.lastPressTimestamp = 0
-            // 重试（commitsTurn == false）提交后不开启续翻窗：清空时间戳。
-            self.lastCommittedTurnTimestamp = commitsTurn ? ProcessInfo.processInfo.systemUptime : 0
-            onSingle()
+            guard let self, let host else { return }
+            guard !host.isControlsLocked, !host.isTimelinePreviewActive else { return }
+            self.didTrigger = true
+            host.toggleZoomFromLongPress()
         }
     }
 
-    /// 清空全部判定状态（含续翻窗）。
-    ///
-    /// 调用时机：HUD 打开 / 进入或退出放大 / 时间线预览 / 视图拆除 —— 这些时刻用户
-    /// 都已离开当前翻页语境，不该让旧的按压时间戳继续影响双击判定。
-    func cancel() {
-        pendingSingleTask?.cancel()
-        pendingSingleTask = nil
-        pendingSingleCommitsTurn = true
-        lastPressTimestamp = 0
-        lastCommittedTurnTimestamp = 0
+    func cancel(resetTrigger: Bool) {
+        task?.cancel()
+        task = nil
+        if resetTrigger {
+            didTrigger = false
+        }
+    }
+
+    /// Cancels any pending long-press timer and keeps the current select press consumed,
+    /// so a zoom-state change cannot later re-enter zoom or fall through to a stray click.
+    func cancelAndConsumeCurrentPress() {
+        let shouldConsume = task != nil || didTrigger
+        task?.cancel()
+        task = nil
+        didTrigger = shouldConsume
+    }
+
+    /// Cancels the pending timer and returns whether the current select press already triggered zoom.
+    func consumeLongPress() -> Bool {
+        task?.cancel()
+        task = nil
+        let didLongPress = didTrigger
+        didTrigger = false
+        return didLongPress
     }
 }
 
 // MARK: - Full-Screen Paged Reader Remote Overlay (Zero White Focus Overlay)
 
 /// Invisible focusable UIKit responder covering the paged canvas so tvOS never paints a white focus halo,
-/// while handling directional clicks, swipes (`ScrollDirectionMode`), double-select zoom + pan,
+/// while handling directional clicks, swipes, select long-press zoom + pan,
 /// Play/Pause, and outer-ring jog wheel (with optional timeline preview scrubbing).
+/// Paged horizontal swipes follow `isPagedTurnRightToLeft` exclusively; vertical
+/// swipes and zoom panning continue to respect `scrollDirection`.
 struct PagedReaderControlOverlay: UIViewRepresentable {
     let isPagedTurnRightToLeft: Bool
     let scrollDirection: ScrollDirectionMode
@@ -477,7 +341,7 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
     let onNextPage: () -> Void
     /// ORCH-02（分页模式）：当前显示页中处于失败态的页索引。非空时单击 select
     /// 的语义由「翻到下一页」切换为「重试该页」，与条漫模式 pressesEnded 中的
-    /// 同名分支及失败占位图里的「重试该页」按钮对齐；双击仍为缩放。
+    /// 同名分支及失败占位图里的「重试该页」按钮对齐；长按 select 仍为缩放。
     let failedPageIndices: [Int]
     /// ORCH-02（分页模式）：复用 ReaderViewModel.retryPage(at:)，不新增加载路径。
     let onRetryPage: (Int) -> Void
@@ -489,9 +353,6 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
     let onJogEnded: () -> Void
     let onTimelinePreviewStep: (Int) -> Void
     let onConfirmTimelinePreview: () -> Void
-    /// WP-12：单击已登记、正在等待双击判定时回调（参数为等待时间窗，秒）。
-    /// 只用于非阻塞的视觉反馈，不改变单击/双击语义。
-    let onSelectPending: (TimeInterval) -> Void
 
     func makeUIView(context: Context) -> PagedReaderControlUIView {
         let view = PagedReaderControlUIView()
@@ -527,7 +388,6 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
         view.onJogEnded = onJogEnded
         view.onTimelinePreviewStep = onTimelinePreviewStep
         view.onConfirmTimelinePreview = onConfirmTimelinePreview
-        view.onSelectPending = onSelectPending
 
         if wasLocked && !isControlsLocked {
             requestReaderFocus(on: view)
@@ -536,14 +396,14 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
 }
 
 @MainActor
-final class PagedReaderControlUIView: UIView {
+final class PagedReaderControlUIView: UIView, SelectLongPressHost {
     var isPagedTurnRightToLeft: Bool = false
     var scrollDirection: ScrollDirectionMode = .natural
     var isControlsLocked: Bool = false {
         didSet {
             panGestureRecognizer?.isEnabled = !isControlsLocked
             if isControlsLocked {
-                selectDetector.cancel()
+                selectLongPressTracker.cancel(resetTrigger: true)
             }
             updateJogTrackerState()
         }
@@ -551,9 +411,8 @@ final class PagedReaderControlUIView: UIView {
 
     var isZoomed: Bool = false {
         didSet {
-            if isZoomed != oldValue {
-                selectDetector.cancel()
-            }
+            guard isZoomed != oldValue else { return }
+            selectLongPressTracker.cancelAndConsumeCurrentPress()
             updateJogTrackerState()
         }
     }
@@ -561,7 +420,7 @@ final class PagedReaderControlUIView: UIView {
     var isTimelinePreviewActive: Bool = false {
         didSet {
             if isTimelinePreviewActive {
-                selectDetector.cancel()
+                selectLongPressTracker.cancel(resetTrigger: true)
             }
         }
     }
@@ -587,15 +446,12 @@ final class PagedReaderControlUIView: UIView {
     var onJogEnded: (() -> Void)?
     var onTimelinePreviewStep: ((Int) -> Void)?
     var onConfirmTimelinePreview: (() -> Void)?
-    /// WP-12：单击等待双击判定时通知上层做非阻塞提示。
-    var onSelectPending: ((TimeInterval) -> Void)?
-
     private var panGestureRecognizer: UIPanGestureRecognizer?
     private var panTriggeredInCurrentTouch: Bool = false
     private var panStartPoint: CGPoint = .zero
     private var lastPanPoint: CGPoint = .zero
     private var previewPanAccumulator: CGFloat = 0
-    private let selectDetector = DoubleSelectDetector()
+    private let selectLongPressTracker = SelectLongPressTracker()
     private let jogOwnerToken = UUID()
 
     override init(frame: CGRect) {
@@ -649,10 +505,16 @@ final class PagedReaderControlUIView: UIView {
     }
 
     func teardown() {
-        selectDetector.cancel()
+        selectLongPressTracker.cancel(resetTrigger: true)
         #if canImport(GameController)
         SiriRemoteJogWheelTracker.shared.unregister(ownerToken: jogOwnerToken)
         #endif
+    }
+
+    // MARK: - Long-Press Select (Zoom)
+
+    func toggleZoomFromLongPress() {
+        onToggleZoom?()
     }
 
     private func updateJogTrackerState() {
@@ -670,6 +532,9 @@ final class PagedReaderControlUIView: UIView {
             super.pressesBegan(presses, with: event)
             return
         }
+        if presses.contains(where: { $0.type == .select }) {
+            selectLongPressTracker.handlePressesBegan(presses, host: self)
+        }
         let handledTypes: Set<UIPress.PressType> = [
             .leftArrow, .rightArrow, .upArrow, .downArrow, .select, .playPause
         ]
@@ -677,6 +542,11 @@ final class PagedReaderControlUIView: UIView {
             return
         }
         super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if selectLongPressTracker.handlePressesCancelled(presses) { return }
+        super.pressesCancelled(presses, with: event)
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -687,6 +557,12 @@ final class PagedReaderControlUIView: UIView {
 
         var didHandle = false
         for press in presses {
+            if press.type == .select {
+                if selectLongPressTracker.consumeLongPress() {
+                    didHandle = true
+                    continue
+                }
+            }
             if isTimelinePreviewActive {
                 switch press.type {
                 case .leftArrow:
@@ -730,14 +606,8 @@ final class PagedReaderControlUIView: UIView {
                     onZoomStepPan?(CGSize(width: 0, height: -panStep))
                 case .select:
                     didHandle = true
-                    // 放大态下单击没有延迟动作（只等双击退出放大），因此不触发等待提示。
-                    selectDetector.handleSelectPress(
-                        isDoubleOnly: true,
-                        onSingle: {},
-                        onDouble: { [weak self] in
-                            self?.onToggleZoom?()
-                        }
-                    )
+                    // 放大态下：单击无动作；长按取消放大，返回键也由上层取消放大。
+                    break
                 case .playPause:
                     didHandle = true
                     onToggleOverlay?()
@@ -770,39 +640,13 @@ final class PagedReaderControlUIView: UIView {
                 onNextPage?()
             case .select:
                 didHandle = true
-                // ORCH-02：当前显示页处于失败态时，单击 = 重试该页（与条漫模式的
-                // 同名分支及「重试该页」按钮语义对齐），双击仍为缩放。焦点始终在
-                // 控制层上，失败占位图里的按钮无需成为可聚焦元素，方向键翻页、
-                // playPause、放大与时间轴预览行为完全不变。
+                // ORCH-02：当前显示页处于失败态时，单击 = 重试该页；否则单击立即翻到
+                // 下一页。放大/还原改由长按 select 触发（见 pressesBegan）。
                 if !failedPageIndices.isEmpty {
-                    let failedIndices = failedPageIndices
-                    selectDetector.handleSelectPress(
-                        isDoubleOnly: false,
-                        commitsTurn: false,
-                        onPending: { [weak self] window in
-                            self?.onSelectPending?(window)
-                        },
-                        onSingle: { [weak self] in
-                            failedIndices.forEach { self?.onRetryPage?($0) }
-                        },
-                        onDouble: { [weak self] in
-                            self?.onToggleZoom?()
-                        }
-                    )
-                    break
+                    failedPageIndices.forEach { onRetryPage?($0) }
+                } else {
+                    onNextPage?()
                 }
-                selectDetector.handleSelectPress(
-                    isDoubleOnly: false,
-                    onPending: { [weak self] window in
-                        self?.onSelectPending?(window)
-                    },
-                    onSingle: { [weak self] in
-                        self?.onNextPage?()
-                    },
-                    onDouble: { [weak self] in
-                        self?.onToggleZoom?()
-                    }
-                )
             case .playPause:
                 didHandle = true
                 onToggleOverlay?()
@@ -842,14 +686,10 @@ final class PagedReaderControlUIView: UIView {
 
             if abs(dx) > abs(dy), abs(dx) >= threshold {
                 panTriggeredInCurrentTouch = true
-                // Natural horizontal swipe: swipe left (< 0) advances right in LTR;
-                // traditional horizontal swipe: inverted.
-                let advanceVisualRight = scrollDirection == .natural ? (dx < 0) : (dx > 0)
-                if isPagedTurnRightToLeft {
-                    if advanceVisualRight { onPreviousPage?() } else { onNextPage?() }
-                } else {
-                    if advanceVisualRight { onNextPage?() } else { onPreviousPage?() }
-                }
+                // 左右滑动翻页只跟随阅读界面的翻页方向设置：
+                // 从左到右 -> 左滑下一页；从右到左 -> 右滑下一页。
+                let advancesToNextPage = isPagedTurnRightToLeft ? (dx > 0) : (dx < 0)
+                if advancesToNextPage { onNextPage?() } else { onPreviousPage?() }
             } else if abs(dy) >= threshold {
                 panTriggeredInCurrentTouch = true
                 let advanceForward = scrollDirection == .natural ? (dy < 0) : (dy > 0)
@@ -886,10 +726,10 @@ final class PagedReaderControlUIView: UIView {
             let current = recognizer.translation(in: self)
             let dx = current.x - lastPanPoint.x
             lastPanPoint = current
-            // Natural swipe left (< 0) advances visually right; traditional inverted.
-            let visualStepSign: CGFloat = (scrollDirection == .natural) ? -1.0 : 1.0
+            // 预览条横向拖动与翻页方向设置保持一致：
+            // 从左到右 -> 左滑增加页码；从右到左 -> 右滑增加页码。
             let modeSign: CGFloat = isPagedTurnRightToLeft ? -1.0 : 1.0
-            previewPanAccumulator += dx * visualStepSign * modeSign
+            previewPanAccumulator += -dx * modeSign
             var steps = 0
             while previewPanAccumulator >= stepThreshold {
                 previewPanAccumulator -= stepThreshold
@@ -911,7 +751,7 @@ final class PagedReaderControlUIView: UIView {
 // MARK: - Continuous Webtoon UIScrollView Container
 
 /// Hardware-backed continuous vertical Webtoon reader with configurable width percentage,
-/// natural vs traditional touch scrolling, inertial momentum, double-select zoom/pan, and HUD focus isolation.
+/// natural vs traditional touch scrolling, inertial momentum, select long-press zoom/pan, and HUD focus isolation.
 struct WebtoonScrollContainerView: UIViewRepresentable {
     let chapterId: String
     let pageCount: Int
@@ -938,8 +778,6 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
     let onPreviousChapter: () -> Void
     /// ORCH-02：条漫失败页重试入口。
     let onRetryPage: (Int) -> Void
-    /// WP-12：单击已登记、正在等待双击判定时回调（参数为等待时间窗，秒）。
-    let onSelectPending: (TimeInterval) -> Void
 
     func makeUIView(context: Context) -> WebtoonReaderContainerUIView {
         let view = WebtoonReaderContainerUIView()
@@ -973,7 +811,6 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
         view.onNextChapter = onNextChapter
         view.onPreviousChapter = onPreviousChapter
         view.onRetryPage = onRetryPage
-        view.onSelectPending = onSelectPending
 
         view.setZoomState(isZoomed: isZoomed, targetScale: zoomScale)
 
@@ -993,14 +830,14 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
 }
 
 @MainActor
-final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
+final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate, SelectLongPressHost {
     var scrollDirection: ScrollDirectionMode = .natural
     var isControlsLocked: Bool = false {
         didSet {
             panGestureRecognizer?.isEnabled = !isControlsLocked
             if isControlsLocked {
                 stopMomentum()
-                selectDetector.cancel()
+                selectLongPressTracker.cancel(resetTrigger: true)
             }
             updateJogTrackerState()
         }
@@ -1010,7 +847,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         didSet {
             if isTimelinePreviewActive {
                 stopMomentum()
-                selectDetector.cancel()
+                selectLongPressTracker.cancel(resetTrigger: true)
             }
         }
     }
@@ -1034,8 +871,6 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     var onPreviousChapter: (() -> Void)?
     /// ORCH-02：条漫失败页重试。复用 ReaderViewModel.retryPage(at:)，不新增加载路径。
     var onRetryPage: ((Int) -> Void)?
-    /// WP-12：单击等待双击判定时通知上层做非阻塞提示。
-    var onSelectPending: ((TimeInterval) -> Void)?
     /// ORCH-02：最近一次 configure 收到的页状态快照，只读，用于 select 键判定。
     private var lastKnownPageStates: [Int: ReaderPageLoadState] = [:]
 
@@ -1106,7 +941,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     private var velocityY: CGFloat = 0
     private var displayLink: CADisplayLink?
     private var lastDisplayTimestamp: CFTimeInterval = 0
-    private let selectDetector = DoubleSelectDetector()
+    private let selectLongPressTracker = SelectLongPressTracker()
     private let jogOwnerToken = UUID()
 
     override init(frame: CGRect) {
@@ -1215,10 +1050,16 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     func teardown() {
         stopMomentum()
         cancelAllImageTasks()
-        selectDetector.cancel()
+        selectLongPressTracker.cancel(resetTrigger: true)
         #if canImport(GameController)
         SiriRemoteJogWheelTracker.shared.unregister(ownerToken: jogOwnerToken)
         #endif
+    }
+
+    // MARK: - Long-Press Select (Zoom)
+
+    func toggleZoomFromLongPress() {
+        onToggleZoom?()
     }
 
     private func updateJogTrackerState() {
@@ -1238,7 +1079,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         }
         self.isZoomed = isZoomed
         self.currentZoomScale = clampedScale
-        selectDetector.cancel()
+        selectLongPressTracker.cancelAndConsumeCurrentPress()
         stopMomentum()
         updateJogTrackerState()
 
@@ -2002,6 +1843,9 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             super.pressesBegan(presses, with: event)
             return
         }
+        if presses.contains(where: { $0.type == .select }) {
+            selectLongPressTracker.handlePressesBegan(presses, host: self)
+        }
         let handledTypes: Set<UIPress.PressType> = [
             .upArrow, .downArrow, .leftArrow, .rightArrow, .select, .playPause
         ]
@@ -2009,6 +1853,11 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             return
         }
         super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if selectLongPressTracker.handlePressesCancelled(presses) { return }
+        super.pressesCancelled(presses, with: event)
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -2021,6 +1870,12 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
         var didHandle = false
 
         for press in presses {
+            if press.type == .select {
+                if selectLongPressTracker.consumeLongPress() {
+                    didHandle = true
+                    continue
+                }
+            }
             if isTimelinePreviewActive {
                 switch press.type {
                 case .upArrow, .leftArrow:
@@ -2058,14 +1913,8 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
                     applyZoomPanDelta(dx: 0, dy: -panStep)
                 case .select:
                     didHandle = true
-                    // 放大态下单击没有延迟动作（只等双击退出放大），因此不触发等待提示。
-                    selectDetector.handleSelectPress(
-                        isDoubleOnly: true,
-                        onSingle: {},
-                        onDouble: { [weak self] in
-                            self?.onToggleZoom?()
-                        }
-                    )
+                    // 放大态下：单击无动作；长按取消放大，返回键也由上层取消放大。
+                    break
                 case .playPause:
                     didHandle = true
                     onToggleOverlay?()
@@ -2096,37 +1945,13 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             case .select:
                 didHandle = true
                 stopMomentum()
-                // ORCH-02：当前可见页处于失败态时，单击 = 重试该页（与分页模式的
-                // 「重试该页」按钮语义对齐），双击仍为缩放。这样按钮本身无需成为
-                // 可聚焦元素，容器焦点链与方向键 / 翻滚 / 缩放行为完全不变。
+                // ORCH-02：当前可见页处于失败态时，单击 = 重试该页；否则单击立即向下
+                // 滚动一屏。放大/还原改由长按 select 触发（见 pressesBegan）。
                 if let failedIndex = visibleFailedPageIndex {
-                    selectDetector.handleSelectPress(
-                        isDoubleOnly: false,
-                        commitsTurn: false,
-                        onPending: { [weak self] window in
-                            self?.onSelectPending?(window)
-                        },
-                        onSingle: { [weak self] in
-                            self?.onRetryPage?(failedIndex)
-                        },
-                        onDouble: { [weak self] in
-                            self?.onToggleZoom?()
-                        }
-                    )
-                    break
+                    onRetryPage?(failedIndex)
+                } else {
+                    scrollStepDown(stepDistance: stepDistance)
                 }
-                selectDetector.handleSelectPress(
-                    isDoubleOnly: false,
-                    onPending: { [weak self] window in
-                        self?.onSelectPending?(window)
-                    },
-                    onSingle: { [weak self] in
-                        self?.scrollStepDown(stepDistance: stepDistance)
-                    },
-                    onDouble: { [weak self] in
-                        self?.onToggleZoom?()
-                    }
-                )
             case .leftArrow:
                 didHandle = true
                 onPreviousChapter?()
@@ -2207,7 +2032,7 @@ private final class WebtoonSlotView: UIView {
         retryButton.isHidden = true
         // ORCH-02：按钮是**纯视觉提示**，不可聚焦。
         // 原因：若按钮进入焦点链，容器 canBecomeFocused 的既有行为（方向键/翻滚/缩放）
-        // 会被打断，且按 select 时焦点在按钮上会绕过容器的双击缩放判定。
+        // 会被打断，且按 select 时焦点在按钮上会绕过容器的长按缩放判定。
         // 实际重试由容器在「可见页失败 + 单击 select」时触发（见 pressesEnded）。
         // 注意：canBecomeFocused 在 UIKit 中是**只读**属性（`var canBecomeFocused: Bool { get }`，
         // UIView.h 里是 `@property(nonatomic, readonly)`），不能赋值，只能子类 override。

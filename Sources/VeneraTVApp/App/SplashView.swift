@@ -1,5 +1,33 @@
 import SwiftUI
 
+// MARK: - V 路径（相对合成图标图的归一化坐标，取自外圈与内圈两笔之间间隙的正中线，
+// 与两侧笔画等距；底部两条中线在中央交汇）
+
+/// 非主线程隔离的纯几何数据，供 `Shape.path(in:)` 调用（`Shape` 的 `path(in:)` 非 isolated）。
+private enum SplashGeometry {
+    static let vStart = CGPoint(x: 0.3669, y: 0.2708)
+    static let vVertex = CGPoint(x: 0.5, y: 0.7271)
+    static let vEnd = CGPoint(x: 0.6331, y: 0.2708)
+
+    /// 光点直径占图标宽度的比例：间隙宽约 28px / 图标 800px，
+    /// 直径取 0.035 时光点恰好同时接触外圈与内圈两笔。
+    static let dotDiameterFraction: CGFloat = 0.035
+
+    /// 光点中心：前半程 起点→底部顶点，后半程 顶点→右上终点（两段等长，匀速）。
+    static func vDotPoint(progress: CGFloat, size: CGSize) -> CGPoint {
+        let a = CGPoint(x: vStart.x * size.width, y: vStart.y * size.height)
+        let m = CGPoint(x: vVertex.x * size.width, y: vVertex.y * size.height)
+        let b = CGPoint(x: vEnd.x * size.width, y: vEnd.y * size.height)
+        let t = Double(progress)
+        if t < 0.5 {
+            let k = t / 0.5
+            return CGPoint(x: a.x + (m.x - a.x) * k, y: a.y + (m.y - a.y) * k)
+        }
+        let k = (t - 0.5) / 0.5
+        return CGPoint(x: m.x + (b.x - m.x) * k, y: m.y + (b.y - m.y) * k)
+    }
+}
+
 /// 启动页：放大版 App 图标居中展示，一枚光点沿图标中的 V 字母跑动；
 /// 光点跑完（3 秒）后淡出启动页，交还主界面（默认选中「推荐」页签）。
 ///
@@ -15,31 +43,6 @@ struct SplashView: View {
     private let dotRunDuration: Double = 3.0
     /// 跑完后的淡出时长（秒）
     private let fadeOutDuration: Double = 0.3
-
-    // MARK: - V 路径（相对合成图标图的归一化坐标，取自外圈与内圈两笔之间间隙的正中线，
-    // 与两侧笔画等距；底部两条中线在中央交汇）
-
-    fileprivate static let vStart = CGPoint(x: 0.3669, y: 0.2708)
-    fileprivate static let vVertex = CGPoint(x: 0.5, y: 0.7271)
-    fileprivate static let vEnd = CGPoint(x: 0.6331, y: 0.2708)
-
-    /// 光点直径占图标宽度的比例：间隙宽约 28px / 图标 800px，
-    /// 直径取 0.035 时光点恰好同时接触外圈与内圈两笔。
-    fileprivate static let dotDiameterFraction: CGFloat = 0.035
-
-    /// 光点中心：前半程 起点→底部顶点，后半程 顶点→右上终点（两段等长，匀速）。
-    fileprivate static func vDotPoint(progress: CGFloat, size: CGSize) -> CGPoint {
-        let a = CGPoint(x: vStart.x * size.width, y: vStart.y * size.height)
-        let m = CGPoint(x: vVertex.x * size.width, y: vVertex.y * size.height)
-        let b = CGPoint(x: vEnd.x * size.width, y: vEnd.y * size.height)
-        let t = Double(progress)
-        if t < 0.5 {
-            let k = t / 0.5
-            return CGPoint(x: a.x + (m.x - a.x) * k, y: a.y + (m.y - a.y) * k)
-        }
-        let k = (t - 0.5) / 0.5
-        return CGPoint(x: m.x + (b.x - m.x) * k, y: m.y + (b.y - m.y) * k)
-    }
 
     @State private var dotProgress: CGFloat = 0
     @State private var isFadingOut = false
@@ -94,9 +97,9 @@ struct SplashView: View {
 
     private func vPath(in size: CGSize) -> Path {
         Path { path in
-            path.move(to: scaledPoint(Self.vStart, in: size))
-            path.addLine(to: scaledPoint(Self.vVertex, in: size))
-            path.addLine(to: scaledPoint(Self.vEnd, in: size))
+            path.move(to: scaledPoint(SplashGeometry.vStart, in: size))
+            path.addLine(to: scaledPoint(SplashGeometry.vVertex, in: size))
+            path.addLine(to: scaledPoint(SplashGeometry.vEnd, in: size))
         }
     }
 
@@ -141,8 +144,8 @@ private struct VDotShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
-        let center = SplashView.vDotPoint(progress: progress, size: rect.size)
-        let radius = rect.width * SplashView.dotDiameterFraction / 2
+        let center = SplashGeometry.vDotPoint(progress: progress, size: rect.size)
+        let radius = rect.width * SplashGeometry.dotDiameterFraction / 2
         var path = Path()
         path.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
         return path

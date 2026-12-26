@@ -1,26 +1,46 @@
 import SwiftUI
 import VeneraCore
 
+/// Composer availability/focus snapshot reported by `CommentsView` to its host overlay.
+struct CommentComposerState: Equatable {
+    let isAvailable: Bool
+    let isFocused: Bool
+
+    static let hidden = CommentComposerState(isAvailable: false, isFocused: false)
+}
+
+/// One-shot token requesting focus on the comment composer.
+struct CommentComposerFocusRequest: Equatable {
+    let id = UUID()
+}
+
 /// Paginated comments and nested reply sheet for comic details and chapters.
 struct CommentsView: View {
     let appViewModel: AppViewModel
     let comic: ComicDetails
-    private let handleExitCommand: Bool
+    private let handlesExitAndPlayPauseCommands: Bool
+    private let focusComposerRequest: CommentComposerFocusRequest?
+    private let onComposerStateChange: ((CommentComposerState) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var viewModel: CommentsViewModel
     @State private var selectedReplyTarget: Comment?
+    @FocusState private var isComposerFocused: Bool
 
     init(
         appViewModel: AppViewModel,
         comic: ComicDetails,
         replyToComment: Comment? = nil,
         episodeId: String? = nil,
-        handleExitCommand: Bool = true
+        handlesExitAndPlayPauseCommands: Bool = true,
+        focusComposerRequest: CommentComposerFocusRequest? = nil,
+        onComposerStateChange: ((CommentComposerState) -> Void)? = nil
     ) {
         self.appViewModel = appViewModel
         self.comic = comic
-        self.handleExitCommand = handleExitCommand
+        self.handlesExitAndPlayPauseCommands = handlesExitAndPlayPauseCommands
+        self.focusComposerRequest = focusComposerRequest
+        self.onComposerStateChange = onComposerStateChange
         _viewModel = State(
             initialValue: appViewModel.makeCommentsViewModel(
                 comic: comic,
@@ -44,11 +64,42 @@ struct CommentsView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .onExitCommand(if: handleExitCommand) {
+            .onExitCommand(if: handlesExitAndPlayPauseCommands) {
                 dismiss()
+            }
+            .onPlayPauseCommand(if: handlesExitAndPlayPauseCommands) {
+                focusComposerIfNeeded()
             }
             .task {
                 await viewModel.loadInitial()
+            }
+            .onAppear {
+                onComposerStateChange?(
+                    CommentComposerState(
+                        isAvailable: viewModel.canSendComment,
+                        isFocused: isComposerFocused
+                    )
+                )
+            }
+            .onChange(of: focusComposerRequest) { _, _ in
+                guard viewModel.canSendComment else { return }
+                requestComposerFocus()
+            }
+            .onChange(of: isComposerFocused) { _, focused in
+                onComposerStateChange?(
+                    CommentComposerState(
+                        isAvailable: viewModel.canSendComment,
+                        isFocused: focused
+                    )
+                )
+            }
+            .onChange(of: viewModel.canSendComment) { _, available in
+                onComposerStateChange?(
+                    CommentComposerState(
+                        isAvailable: available,
+                        isFocused: available ? isComposerFocused : false
+                    )
+                )
             }
             .fullScreenCover(item: $selectedReplyTarget) { target in
                 CommentsView(
@@ -72,6 +123,18 @@ struct CommentsView: View {
             } message: {
                 Text(viewModel.actionErrorMessage ?? "")
             }
+        }
+    }
+
+    /// 评论界面的 Play/Pause 键：评论可用时，单击一次即可把焦点移到评论输入框。
+    private func focusComposerIfNeeded() {
+        guard viewModel.canSendComment, !isComposerFocused else { return }
+        requestComposerFocus()
+    }
+
+    private func requestComposerFocus() {
+        DispatchQueue.main.async {
+            isComposerFocused = true
         }
     }
 
@@ -166,10 +229,9 @@ struct CommentsView: View {
     private var composerBar: some View {
         HStack(spacing: 18) {
             TextField("发表评论（支持语音听写 / 手机键盘）", text: $viewModel.draftComment)
-                .submitLabel(.send)
-                .onSubmit {
-                    Task { await viewModel.sendComment() }
-                }
+                .focused($isComposerFocused)
+                // 键盘上的完成键只结束输入，提交统一由右侧“发送”按钮触发。
+                .submitLabel(.done)
 
             Button(viewModel.isSending ? "发送中…" : "发送") {
                 Task { await viewModel.sendComment() }
@@ -192,6 +254,15 @@ private extension View {
     func onExitCommand(if enabled: Bool, perform action: @escaping () -> Void) -> some View {
         if enabled {
             self.onExitCommand(perform: action)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func onPlayPauseCommand(if enabled: Bool, perform action: @escaping () -> Void) -> some View {
+        if enabled {
+            self.onPlayPauseCommand(perform: action)
         } else {
             self
         }

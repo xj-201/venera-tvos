@@ -1,5 +1,11 @@
 import Foundation
 
+/// Which comment surface is being queried for a source's send capability.
+public enum CommentContext: Hashable, Sendable {
+    case comic
+    case chapter
+}
+
 /// Selectable item inside a `select` type source setting.
 public struct SourceSettingSelectOption: Identifiable, Hashable, Codable, Sendable {
     public var id: String { value }
@@ -194,6 +200,16 @@ public struct ComicSourceDescriptor: Identifiable, Hashable, Codable, Sendable {
     public var supportsExplore: Bool { !explorePages.isEmpty }
     public var supportsCategory: Bool { category != nil }
     public var supportsSearch: Bool { search != nil }
+
+    /// Whether this source can submit a comment in the given context (chapter comments vs. comic comments).
+    public func supportsSendingComment(in context: CommentContext) -> Bool {
+        switch context {
+        case .comic:
+            return supportsSendComment
+        case .chapter:
+            return supportsSendChapterComment
+        }
+    }
 
     /// Translates a source setting or UI key using `ComicSource.translation` for the preferred locale.
     public func localizedString(_ key: String, localeIdentifier: String) -> String {
