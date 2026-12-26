@@ -18,3 +18,7 @@ __pycache__/
 
 # Uploaded workspace attachments (never commit)
 .uploads/
+
+# Local Feishu/Lark CLI credentials and wrapper (never commit)
+.lark-data/
+bin/
