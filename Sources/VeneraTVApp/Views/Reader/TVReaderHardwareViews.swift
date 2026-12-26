@@ -532,7 +532,7 @@ final class PagedReaderControlUIView: UIView, SelectLongPressHost {
             super.pressesBegan(presses, with: event)
             return
         }
-        if presses.contains(where: { $0.type == .select }), !isTimelinePreviewActive {
+        if presses.contains(where: { $0.type == .select }) {
             selectLongPressTracker.handlePressesBegan(presses, host: self)
         }
         let handledTypes: Set<UIPress.PressType> = [
@@ -1843,7 +1843,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate, SelectLo
             super.pressesBegan(presses, with: event)
             return
         }
-        if presses.contains(where: { $0.type == .select }), !isTimelinePreviewActive {
+        if presses.contains(where: { $0.type == .select }) {
             selectLongPressTracker.handlePressesBegan(presses, host: self)
         }
         let handledTypes: Set<UIPress.PressType> = [
