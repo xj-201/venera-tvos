@@ -348,6 +348,10 @@ struct ComicDetailView: View {
                     viewModel.details == nil && viewModel.isLoading ? "加载章节中…" : primaryReadButtonTitle,
                     systemImage: "book.fill"
                 )
+                // 章节名+页码可能很长（例如章节名里带日期），限制单行并尾部截断，
+                // 保持 62pt 胶囊高度、与同排收藏/点赞等按钮对齐，避免换行撑高按钮。
+                .lineLimit(1)
+                .truncationMode(.tail)
             }
             .buttonStyle(TVPillButtonStyle(isSelected: true, minWidth: Self.actionButtonMinWidth))
             .focused($focusedItem, equals: ComicDetailFocusID(row: .actions, index: 0, id: "read"))
