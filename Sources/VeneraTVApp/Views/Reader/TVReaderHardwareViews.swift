@@ -237,16 +237,28 @@ private func requestReaderFocus(on view: UIView) {
         view.setNeedsFocusUpdate()
         view.updateFocusIfNeeded()
 
-        try? await Task.sleep(for: .milliseconds(220))
-        guard !Task.isCancelled, view.window != nil, view.canBecomeFocused, !view.isFocused else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(220))
+        } catch {
+            return
+        }
+        guard view.window != nil, view.canBecomeFocused, !view.isFocused else { return }
         UIFocusSystem.focusSystem(for: view)?.requestFocusUpdate(to: view)
         view.setNeedsFocusUpdate()
         view.updateFocusIfNeeded()
     }
 }
 
+/// Host state needed by `SelectLongPressTracker` (paged and webtoon reader controls).
+@MainActor
+private protocol SelectLongPressHost: AnyObject {
+    var isControlsLocked: Bool { get }
+    var isTimelinePreviewActive: Bool { get }
+    func toggleZoomFromLongPress()
+}
+
 /// Shared 0.5s select long-press state for paged and webtoon reader controls.
-/// A long press fires `onLongPress` once and consumes the matching `pressesEnded` event.
+/// A long press fires the host's zoom toggle once and consumes the matching `pressesEnded` event.
 @MainActor
 private final class SelectLongPressTracker {
     private var task: Task<Void, Never>?
@@ -257,18 +269,30 @@ private final class SelectLongPressTracker {
         self.duration = duration
     }
 
-    func begin(
-        canTrigger: @escaping @MainActor () -> Bool,
-        onLongPress: @escaping @MainActor () -> Void
-    ) {
+    func handlePressesBegan(_ presses: Set<UIPress>, host: SelectLongPressHost) {
+        guard presses.contains(where: { $0.type == .select }), !host.isTimelinePreviewActive else { return }
+        begin(host: host)
+    }
+
+    func handlePressesCancelled(_ presses: Set<UIPress>) -> Bool {
+        guard presses.contains(where: { $0.type == .select }) else { return false }
+        cancel(resetTrigger: true)
+        return true
+    }
+
+    func begin(host: SelectLongPressHost) {
         guard task == nil, !didTrigger else { return }
-        task = Task { @MainActor [weak self] in
+        task = Task { @MainActor [weak self, weak host] in
             guard let duration = self?.duration else { return }
-            try? await Task.sleep(for: .seconds(duration))
-            guard !Task.isCancelled, let self else { return }
-            guard canTrigger() else { return }
+            do {
+                try await Task.sleep(for: .seconds(duration))
+            } catch {
+                return
+            }
+            guard let self, let host else { return }
+            guard !host.isControlsLocked, !host.isTimelinePreviewActive else { return }
             self.didTrigger = true
-            onLongPress()
+            host.toggleZoomFromLongPress()
         }
     }
 
@@ -363,7 +387,7 @@ struct PagedReaderControlOverlay: UIViewRepresentable {
 }
 
 @MainActor
-final class PagedReaderControlUIView: UIView {
+final class PagedReaderControlUIView: UIView, SelectLongPressHost {
     var isPagedTurnRightToLeft: Bool = false
     var scrollDirection: ScrollDirectionMode = .natural
     var isControlsLocked: Bool = false {
@@ -478,16 +502,8 @@ final class PagedReaderControlUIView: UIView {
 
     // MARK: - Long-Press Select (Zoom)
 
-    private func beginSelectLongPress() {
-        selectLongPressTracker.begin(
-            canTrigger: { [weak self] in
-                guard let self else { return false }
-                return !self.isControlsLocked && !self.isTimelinePreviewActive
-            },
-            onLongPress: { [weak self] in
-                self?.onToggleZoom?()
-            }
-        )
+    func toggleZoomFromLongPress() {
+        onToggleZoom?()
     }
 
     private func updateJogTrackerState() {
@@ -506,7 +522,7 @@ final class PagedReaderControlUIView: UIView {
             return
         }
         if presses.contains(where: { $0.type == .select }), !isTimelinePreviewActive {
-            beginSelectLongPress()
+            selectLongPressTracker.handlePressesBegan(presses, host: self)
         }
         let handledTypes: Set<UIPress.PressType> = [
             .leftArrow, .rightArrow, .upArrow, .downArrow, .select, .playPause
@@ -518,10 +534,7 @@ final class PagedReaderControlUIView: UIView {
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if presses.contains(where: { $0.type == .select }) {
-            selectLongPressTracker.cancel(resetTrigger: true)
-            return
-        }
+        if selectLongPressTracker.handlePressesCancelled(presses) { return }
         super.pressesCancelled(presses, with: event)
     }
 
@@ -806,7 +819,7 @@ struct WebtoonScrollContainerView: UIViewRepresentable {
 }
 
 @MainActor
-final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
+final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate, SelectLongPressHost {
     var scrollDirection: ScrollDirectionMode = .natural
     var isControlsLocked: Bool = false {
         didSet {
@@ -1034,16 +1047,8 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
 
     // MARK: - Long-Press Select (Zoom)
 
-    private func beginSelectLongPress() {
-        selectLongPressTracker.begin(
-            canTrigger: { [weak self] in
-                guard let self else { return false }
-                return !self.isControlsLocked && !self.isTimelinePreviewActive
-            },
-            onLongPress: { [weak self] in
-                self?.onToggleZoom?()
-            }
-        )
+    func toggleZoomFromLongPress() {
+        onToggleZoom?()
     }
 
     private func updateJogTrackerState() {
@@ -1828,7 +1833,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
             return
         }
         if presses.contains(where: { $0.type == .select }), !isTimelinePreviewActive {
-            beginSelectLongPress()
+            selectLongPressTracker.handlePressesBegan(presses, host: self)
         }
         let handledTypes: Set<UIPress.PressType> = [
             .upArrow, .downArrow, .leftArrow, .rightArrow, .select, .playPause
@@ -1840,10 +1845,7 @@ final class WebtoonReaderContainerUIView: UIView, UIScrollViewDelegate {
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if presses.contains(where: { $0.type == .select }) {
-            selectLongPressTracker.cancel(resetTrigger: true)
-            return
-        }
+        if selectLongPressTracker.handlePressesCancelled(presses) { return }
         super.pressesCancelled(presses, with: event)
     }
 

@@ -38,8 +38,12 @@ public final class CommentsViewModel {
         return !comments.isEmpty
     }
 
+    public var commentContext: CommentContext {
+        episodeId.map { .chapter(episodeId: $0) } ?? .comic
+    }
+
     public var canSendComment: Bool {
-        source?.supportsSendingComment(episodeId: episodeId) ?? false
+        source?.supportsSendingComment(in: commentContext) ?? false
     }
 
     public var canLikeComment: Bool {

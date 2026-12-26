@@ -178,11 +178,14 @@ job 内已显式往 `$GITHUB_STEP_SUMMARY` 写入这段说明，防止下游误�
 | `xcodegen generate` 能否接受新的 `project.yml` | **NOT_RUN** | 本机无 xcodegen；只做了 YAML 语法与结构校验 |
 | WP-13 的 CI run | **无 run** | 未 push、未触发 CI（指令禁止 push 触发） |
 
-### 4.4 PR #16 交互改动手测与验证清单
+### 4.4 PR #16 交互改动验证与真机手测清单
 
-> 状态：**NOT_RUN**（当前执行环境为 Linux；`swift build` 在 `CookieStore.swift` 因
-> `HTTPCookieStorage` 在 Linux Foundation 不可用而提前失败，无法编译 Apple 平台目标；
-> tvOS 构建/真机均无可用设备）。以下命令与手测项需在 macOS + Apple TV 4K 上补跑并附输出。
+> 云编译证据（GitHub Actions `Build tvOS App`，commit `9ef26d8`）：
+> run `51813516519`（https://github.com/xj-201/venera-tvos/actions/runs/51813516519）
+> - L1 `Swift Test (VeneraCore)`：**PASS**，`Executed 304 tests, with 0 failures`
+> - L3 `Build Unsigned tvOS IPA`：**PASS**，`** BUILD SUCCEEDED **`，生成 `VeneraTV_unsigned.ipa`
+> - L2 `tvOS Simulator Tests (App layer)`：**NOT_RUN**（PR 事件跳过，仅 `workflow_dispatch` 运行）
+> - L4 真机验收：**NOT_RUN**（无 Apple TV 4K / Siri Remote）
 
 ```bash
 # L1 Core 单测（至少覆盖新增的圆环/预览级联断言）
@@ -199,11 +202,11 @@ xcodebuild -project VeneraTV.xcodeproj -scheme VeneraTV -configuration Debug \
 真机手测项（Apple TV 4K + Siri Remote）：
 
 - [ ] 分页/条漫单击 select 立即翻页，连续快速翻页不会误触发缩放。
-- [ ] 长按 select 0.5s 进入/退出缩放；放大态方向键与滑动可平移，Menu/返回取消放大。
+- [ ] 长按 select 0.5s 进入/退出缩放；放大态方向键与滑动可平移、单击无动作，Menu/返回取消放大。
 - [ ] 失败页单击 select 重试该页；长按 select 仍触发缩放（确认该边缘场景可接受）。
 - [ ] 章评界面：单击 Play/Pause 聚焦评论输入框，返回键直接关闭评论。
 - [ ] 滚轮调节态：一次完整上下滑动最多调整 1 档；select/返回退出后焦点回到胶囊（重点观察覆盖层关闭动画结束后的焦点恢复竞态）。
-- [ ] 关闭圆环手势：时间线预览开关同步关闭，进行中的预览被取消。
+- [ ] 关闭圆环手势：时间线预览开关同步关闭、隐藏，进行中的预览被取消。
 - [ ] 最后一页（分页与条漫）：底部不再显示下一页滑动箭头。
 - [ ] 双页右左版面下手动覆盖翻页方向：页码「2-1」与箭头方向组合符合“版面顺序 vs 手势方向”的预期。
 - [ ] 设置页仅移动焦点即切换当前编辑源，行集合稳定不抖动。

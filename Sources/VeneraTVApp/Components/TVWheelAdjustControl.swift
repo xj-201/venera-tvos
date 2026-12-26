@@ -258,6 +258,57 @@ private struct WheelPanStepAccumulator {
     }
 }
 
+/// Shared focus-request retry for the wheel pill and its full-screen capture layer.
+@MainActor
+private func requestWheelFocus(on view: UIView, retryDelayNanoseconds: UInt64) {
+    guard view.window != nil else { return }
+    Task { @MainActor [weak view] in
+        await Task.yield()
+        guard let view, view.window != nil else { return }
+        UIFocusSystem.focusSystem(for: view)?.requestFocusUpdate(to: view)
+        view.setNeedsFocusUpdate()
+        view.updateFocusIfNeeded()
+        do {
+            try await Task.sleep(nanoseconds: retryDelayNanoseconds)
+        } catch {
+            return
+        }
+        guard view.window != nil, !view.isFocused else { return }
+        UIFocusSystem.focusSystem(for: view)?.requestFocusUpdate(to: view)
+        view.setNeedsFocusUpdate()
+        view.updateFocusIfNeeded()
+    }
+}
+
+/// Tracks presses whose matching `pressesEnded` / `pressesCancelled` must be consumed
+/// so one physical click does not leak into the underlying focus engine.
+private struct WheelPressConsumptionTracker {
+    private var pendingSuppressedPresses: Set<UIPress.PressType> = []
+
+    mutating func suppress(_ type: UIPress.PressType) {
+        pendingSuppressedPresses.insert(type)
+    }
+
+    mutating func consume(_ presses: Set<UIPress>, isEditing: Bool) -> Bool {
+        var consumed = false
+        for press in presses {
+            if pendingSuppressedPresses.remove(press.type) != nil {
+                consumed = true
+            } else if isEditing {
+                switch press.type {
+                case .upArrow, .downArrow, .leftArrow, .rightArrow, .select, .menu:
+                    consumed = true
+                default:
+                    break
+                }
+            } else if press.type == .select {
+                consumed = true
+            }
+        }
+        return consumed
+    }
+}
+
 private struct TVWheelPillRepresentable: UIViewRepresentable {
     let title: String?
     let valueText: String
@@ -339,7 +390,7 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
     private let bottomChevron = UIImageView()
 
     private var panStepAccumulator = WheelPanStepAccumulator()
-    private var pendingSuppressedEndPressTypes: Set<UIPress.PressType> = []
+    private var pressConsumption = WheelPressConsumptionTracker()
     private var preferredMinWidth: CGFloat = 176
 
     override init(frame: CGRect) {
@@ -347,9 +398,9 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
         setupViews()
     }
 
-    @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+        super.init(coder: coder)
+        setupViews()
     }
 
     override var canBecomeFocused: Bool { true }
@@ -467,20 +518,8 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     func requestFocus() {
-        guard window != nil else { return }
-        Task { @MainActor [weak self] in
-            await Task.yield()
-            guard let self, self.window != nil else { return }
-            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
-            self.setNeedsFocusUpdate()
-            self.updateFocusIfNeeded()
-            // 覆盖层关闭后焦点恢复可能晚一帧：再补一次请求，确保焦点回到胶囊。
-            try? await Task.sleep(nanoseconds: 180_000_000)
-            guard !Task.isCancelled, self.window != nil, !self.isFocused else { return }
-            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
-            self.setNeedsFocusUpdate()
-            self.updateFocusIfNeeded()
-        }
+        // 覆盖层关闭后焦点恢复可能晚一帧：再补一次请求，确保焦点回到胶囊。
+        requestWheelFocus(on: self, retryDelayNanoseconds: 180_000_000)
     }
 
     private func updateAppearance(animated: Bool) {
@@ -571,14 +610,14 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
                 case .leftArrow, .rightArrow:
                     handled = true
                 case .select, .menu:
-                    pendingSuppressedEndPressTypes.insert(press.type)
+                    pressConsumption.suppress(press.type)
                     onExitEditing?()
                     handled = true
                 default:
                     break
                 }
             } else if press.type == .select {
-                pendingSuppressedEndPressTypes.insert(press.type)
+                pressConsumption.suppress(press.type)
                 onEnterEditing?()
                 handled = true
             }
@@ -589,32 +628,13 @@ private final class TVWheelPillUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if consumeSuppressedOrEditingPresses(presses) { return }
+        if pressConsumption.consume(presses, isEditing: isEditing) { return }
         super.pressesEnded(presses, with: event)
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if consumeSuppressedOrEditingPresses(presses) { return }
+        if pressConsumption.consume(presses, isEditing: isEditing) { return }
         super.pressesCancelled(presses, with: event)
-    }
-
-    private func consumeSuppressedOrEditingPresses(_ presses: Set<UIPress>) -> Bool {
-        var consumed = false
-        for press in presses {
-            if pendingSuppressedEndPressTypes.remove(press.type) != nil {
-                consumed = true
-            } else if isEditing {
-                switch press.type {
-                case .upArrow, .downArrow, .leftArrow, .rightArrow, .select, .menu:
-                    consumed = true
-                default:
-                    break
-                }
-            } else if press.type == .select {
-                consumed = true
-            }
-        }
-        return consumed
     }
 }
 
@@ -660,21 +680,25 @@ private final class TVWheelCaptureUIView: UIView, UIGestureRecognizerDelegate {
     var onExit: (() -> Void)?
 
     private var panStepAccumulator = WheelPanStepAccumulator()
-    private var pendingSuppressedEndPressTypes: Set<UIPress.PressType> = []
+    private var pressConsumption = WheelPressConsumptionTracker()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        configureView()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureView()
+    }
+
+    private func configureView() {
         backgroundColor = .clear
         isOpaque = false
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
         pan.delegate = self
         addGestureRecognizer(pan)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
     }
 
     override var canBecomeFocused: Bool { true }
@@ -688,19 +712,7 @@ private final class TVWheelCaptureUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     func requestFocus() {
-        guard window != nil else { return }
-        Task { @MainActor [weak self] in
-            await Task.yield()
-            guard let self, self.window != nil else { return }
-            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
-            self.setNeedsFocusUpdate()
-            self.updateFocusIfNeeded()
-            try? await Task.sleep(nanoseconds: 160_000_000)
-            guard !Task.isCancelled, self.window != nil, !self.isFocused else { return }
-            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
-            self.setNeedsFocusUpdate()
-            self.updateFocusIfNeeded()
-        }
+        requestWheelFocus(on: self, retryDelayNanoseconds: 160_000_000)
     }
 
     override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
@@ -742,7 +754,7 @@ private final class TVWheelCaptureUIView: UIView, UIGestureRecognizerDelegate {
             case .leftArrow, .rightArrow:
                 handled = true
             case .select, .menu:
-                pendingSuppressedEndPressTypes.insert(press.type)
+                pressConsumption.suppress(press.type)
                 onExit?()
                 handled = true
             default:
@@ -755,30 +767,13 @@ private final class TVWheelCaptureUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if consumeSuppressedOrEditingPresses(presses) { return }
+        if pressConsumption.consume(presses, isEditing: true) { return }
         super.pressesEnded(presses, with: event)
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if consumeSuppressedOrEditingPresses(presses) { return }
+        if pressConsumption.consume(presses, isEditing: true) { return }
         super.pressesCancelled(presses, with: event)
-    }
-
-    private func consumeSuppressedOrEditingPresses(_ presses: Set<UIPress>) -> Bool {
-        var consumed = false
-        for press in presses {
-            if pendingSuppressedEndPressTypes.remove(press.type) != nil {
-                consumed = true
-            } else {
-                switch press.type {
-                case .upArrow, .downArrow, .leftArrow, .rightArrow, .select, .menu:
-                    consumed = true
-                default:
-                    break
-                }
-            }
-        }
-        return consumed
     }
 }
 #endif

@@ -7,12 +7,17 @@ struct CommentComposerState: Equatable {
     let isFocused: Bool
 }
 
+/// One-shot token requesting focus on the comment composer.
+struct CommentComposerFocusRequest: Equatable {
+    let id = UUID()
+}
+
 /// Paginated comments and nested reply sheet for comic details and chapters.
 struct CommentsView: View {
     let appViewModel: AppViewModel
     let comic: ComicDetails
     private let handleExitCommand: Bool
-    private let focusComposerRequestToken: UUID?
+    private let focusComposerRequest: CommentComposerFocusRequest?
     private let onComposerStateChange: ((CommentComposerState) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -26,13 +31,13 @@ struct CommentsView: View {
         replyToComment: Comment? = nil,
         episodeId: String? = nil,
         handleExitCommand: Bool = true,
-        focusComposerRequestToken: UUID? = nil,
+        focusComposerRequest: CommentComposerFocusRequest? = nil,
         onComposerStateChange: ((CommentComposerState) -> Void)? = nil
     ) {
         self.appViewModel = appViewModel
         self.comic = comic
         self.handleExitCommand = handleExitCommand
-        self.focusComposerRequestToken = focusComposerRequestToken
+        self.focusComposerRequest = focusComposerRequest
         self.onComposerStateChange = onComposerStateChange
         _viewModel = State(
             initialValue: appViewModel.makeCommentsViewModel(
@@ -74,7 +79,7 @@ struct CommentsView: View {
                     )
                 )
             }
-            .onChange(of: focusComposerRequestToken) { _, _ in
+            .onChange(of: focusComposerRequest) { _, _ in
                 guard viewModel.canSendComment else { return }
                 DispatchQueue.main.async {
                     isComposerFocused = true

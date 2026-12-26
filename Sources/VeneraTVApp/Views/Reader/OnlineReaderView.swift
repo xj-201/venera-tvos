@@ -20,9 +20,8 @@ struct OnlineReaderView: View {
 
     @State private var isChapterPickerPresented = false
     @State private var isChapterCommentsPresented = false
-    @State private var isCommentComposerFocused = false
-    @State private var isCommentComposerAvailable = false
-    @State private var commentComposerFocusRequestToken: UUID?
+    @State private var commentComposerState = CommentComposerState(isAvailable: false, isFocused: false)
+    @State private var commentComposerFocusRequest: CommentComposerFocusRequest?
     @State private var isJogOverlayVisible = false
     @State private var jogHideTask: Task<Void, Never>?
     @State private var isZoomed = false
@@ -116,15 +115,13 @@ struct OnlineReaderView: View {
                     appViewModel: appViewModel,
                     comic: details,
                     episodeId: chapter.chapterId,
-                    focusComposerRequestToken: commentComposerFocusRequestToken,
+                    focusComposerRequest: commentComposerFocusRequest,
                     onComposerStateChange: { state in
-                        isCommentComposerAvailable = state.isAvailable
-                        isCommentComposerFocused = state.isFocused
+                        commentComposerState = state
                     },
                     onClose: {
                         isChapterCommentsPresented = false
-                        isCommentComposerFocused = false
-                        isCommentComposerAvailable = false
+                        commentComposerState = CommentComposerState(isAvailable: false, isFocused: false)
                     }
                 )
                 .transition(.opacity)
@@ -204,8 +201,7 @@ struct OnlineReaderView: View {
                 isChapterPickerPresented = false
             } else if isChapterCommentsPresented {
                 isChapterCommentsPresented = false
-                isCommentComposerFocused = false
-                isCommentComposerAvailable = false
+                commentComposerState = CommentComposerState(isAvailable: false, isFocused: false)
             } else if viewModel.isTimelinePreviewActive {
                 viewModel.cancelTimelinePreview()
             } else if viewModel.isOverlayVisible {
@@ -234,8 +230,8 @@ struct OnlineReaderView: View {
 
     /// 章评界面内单击一次 Play/Pause 就把焦点移到评论输入框。
     private func focusCommentComposerIfNeeded() {
-        guard isCommentComposerAvailable, !isCommentComposerFocused else { return }
-        commentComposerFocusRequestToken = UUID()
+        guard commentComposerState.isAvailable, !commentComposerState.isFocused else { return }
+        commentComposerFocusRequest = CommentComposerFocusRequest()
     }
 
     // MARK: - Main Canvas
@@ -856,16 +852,17 @@ struct OnlineReaderView: View {
 
                 if canOpenChapterComments {
                     Button {
-                        isCommentComposerFocused = false
                         // 提前按源能力初始化可发送状态：进入评论后单击 Play/Pause 时
                         // 立即就能把焦点移到评论输入框，不必等回调到达。
-                        if let details = viewModel.details,
-                           let chapter = viewModel.currentChapterContext,
-                           let source = appViewModel.sourceDescriptor(forKey: details.sourceKey) {
-                            isCommentComposerAvailable = source.supportsSendingComment(episodeId: chapter.chapterId)
-                        } else {
-                            isCommentComposerAvailable = false
-                        }
+                        let canSend: Bool = {
+                            guard let details = viewModel.details,
+                                  let chapter = viewModel.currentChapterContext,
+                                  let source = appViewModel.sourceDescriptor(forKey: details.sourceKey) else {
+                                return false
+                            }
+                            return source.supportsSendingComment(in: .chapter(episodeId: chapter.chapterId))
+                        }()
+                        commentComposerState = CommentComposerState(isAvailable: canSend, isFocused: false)
                         isChapterCommentsPresented = true
                     } label: {
                         Label("章评", systemImage: "bubble.right")
@@ -1285,7 +1282,7 @@ private struct ReaderCommentsOverlay: View {
     let appViewModel: AppViewModel
     let comic: ComicDetails
     let episodeId: String
-    let focusComposerRequestToken: UUID?
+    let focusComposerRequest: CommentComposerFocusRequest?
     let onComposerStateChange: (CommentComposerState) -> Void
     let onClose: () -> Void
 
@@ -1316,7 +1313,7 @@ private struct ReaderCommentsOverlay: View {
                     comic: comic,
                     episodeId: episodeId,
                     handleExitCommand: false,
-                    focusComposerRequestToken: focusComposerRequestToken,
+                    focusComposerRequest: focusComposerRequest,
                     onComposerStateChange: onComposerStateChange
                 )
             }

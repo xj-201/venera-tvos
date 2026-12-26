@@ -543,19 +543,21 @@ WP-04 + WP-05 + WP-09 ─────────────────> WP-12
 - `Sources/VeneraTVApp/Components/TVFocusStyles.swift`（仅稳定焦点 ID 必需）
 - `Tests/VeneraCoreTests/ReaderInteractionPolicyTests.swift`（可新建纯逻辑）
 
-### 已确认的产品选择（2026-12-25）
+### 已确认的产品选择（2026-12-25，记录见 `docs/change-requests/PR-16.md`）
 - **单击立即翻页；放大/还原改由长按 select（0.5s）触发**，不再保留延迟双击区分与按键等待提示圆环。
 - 原「延迟单击 + 双击缩放」方案已废弃，不再作为验收依据。
+- 放大态下单次 select 为无动作（避免缩放时误翻页）；失败页单击改为重试该页。
 
 ### 范围
-- 解除快速翻页与缩放冲突：单击立即翻页，长按 select 缩放；失败页单击改为重试该页。
+- 解除快速翻页与缩放冲突：单击立即翻页，长按 select 缩放；失败页单击改为重试该页；放大态单击不翻页。
 - HUD 焦点 ID 使用稳定语义 ID，不因章评按钮出现而改变已有 ID。
 - 页面比例双页重排若需修改，先记录产品预期并更新现有测试。
 - 失败页提供显式重试入口。
-- 关闭圆环手势时一并关闭时间线预览并取消进行中的预览（`ReaderJogWheelPreferences` 统一持久化级联）。
+- 关闭圆环手势时一并关闭时间线预览、取消进行中的预览，并隐藏预览开关直至重新开启圆环（`ReaderJogWheelPreferences` 统一持久化级联）。
 - 滚轮调节态每次完整滑动手势最多调整 1 档；HUD 在分页模式显示「翻页方向：」，设置页 `listResetRow` 恒显占位。
 - 时间线预览横向拖动只跟随翻页方向，不受 `scrollDirection` 影响。
 - 最后一页隐藏下一页滑动箭头；双页模式允许 `pagedDirection` 独立覆盖翻页手势方向（页码顺序仍按版面 RTL/LTR 显示）。
+- 跨 WP 文件授权与集成修复说明见 `docs/change-requests/PR-16.md`。
 
 ### 验收标准
 - [ ] 快速连续翻页不会意外缩放。
