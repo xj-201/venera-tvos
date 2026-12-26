@@ -1186,57 +1186,75 @@ struct SettingsView: View {
     ///
     /// 只校验行是否在 `orderedRows` 里不够：停用/删除漫画源、切换阅读模式、关闭圆环手势等
     /// 都会让某个 ID 消失而所在行仍在，恢复旧 ID 会把 FocusState 写向不存在的控件。
+    /// `TVRowFocusItem` 的合成 Hashable 把 index 计入身份，所以这里同时校验 (row, index, id)
+    /// 三元组，确保与 `.focused(_:equals:)` 渲染时构造的焦点 ID 完全一致。
     private func isSettingsItemFocusable(_ item: SettingsFocusID) -> Bool {
         switch item.row {
         case .sourcesAndCompanion:
-            return item.id == "sources" || item.id == "lan"
+            return (item.id == "sources" && item.index == 0) || (item.id == "lan" && item.index == 1)
         case .proxyToggle:
-            return item.id == "proxy-toggle"
+            return item.id == "proxy-toggle" && item.index == 0
         case .proxyType:
-            return ProxyType.allCases.contains { $0.rawValue == item.id }
-                || item.id == "proxy-host"
-                || item.id == "proxy-port"
+            let types = ProxyType.allCases
+            if item.id == "proxy-host" { return item.index == types.count }
+            if item.id == "proxy-port" { return item.index == types.count + 1 }
+            return types.indices.contains(item.index) && types[item.index].rawValue == item.id
         case .proxyAuth:
-            return item.id == "proxy-user" || item.id == "proxy-pass" || item.id == "proxy-reset"
+            switch item.id {
+            case "proxy-user": return item.index == 0
+            case "proxy-pass": return item.index == 1
+            case "proxy-reset": return item.index == 2
+            default: return false
+            }
         case .sourceProxyPolicy(let idx):
             guard enabledSources.indices.contains(idx) else { return false }
-            return item.id == "\(enabledSources[idx].key)-proxy-toggle"
+            return item.index == 0 && item.id == "\(enabledSources[idx].key)-proxy-toggle"
         case .listColumns:
-            return item.id == "columns-wheel"
+            return item.id == "columns-wheel" && item.index == 0
         case .listSourceSelector:
-            if item.id == "__global__" { return true }
+            if item.id == "__global__" { return item.index == 0 }
             guard item.id.hasPrefix("src-") else { return false }
             let key = String(item.id.dropFirst("src-".count))
-            return enabledSources.contains { $0.key == key }
+            guard let idx = enabledSources.firstIndex(where: { $0.key == key }) else { return false }
+            return item.index == idx + 1
         case .listReset:
             if let selectedKey = selectedDisplaySourceKey {
-                return viewModel.hasCustomListDisplayFields(for: selectedKey) && item.id == "list-reset-source"
+                return item.index == 0
+                    && item.id == "list-reset-source"
+                    && viewModel.hasCustomListDisplayFields(for: selectedKey)
             }
-            return item.id == "list-apply-global" || item.id == "list-reset"
+            if item.id == "list-apply-global" { return item.index == 0 }
+            return item.id == "list-reset" && item.index == 1
         case .listFieldsGrid:
             let fields = viewModel.supportedListDisplayFields(for: selectedDisplaySourceKey)
-            return fields.contains { $0.rawValue == item.id }
+            return fields.indices.contains(item.index) && fields[item.index].rawValue == item.id
         case .readingMode:
-            return ReaderModeCategory.allCases.contains { $0.rawValue == item.id }
+            let categories = ReaderModeCategory.allCases
+            return categories.indices.contains(item.index) && categories[item.index].rawValue == item.id
         case .scrollDirection:
             if viewModel.defaultReadingMode.isPaged {
-                return PagedDirectionMode.allCases.contains { "paged-\($0.rawValue)" == item.id }
+                let dirs = PagedDirectionMode.allCases
+                return dirs.indices.contains(item.index) && "paged-\(dirs[item.index].rawValue)" == item.id
             }
-            return ScrollDirectionMode.allCases.contains { "webtoon-\($0.rawValue)" == item.id }
+            let dirs = ScrollDirectionMode.allCases
+            return dirs.indices.contains(item.index) && "webtoon-\(dirs[item.index].rawValue)" == item.id
         case .webtoonStep:
-            return item.id == "webtoon-width-wheel"
+            return item.id == "webtoon-width-wheel" && item.index == 0
         case .jogWheel:
-            return item.id == "jog" || (item.id == "arc-preview" && viewModel.isJogWheelEnabled)
+            return (item.id == "jog" && item.index == 0)
+                || (item.id == "arc-preview" && item.index == 1 && viewModel.isJogWheelEnabled)
         case .cacheActions:
-            return item.id == "clear-cache"
+            return item.id == "clear-cache" && item.index == 0
         case .cacheAutoToggle:
-            return item.id == "auto-clear-toggle"
+            return item.id == "auto-clear-toggle" && item.index == 0
         case .cachePresets:
-            return SettingsViewModel.allowedCacheMaxSizeMBPresets.contains { "\($0)" == item.id }
+            let presets = SettingsViewModel.allowedCacheMaxSizeMBPresets
+            return presets.indices.contains(item.index) && "\(presets[item.index])" == item.id
         case .cacheRetentionPresets:
-            return SettingsViewModel.allowedCacheMaxAgeDaysPresets.contains { "\($0)" == item.id }
+            let presets = SettingsViewModel.allowedCacheMaxAgeDaysPresets
+            return presets.indices.contains(item.index) && "\(presets[item.index])" == item.id
         case .helperCaptionsToggle:
-            return item.id == "helper-captions-toggle"
+            return item.id == "helper-captions-toggle" && item.index == 0
         }
     }
 

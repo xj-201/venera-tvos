@@ -407,22 +407,28 @@ struct SourceManagementView: View {
         switch item.row {
         case .importHeader:
             switch item.id {
-            case "url-input", "lan-upload": return true
-            case "official-index": return !viewModel.isLoadingIndex
-            case "reload-all": return !viewModel.isReloadingSources
+            case "url-input": return item.index == 0
+            case "official-index": return item.index == 1 && !viewModel.isLoadingIndex
+            case "lan-upload": return item.index == 2
+            case "reload-all": return item.index == 3 && !viewModel.isReloadingSources
             default: return false
             }
         case .indexHeader:
-            return item.id == "collapse-index"
+            return item.id == "collapse-index" && item.index == 0
         case .indexEntry(let idx):
             guard viewModel.indexEntries.indices.contains(idx) else { return false }
-            return item.id == viewModel.indexEntries[idx].id && !viewModel.isImportingSource
+            return item.index == 0 && item.id == viewModel.indexEntries[idx].id && !viewModel.isImportingSource
         case .emptyFetch:
-            return item.id == "fetch-empty"
+            return item.id == "fetch-empty" && item.index == 0
         case .sourceRow(let idx):
             guard viewModel.sources.indices.contains(idx) else { return false }
             let key = viewModel.sources[idx].key
-            return item.id == "detail-\(key)" || item.id == "toggle-\(key)" || item.id == "delete-\(key)"
+            switch item.id {
+            case "detail-\(key)": return item.index == 0
+            case "toggle-\(key)": return item.index == 1
+            case "delete-\(key)": return item.index == 2
+            default: return false
+            }
         }
     }
 
@@ -909,34 +915,36 @@ struct SourceDetailSettingsView: View {
     private func isDetailItemFocusable(_ item: SourceDetailFocusID) -> Bool {
         switch item.row {
         case .accountLogout:
-            return item.id == "logout"
+            return item.id == "logout" && item.index == 0
         case .passwordUsername:
-            return item.id == "user"
+            return item.id == "user" && item.index == 0
         case .passwordSecret:
-            return item.id == "pass"
+            return item.id == "pass" && item.index == 0
         case .passwordSubmit:
-            return item.id == "pass-submit" && !isSubmittingAuth
+            return item.id == "pass-submit" && item.index == 0 && !isSubmittingAuth
         case .cookieField(let idx):
             guard let fields = source.account?.cookieFields, fields.indices.contains(idx) else { return false }
-            return item.id == fields[idx]
+            return item.index == 0 && item.id == fields[idx]
         case .cookieSubmit:
-            return item.id == "cookie-submit" && !isSubmittingAuth
+            return item.id == "cookie-submit" && item.index == 0 && !isSubmittingAuth
         case .qrLogin:
-            return item.id == "qr-login"
+            return item.id == "qr-login" && item.index == 0
         case .proxyPolicy:
-            return item.id == "proxy-toggle"
+            return item.id == "proxy-toggle" && item.index == 0
         case .settingItem(let idx):
             guard items.indices.contains(idx) else { return false }
             let setting = items[idx]
             switch setting.type {
             case .switch:
-                return item.id == setting.key
+                return item.id == setting.key && item.index == 0
             case .select:
-                return setting.options.contains { $0.value == item.id }
+                return setting.options.indices.contains(item.index)
+                    && setting.options[item.index].value == item.id
             case .input:
-                return item.id == "input-\(setting.key)"
+                return (item.id == "input-\(setting.key)" && item.index == 0)
+                    || (item.id == "save-\(setting.key)" && item.index == 1)
             case .callback:
-                return item.id == "cb-\(setting.key)"
+                return item.id == "cb-\(setting.key)" && item.index == 0
             }
         }
     }
