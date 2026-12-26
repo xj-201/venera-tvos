@@ -264,6 +264,7 @@ struct SettingsView: View {
             orderedRows: orderedRows(for: selectedCategory),
             isMultiRowGrid: { $0 == .listFieldsGrid },
             snapToFirstRowOnExternalEntry: true,
+            isItemFocusable: isSettingsItemFocusable(_:),
             preferredItem: preferredFocusItem(for:)
         )
     }
@@ -1180,6 +1181,64 @@ struct SettingsView: View {
     }
 
     // MARK: - Focus Restoration
+
+    /// 上次聚焦项在当前分类下是否仍存在且可聚焦（外部入口恢复焦点前的校验）。
+    ///
+    /// 只校验行是否在 `orderedRows` 里不够：停用/删除漫画源、切换阅读模式、关闭圆环手势等
+    /// 都会让某个 ID 消失而所在行仍在，恢复旧 ID 会把 FocusState 写向不存在的控件。
+    private func isSettingsItemFocusable(_ item: SettingsFocusID) -> Bool {
+        switch item.row {
+        case .sourcesAndCompanion:
+            return item.id == "sources" || item.id == "lan"
+        case .proxyToggle:
+            return item.id == "proxy-toggle"
+        case .proxyType:
+            return ProxyType.allCases.contains { $0.rawValue == item.id }
+                || item.id == "proxy-host"
+                || item.id == "proxy-port"
+        case .proxyAuth:
+            return item.id == "proxy-user" || item.id == "proxy-pass" || item.id == "proxy-reset"
+        case .sourceProxyPolicy(let idx):
+            guard enabledSources.indices.contains(idx) else { return false }
+            return item.id == "\(enabledSources[idx].key)-proxy-toggle"
+        case .listColumns:
+            return item.id == "columns-wheel"
+        case .listSourceSelector:
+            if item.id == "__global__" { return true }
+            guard item.id.hasPrefix("src-") else { return false }
+            let key = String(item.id.dropFirst("src-".count))
+            return enabledSources.contains { $0.key == key }
+        case .listReset:
+            if let selectedKey = selectedDisplaySourceKey {
+                return viewModel.hasCustomListDisplayFields(for: selectedKey) && item.id == "list-reset-source"
+            }
+            return item.id == "list-apply-global" || item.id == "list-reset"
+        case .listFieldsGrid:
+            let fields = viewModel.supportedListDisplayFields(for: selectedDisplaySourceKey)
+            return fields.contains { $0.rawValue == item.id }
+        case .readingMode:
+            return ReaderModeCategory.allCases.contains { $0.rawValue == item.id }
+        case .scrollDirection:
+            if viewModel.defaultReadingMode.isPaged {
+                return PagedDirectionMode.allCases.contains { "paged-\($0.rawValue)" == item.id }
+            }
+            return ScrollDirectionMode.allCases.contains { "webtoon-\($0.rawValue)" == item.id }
+        case .webtoonStep:
+            return item.id == "webtoon-width-wheel"
+        case .jogWheel:
+            return item.id == "jog" || (item.id == "arc-preview" && viewModel.isJogWheelEnabled)
+        case .cacheActions:
+            return item.id == "clear-cache"
+        case .cacheAutoToggle:
+            return item.id == "auto-clear-toggle"
+        case .cachePresets:
+            return SettingsViewModel.allowedCacheMaxSizeMBPresets.contains { "\($0)" == item.id }
+        case .cacheRetentionPresets:
+            return SettingsViewModel.allowedCacheMaxAgeDaysPresets.contains { "\($0)" == item.id }
+        case .helperCaptionsToggle:
+            return item.id == "helper-captions-toggle"
+        }
+    }
 
     private func preferredFocusItem(for row: SettingsFocusRow) -> SettingsFocusID? {
         switch row {

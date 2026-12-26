@@ -400,22 +400,29 @@ struct SourceManagementView: View {
         }
     }
 
-    /// 上次聚焦项在本页是否仍可聚焦：加载/导入中的按钮处于 disabled，
-    /// 外部入口恢复焦点前先校验，避免把 FocusState 写向禁用控件。
+    /// 上次聚焦项在本页是否仍存在且可聚焦：加载/导入中的按钮处于 disabled，
+    /// 排序、删除、刷新后同一索引下的源/条目也可能已换成别的 key。
+    /// 外部入口恢复焦点前按 `item.id` 校验，避免把 FocusState 写向已消失或禁用控件。
     private func isManagementItemFocusable(_ item: SourceManagementFocusID) -> Bool {
         switch item.row {
         case .importHeader:
             switch item.id {
+            case "url-input", "lan-upload": return true
             case "official-index": return !viewModel.isLoadingIndex
             case "reload-all": return !viewModel.isReloadingSources
-            default: return true
+            default: return false
             }
+        case .indexHeader:
+            return item.id == "collapse-index"
         case .indexEntry(let idx):
-            return viewModel.indexEntries.indices.contains(idx) && !viewModel.isImportingSource
+            guard viewModel.indexEntries.indices.contains(idx) else { return false }
+            return item.id == viewModel.indexEntries[idx].id && !viewModel.isImportingSource
+        case .emptyFetch:
+            return item.id == "fetch-empty"
         case .sourceRow(let idx):
-            return viewModel.sources.indices.contains(idx)
-        case .indexHeader, .emptyFetch:
-            return true
+            guard viewModel.sources.indices.contains(idx) else { return false }
+            let key = viewModel.sources[idx].key
+            return item.id == "detail-\(key)" || item.id == "toggle-\(key)" || item.id == "delete-\(key)"
         }
     }
 
@@ -504,6 +511,7 @@ struct SourceDetailSettingsView: View {
             focus: $focusedItem,
             orderedRows: orderedDetailRows,
             snapToFirstRowOnExternalEntry: true,
+            isItemFocusable: isDetailItemFocusable(_:),
             preferredItem: preferredDetailItem(for:)
         )
     }
@@ -892,6 +900,43 @@ struct SourceDetailSettingsView: View {
                 return SourceDetailFocusID(row: .settingItem(idx), index: 0, id: "input-\(item.key)")
             case .callback:
                 return SourceDetailFocusID(row: .settingItem(idx), index: 0, id: "cb-\(item.key)")
+            }
+        }
+    }
+
+    /// 上次聚焦项在本页是否仍存在且可聚焦：提交登录时按钮会 disabled，
+    /// 设置项/登录方式变化后同一行索引下的 key 也可能改变，恢复前按 `item.id` 校验。
+    private func isDetailItemFocusable(_ item: SourceDetailFocusID) -> Bool {
+        switch item.row {
+        case .accountLogout:
+            return item.id == "logout"
+        case .passwordUsername:
+            return item.id == "user"
+        case .passwordSecret:
+            return item.id == "pass"
+        case .passwordSubmit:
+            return item.id == "pass-submit" && !isSubmittingAuth
+        case .cookieField(let idx):
+            guard let fields = source.account?.cookieFields, fields.indices.contains(idx) else { return false }
+            return item.id == fields[idx]
+        case .cookieSubmit:
+            return item.id == "cookie-submit" && !isSubmittingAuth
+        case .qrLogin:
+            return item.id == "qr-login"
+        case .proxyPolicy:
+            return item.id == "proxy-toggle"
+        case .settingItem(let idx):
+            guard items.indices.contains(idx) else { return false }
+            let setting = items[idx]
+            switch setting.type {
+            case .switch:
+                return item.id == setting.key
+            case .select:
+                return setting.options.contains { $0.value == item.id }
+            case .input:
+                return item.id == "input-\(setting.key)"
+            case .callback:
+                return item.id == "cb-\(setting.key)"
             }
         }
     }
