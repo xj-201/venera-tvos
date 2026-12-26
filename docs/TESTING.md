@@ -180,10 +180,10 @@ job 内已显式往 `$GITHUB_STEP_SUMMARY` 写入这段说明，防止下游误�
 
 ### 4.4 PR #16 交互改动验证与真机手测清单
 
-> 云编译证据（GitHub Actions `Build tvOS App`，commit `032a099`）：
-> run `51893574049`（https://github.com/xj-201/venera-tvos/actions/runs/51893574049）
+> 云编译证据（GitHub Actions `Build tvOS App`，commit `d1711fe`）：
+> run `51903480028`（https://github.com/xj-201/venera-tvos/actions/runs/51903480028）
 > - L1 `Swift Test (VeneraCore)`：**PASS**，`Executed 304 tests, with 0 failures`
-> - L3 `Build Unsigned tvOS IPA`：**PASS**，生成 `VeneraTV_unsigned.ipa`（5.1 MB）
+> - L3 `Build Unsigned tvOS IPA`：**PASS**，生成 `VeneraTV_unsigned.ipa`
 > - L2 `tvOS Simulator Tests (App layer)`：**NOT_RUN**（PR 事件跳过，仅 `workflow_dispatch` 运行）
 > - L4 真机验收：**NOT_RUN**（无 Apple TV 4K / Siri Remote）
 
